@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231c2026'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%2338bdf8'/%3E%3C/svg%3E"
+    />
+    <meta name="theme-color" content="#87898c" />
+    <meta name="color-scheme" content="dark" />
+    <title>Студия света</title>
+  </head>
+  <body>
+    <main id="app" class="app" data-layout="bottom" data-panel="closed" data-mode="normal" data-ready="false">
+      <canvas
+        id="scene"
+        class="scene"
+        aria-label="Объёмная гипсовая обрубовка по Гудону: голова с крупными плоскостями лба, скул, носа, рта и челюсти, шея и постамент. Одним пальцем поверните, двумя пальцами измените масштаб; двигайте ими вместе, чтобы переместить увеличенный кадр. Колесо мыши тоже меняет масштаб, правая кнопка мыши перемещает кадр."
+      ></canvas>
+
+      <!-- Режим «Для рисования»: прозрачный слой перехватывает касания и колесо,
+           поэтому кадр под ним невозможно случайно повернуть или приблизить. -->
+      <div id="drawing-layer" class="drawing-layer" hidden>
+        <button
+          id="drawing-return"
+          class="return-button"
+          type="button"
+          aria-label="Вернуться к управлению сценой"
+        >
+          <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M19 12H5" />
+            <path d="M11 6l-6 6 6 6" />
+          </svg>
+          <span class="button-label">Вернуться</span>
+        </button>
+      </div>
+
+      <div id="loading" class="loading" role="status" aria-live="polite">Загружаем модель…</div>
+
+      <p id="hint" class="hint is-hidden" role="status" aria-hidden="true">
+        Проведи пальцем, чтобы повернуть модель
+      </p>
+
+      <div id="top-controls" class="top-controls" hidden>
+        <div class="top-left">
+          <button
+            id="undo"
+            class="pill-button undo-button"
+            type="button"
+            aria-label="Отменить последнее изменение"
+            aria-disabled="true"
+            disabled
+          >
+            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M8.6 6.4 4.4 10.6l4.2 4.2" />
+              <path d="M4.4 10.6h9.2a5.2 5.2 0 0 1 0 10.4h-3.4" />
+            </svg>
+            <span class="button-label">Отменить</span>
+          </button>
+
+          <button
+            id="drawing-start"
+            class="pill-button drawing-button"
+            type="button"
+            aria-label="Для рисования — заблокировать кадр"
+          >
+            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M4 20l1.1-4.7L16.1 4.3a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.7 18.9 4 20Z" />
+              <path d="M14.2 6.2l3.6 3.6" />
+            </svg>
+            <span class="button-label">Для рисования</span>
+          </button>
+        </div>
+
+        <div class="top-right">
+          <button
+            id="model-trigger"
+            class="pill-button model-trigger"
+            type="button"
+            aria-controls="model-panel"
+            aria-expanded="false"
+            aria-label="Модель — выбрать голову, куб или шар"
+          >
+            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="8.1" r="4.1" />
+              <path d="M4.4 20.4c.7-3.7 3.7-5.9 7.6-5.9s6.9 2.2 7.6 5.9" />
+            </svg>
+            <span class="button-label">Модель</span>
+          </button>
+
+          <button
+            id="photo-save"
+            class="pill-button photo-button"
+            type="button"
+            aria-label="Сохранить снимок в Фото"
+          >
+            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
+              <circle cx="8.4" cy="9.4" r="1.5" />
+              <path d="M4.2 17 9 12.8l3.3 2.9 2.5-2.2 5 4.1" />
+            </svg>
+            <span class="button-label">В Фото</span>
+          </button>
+
+          <button
+            id="light-trigger"
+            class="light-trigger"
+            type="button"
+            aria-controls="light-panel"
+            aria-expanded="false"
+            hidden
+          >
+            <svg class="light-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="3.6" />
+              <path
+                d="M12 2.6v2.6M12 18.8v2.6M2.6 12h2.6M18.8 12h2.6M5.35 5.35l1.85 1.85M16.8 16.8l1.85 1.85M18.65 5.35l-1.85 1.85M7.2 16.8l-1.85 1.85"
+              />
+            </svg>
+            <span>Свет</span>
+          </button>
+        </div>
+      </div>
+
+      <p id="toast" class="toast" aria-hidden="true" hidden>Изменение отменено</p>
+      <p id="save-notice" class="save-notice" aria-hidden="true" hidden></p>
+      <p id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+
+      <dialog
+        id="save-fallback"
+        class="save-fallback"
+        role="alertdialog"
+        aria-labelledby="save-fallback-title"
+        aria-describedby="save-fallback-text"
+      >
+        <div class="save-fallback-panel">
+          <h2 id="save-fallback-title" class="save-fallback-title">Не удалось сохранить в «Фото»</h2>
+          <p id="save-fallback-text" class="save-fallback-text"></p>
+          <p id="save-fallback-hint" class="save-fallback-hint" hidden></p>
+          <div class="save-fallback-actions">
+            <button id="save-to-files" class="save-files-button" type="button">Сохранить в «Файлы»</button>
+            <button id="save-fallback-close" class="save-close-button" type="button">Закрыть</button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog
+        id="photo-format"
+        class="photo-format"
+        role="dialog"
+        aria-labelledby="photo-format-title"
+        aria-describedby="photo-format-note"
+      >
+        <div class="photo-format-panel">
+          <h2 id="photo-format-title" class="photo-format-title">Формат снимка</h2>
+          <p id="photo-format-note" class="photo-format-note">
+            Выберите соотношение сторон — сразу откроется системное меню «Поделиться» с готовым PNG.
+            В нём выберите «Сохранить изображение».
+          </p>
+          <div class="photo-format-options" role="group" aria-label="Соотношение сторон снимка">
+            <button
+              id="photo-ratio-1-1"
+              class="ratio-button"
+              type="button"
+              data-ratio="1:1"
+              aria-label="1:1, квадрат — сохранить снимок в «Фото»"
+            >
+              <span class="ratio-glyph" style="--ratio-w: 1; --ratio-h: 1" aria-hidden="true"></span>
+              <span class="ratio-name">1:1</span>
+              <span class="ratio-hint" aria-hidden="true">квадрат</span>
+            </button>
+            <button
+              id="photo-ratio-4-5"
+              class="ratio-button"
+              type="button"
+              data-ratio="4:5"
+              aria-label="4:5, портрет — сохранить снимок в «Фото»"
+            >
+              <span class="ratio-glyph" style="--ratio-w: 4; --ratio-h: 5" aria-hidden="true"></span>
+              <span class="ratio-name">4:5</span>
+              <span class="ratio-hint" aria-hidden="true">портрет</span>
+            </button>
+            <button
+              id="photo-ratio-2-3"
+              class="ratio-button"
+              type="button"
+              data-ratio="2:3"
+              aria-label="2:3, портрет — сохранить снимок в «Фото»"
+            >
+              <span class="ratio-glyph" style="--ratio-w: 2; --ratio-h: 3" aria-hidden="true"></span>
+              <span class="ratio-name">2:3</span>
+              <span class="ratio-hint" aria-hidden="true">портрет</span>
+            </button>
+            <button
+              id="photo-ratio-3-4"
+              class="ratio-button"
+              type="button"
+              data-ratio="3:4"
+              aria-label="3:4, портрет — сохранить снимок в «Фото»"
+            >
+              <span class="ratio-glyph" style="--ratio-w: 3; --ratio-h: 4" aria-hidden="true"></span>
+              <span class="ratio-name">3:4</span>
+              <span class="ratio-hint" aria-hidden="true">портрет</span>
+            </button>
+            <button
+              id="photo-ratio-16-9"
+              class="ratio-button"
+              type="button"
+              data-ratio="16:9"
+              aria-label="16:9, альбом — сохранить снимок в «Фото»"
+            >
+              <span class="ratio-glyph" style="--ratio-w: 16; --ratio-h: 9" aria-hidden="true"></span>
+              <span class="ratio-name">16:9</span>
+              <span class="ratio-hint" aria-hidden="true">альбом</span>
+            </button>
+          </div>
+          <div class="photo-format-actions">
+            <button id="photo-format-cancel" class="save-close-button" type="button">Отмена</button>
+          </div>
+        </div>
+      </dialog>
+
+      <aside
+        id="model-panel"
+        class="model-panel"
+        role="dialog"
+        aria-labelledby="model-title"
+        aria-modal="false"
+        tabindex="-1"
+        hidden
+      >
+        <header class="model-head">
+          <div class="model-heading">
+            <span class="model-heading-mark" aria-hidden="true"></span>
+            <h2 id="model-title" class="model-title">Модель</h2>
+          </div>
+          <button id="model-done" class="light-done" type="button">Готово</button>
+        </header>
+        <div class="model-body">
+          <p id="model-note" class="model-note">Выберите, что рисуете. Ракурс и свет сохранятся.</p>
+          <div id="model-grid" class="model-grid" role="group" aria-labelledby="model-note">
+            <button
+              id="model-card-houdon"
+              class="model-card"
+              type="button"
+              data-subject="houdon"
+              aria-pressed="true"
+              aria-label="Гудон — обрубовка по Гудону"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/houdon.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Гудон</span>
+              <span class="model-kind">обрубовка</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+            <button
+              id="model-card-david"
+              class="model-card"
+              type="button"
+              data-subject="david"
+              aria-pressed="false"
+              aria-label="Давид — голова Микеланджело"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/david.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Давид</span>
+              <span class="model-kind">Микеланджело</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+            <button
+              id="model-card-female_anatomy"
+              class="model-card"
+              type="button"
+              data-subject="female_anatomy"
+              aria-pressed="false"
+              aria-label="Анатомия женщины — учебный этюд"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/female_anatomy.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Анатомия женщины</span>
+              <span class="model-kind">учебный этюд</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+            <button
+              id="model-card-male_anatomy"
+              class="model-card"
+              type="button"
+              data-subject="male_anatomy"
+              aria-pressed="false"
+              aria-label="Анатомия мужчины — учебный этюд"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/male_anatomy.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Анатомия мужчины</span>
+              <span class="model-kind">учебный этюд</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+            <button
+              id="model-card-model_woman"
+              class="model-card"
+              type="button"
+              data-subject="model_woman"
+              aria-pressed="false"
+              aria-label="Портрет модели — женщина с пучком"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/model_woman.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Портрет модели</span>
+              <span class="model-kind">женщина с пучком</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+            <button
+              id="model-card-ilya"
+              class="model-card"
+              type="button"
+              data-subject="ilya"
+              aria-pressed="false"
+              aria-label="Илья — мужской портрет"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/ilya.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Илья</span>
+              <span class="model-kind">мужской портрет</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+            <button
+              id="model-card-cube"
+              class="model-card"
+              type="button"
+              data-subject="cube"
+              aria-pressed="false"
+              aria-label="Куб — простая форма"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/cube.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Куб</span>
+              <span class="model-kind">геометрия</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+            <button
+              id="model-card-sphere"
+              class="model-card"
+              type="button"
+              data-subject="sphere"
+              aria-pressed="false"
+              aria-label="Шар — простая форма"
+            >
+              <span class="model-thumb">
+                <img data-thumb="ui/models/sphere.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+              </span>
+              <span class="model-name">Шар</span>
+              <span class="model-kind">геометрия</span>
+              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12.5l4.2 4.2L19 6.8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <aside
+        id="light-panel"
+        class="light-panel"
+        role="dialog"
+        aria-labelledby="light-title"
+        aria-modal="false"
+        tabindex="-1"
+        hidden
+      >
+        <header class="light-head">
+          <div class="light-heading">
+            <span id="light-number" class="light-number" aria-hidden="true">01</span>
+            <h2 id="light-title" class="light-title">Свет</h2>
+          </div>
+          <button id="light-done" class="light-done" type="button">Готово</button>
+        </header>
+
+        <div class="light-body">
+          <div class="orbit-col">
+            <p id="orbit-caption" class="orbit-caption">Проведите лампу по кругу</p>
+            <svg
+              id="orbit"
+              class="orbit"
+              viewBox="0 0 240 240"
+              role="slider"
+              tabindex="0"
+              aria-label="Лампа 01 вокруг головы, вид сверху"
+              aria-describedby="orbit-caption"
+              aria-valuemin="0"
+              aria-valuemax="359"
+              aria-valuenow="322"
+              aria-valuetext="спереди слева, выше головы"
+            >
+              <defs>
+                <radialGradient id="orbit-glow" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.4" />
+                  <stop offset="100%" stop-color="#38BDF8" stop-opacity="0" />
+                </radialGradient>
+              </defs>
+              <circle class="orbit-disc" cx="120" cy="120" r="112" />
+              <circle class="orbit-ring" cx="120" cy="120" r="78" />
+              <ellipse class="orbit-ear" cx="78" cy="122" rx="4.5" ry="11" />
+              <ellipse class="orbit-ear" cx="162" cy="122" rx="4.5" ry="11" />
+              <circle class="orbit-head" cx="120" cy="120" r="42" />
+              <path class="orbit-nose" d="M111 152 Q120 170 129 152 Z" />
+              <text class="orbit-label" x="120" y="24" text-anchor="middle">Затылок</text>
+              <text class="orbit-label" x="120" y="229" text-anchor="middle">Лицо</text>
+              <g id="orbit-other" class="orbit-lamp-other" transform="translate(0 0)" hidden>
+                <circle id="orbit-other-halo" class="orbit-dot-other-halo" cx="0" cy="0" r="11" />
+                <circle id="orbit-other-dot" class="orbit-dot-other" cx="0" cy="0" r="5.5" />
+              </g>
+              <line id="orbit-ray" class="orbit-ray" x1="0" y1="0" x2="0" y2="0" />
+              <g id="orbit-lamp" class="orbit-lamp" transform="translate(66 189)">
+                <circle class="orbit-dot-halo" cx="0" cy="0" r="16" />
+                <circle class="orbit-dot" cx="0" cy="0" r="9.5" />
+              </g>
+            </svg>
+          </div>
+
+          <div class="light-controls">
+            <div class="lamp-bar">
+              <div id="lamp-list" class="lamp-list" role="group" aria-label="Лампы">
+                <div class="lamp-tile" data-lamp="primary" data-active="true" data-enabled="true">
+                  <button
+                    id="lamp-select-1"
+                    class="lamp-select"
+                    type="button"
+                    aria-pressed="true"
+                    aria-label="Выбрать лампу 01"
+                  >
+                    <span class="lamp-index" aria-hidden="true">01</span>
+                    <span id="lamp-state-1" class="lamp-state">вкл</span>
+                  </button>
+                  <button
+                    id="lamp-toggle-1"
+                    class="lamp-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="Лампа 01"
+                  >
+                    <svg class="lamp-power-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M12 3v8" />
+                      <path d="M7.2 6.2a7 7 0 1 0 9.6 0" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div id="lamp-tile-2" class="lamp-tile" data-lamp="second" data-active="false" data-enabled="true" hidden>
+                  <button
+                    id="lamp-select-2"
+                    class="lamp-select"
+                    type="button"
+                    aria-pressed="false"
+                    aria-label="Выбрать лампу 02"
+                  >
+                    <span class="lamp-index" aria-hidden="true">02</span>
+                    <span id="lamp-state-2" class="lamp-state">вкл</span>
+                  </button>
+                  <button
+                    id="lamp-toggle-2"
+                    class="lamp-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="Лампа 02"
+                  >
+                    <svg class="lamp-power-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M12 3v8" />
+                      <path d="M7.2 6.2a7 7 0 1 0 9.6 0" />
+                    </svg>
+                  </button>
+                  <button
+                    id="light-remove"
+                    class="lamp-remove"
+                    type="button"
+                    aria-label="Удалить лампу 02"
+                    title="Удалить вторую лампу"
+                  >
+                    <svg class="lamp-remove-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M4.5 7h15M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7M10 10.5v5.5M14 10.5v5.5" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <button id="light-add" class="light-add" type="button">
+                <svg class="light-add-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                <span>Добавить свет</span>
+              </button>
+            </div>
+
+            <div class="light-adjust">
+              <div class="height-col light-slider-col">
+                <label class="height-label" for="light-height">Высота света</label>
+                <input
+                  id="light-height"
+                  class="height-range"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="70"
+                  aria-valuetext="выше головы"
+                  autocomplete="off"
+                />
+                <div class="height-ends" aria-hidden="true">
+                  <span>Ниже подбородка</span>
+                  <span>Выше макушки</span>
+                </div>
+              </div>
+
+              <div class="height-col light-slider-col brightness-col">
+                <div class="slider-head">
+                  <label class="height-label" for="light-brightness">Яркость</label>
+                  <output id="light-brightness-value" class="brightness-value" for="light-brightness">100%</output>
+                </div>
+                <input
+                  id="light-brightness"
+                  class="height-range brightness-range"
+                  type="range"
+                  min="10"
+                  max="200"
+                  step="5"
+                  value="100"
+                  aria-valuetext="100%"
+                  autocomplete="off"
+                />
+                <div class="height-ends" aria-hidden="true">
+                  <span>Тусклее</span>
+                  <span>Ярче</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="color-row">
+              <span id="light-color-label" class="control-label">Цвет</span>
+              <div id="light-colors" class="color-options" role="group" aria-labelledby="light-color-label">
+                <button id="color-white" class="color-chip" type="button" data-color="white" aria-pressed="true">
+                  <span class="color-swatch" style="--swatch: #ffffff" aria-hidden="true"></span>
+                  <span class="color-name">Белый</span>
+                  <svg class="color-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M5 12.5l4.2 4.2L19 6.8" />
+                  </svg>
+                </button>
+                <button id="color-warm" class="color-chip" type="button" data-color="warm" aria-pressed="false">
+                  <span class="color-swatch" style="--swatch: #ffc78a" aria-hidden="true"></span>
+                  <span class="color-name">Тёплый</span>
+                  <svg class="color-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M5 12.5l4.2 4.2L19 6.8" />
+                  </svg>
+                </button>
+                <button id="color-cool" class="color-chip" type="button" data-color="cool" aria-pressed="false">
+                  <span class="color-swatch" style="--swatch: #9fc8ff" aria-hidden="true"></span>
+                  <span class="color-name">Холодный</span>
+                  <svg class="color-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M5 12.5l4.2 4.2L19 6.8" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div id="fatal" class="fatal" role="alert" hidden>
+        <p class="fatal-title">Не удалось открыть сцену</p>
+        <p id="fatal-text" class="fatal-text">Обновите страницу.</p>
+      </div>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,1080 @@
+/**
+ * Точка входа этапов 1–2 «Студия света».
+ *
+ * Здесь связаны состояние сцены, WebGL-рендерер, жесты холста, компактная
+ * панель света, история отмены и режим «Для рисования». Камера и кадр зависят
+ * только от размеров окна и масштаба: ни положение лампы, ни открытая панель,
+ * ни вход/выход из режима рисования их не меняют.
+ *
+ * История операций (этап 2):
+ *  - поворот/pinch на холсте — одна операция от первого касания до отпускания
+ *    последнего пальца (переходы 1↔2 пальца её не разрывают);
+ *  - ведение лампы по кругу и перетаскивание ползунка — по одному шагу на
+ *    весь жест (границы сообщает LightPanel);
+ *  - серия колеса мыши — один шаг после паузы WHEEL_GROUP_MS или перед любым
+ *    другим действием;
+ *  - каждый шаг клавиатуры (стрелки/Home/End/PageUp/PageDown) — отдельный шаг;
+ *  - открытие/закрытие панели, вход/выход «Для рисования» и нулевые жесты
+ *    историю не меняют.
+ */
+
+import './style.css';
+import {
+  FRAME,
+  computeFrame,
+  layoutInfo,
+  panViewByPixels,
+  transformPinchView,
+} from './framing';
+import {
+  attachSceneGestures,
+  DRAG_PITCH_DEG_PER_PX,
+  DRAG_YAW_DEG_PER_PX,
+  type SceneGesturesHandle,
+} from './gestures';
+import {
+  NORMAL_DRAWING_MODE,
+  panelAfterDrawing,
+  projectUi,
+  startDrawingMode,
+  stopDrawingMode,
+  type DrawingModeState,
+} from './drawingMode';
+import { SceneHistory, sceneValuesEqual } from './history';
+import { LightPanel, type LightOperationKind } from './light';
+import {
+  PNG_MIME_TYPE,
+  canSharePngFile,
+  canvasToPngBlob,
+  classifyShareFailure,
+  composeExportCanvas,
+  downloadBlob,
+  findPhotoRatio,
+  formatPhotoFileName,
+  pickDefaultPhotoRatio,
+  type PhotoRatio,
+  type PhotoRatioId,
+} from './photoExport';
+import { StudioScene, type SceneErrorKind } from './renderer';
+import { getSubject, isSubjectId, type SubjectId } from './subjects';
+import {
+  getBrowserStorage,
+  loadSceneState,
+  saveSceneState,
+  withAddedSecondLight,
+  withHasRotated,
+  withRemovedSecondLight,
+  withRotation,
+  withSubject,
+  type LampSlot,
+  type SceneState,
+  type StateStorage,
+} from './state';
+
+/** Пауза, после которой серия wheel-событий считается одной законченной операцией. */
+const WHEEL_GROUP_MS = 300;
+/** Сколько держится неназойливая плашка «Изменение отменено». */
+const UNDO_TOAST_MS = 1800;
+/** Сколько держится сообщение о переданном снимке. */
+const SAVE_NOTICE_MS = 3600;
+
+/**
+ * Верхняя граница силуэта любой модели этапа 6 в условных единицах сцены.
+ * Выше всех поднимается куб: с наклоном его верх ≈ 4,28; у Давида 3,61, у шара
+ * 3,6, у обрубовки по Гудону 3,28. Четыре новые головы fix4 (габарит 6,4,
+ * сдвиги −0,46…+0,16) поднимаются не выше ≈ 3,28 (анатомия мужчины). При крупном
+ * тексте и в узком окне запас
+ * сверху рассчитывается по этой границе, чтобы кнопки не касались моделей.
+ * Вернуться к прежнему порогу 4,0 нельзя: куб (≈ 4,28) оказался бы выше границы.
+ */
+const SILHOUETTE_TOP = 4.6;
+
+const DRAWING_MODE_CANVAS_LABEL =
+  'Объёмная гипсовая модель. Режим для рисования: кадр заблокирован. Нажмите «Вернуться», чтобы возобновить управление.';
+
+const LIVE_UNDO = 'Изменение отменено';
+
+type OperationSource = LightOperationKind | 'canvas';
+/** Какая панель открыта сейчас: «Свет» или «Модель». Одновременно только одна. */
+type PanelKind = 'light' | 'model';
+
+function byId<T extends Element>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Не найден элемент #${id}`);
+  return element as unknown as T;
+}
+
+const app = byId<HTMLElement>('app');
+const canvas = byId<HTMLCanvasElement>('scene');
+const loading = byId<HTMLElement>('loading');
+const hint = byId<HTMLElement>('hint');
+const topControls = byId<HTMLElement>('top-controls');
+const trigger = byId<HTMLButtonElement>('light-trigger');
+const modelTrigger = byId<HTMLButtonElement>('model-trigger');
+const undoButton = byId<HTMLButtonElement>('undo');
+const drawingStart = byId<HTMLButtonElement>('drawing-start');
+const photoSave = byId<HTMLButtonElement>('photo-save');
+const drawingLayer = byId<HTMLElement>('drawing-layer');
+const drawingReturn = byId<HTMLButtonElement>('drawing-return');
+const toast = byId<HTMLElement>('toast');
+const saveNotice = byId<HTMLElement>('save-notice');
+const liveStatus = byId<HTMLElement>('sr-status');
+const panel = byId<HTMLElement>('light-panel');
+const modelPanel = byId<HTMLElement>('model-panel');
+const modelDone = byId<HTMLButtonElement>('model-done');
+const modelCards = Array.from(modelPanel.querySelectorAll<HTMLButtonElement>('[data-subject]'));
+const modelThumbs = Array.from(modelPanel.querySelectorAll<HTMLImageElement>('img[data-thumb]'));
+const fatal = byId<HTMLElement>('fatal');
+const fatalTitle = fatal.querySelector<HTMLElement>('.fatal-title');
+const fatalText = byId<HTMLElement>('fatal-text');
+const saveFallback = byId<HTMLDialogElement>('save-fallback');
+const saveFallbackText = byId<HTMLElement>('save-fallback-text');
+const saveFallbackHint = byId<HTMLElement>('save-fallback-hint');
+const saveToFiles = byId<HTMLButtonElement>('save-to-files');
+const saveFallbackClose = byId<HTMLButtonElement>('save-fallback-close');
+const photoFormat = byId<HTMLDialogElement>('photo-format');
+const photoFormatClose = byId<HTMLButtonElement>('photo-format-cancel');
+const photoRatioButtons = Array.from(photoFormat.querySelectorAll<HTMLButtonElement>('[data-ratio]'));
+
+let normalCanvasLabel = canvas.getAttribute('aria-label') ?? '';
+
+// Миниатюры моделей лежат в public/ui/models; путь учитывает base сборки.
+for (const image of modelThumbs) {
+  const relative = image.dataset.thumb;
+  if (relative) image.src = `${import.meta.env.BASE_URL}${relative}`;
+}
+
+const storage: StateStorage | null = getBrowserStorage();
+let state: SceneState = loadSceneState(storage);
+let scene: StudioScene | null = null;
+let lightPanel: LightPanel | null = null;
+let gestures: SceneGesturesHandle | null = null;
+/** Какая лампа выбрана для настройки. Только интерфейс: не история и не localStorage. */
+let activeLamp: LampSlot = 'primary';
+let ready = false;
+let panelOpen = false;
+/** Какая панель открыта (при panelOpen = true). */
+let openedPanel: PanelKind = 'light';
+/** Какую панель вернуть после выхода из «Для рисования». */
+let panelKindToRestore: PanelKind = 'light';
+let fatalShown = false;
+let saveTimer: number | null = null;
+
+const history = new SceneHistory();
+let drawingMode: DrawingModeState = NORMAL_DRAWING_MODE;
+
+/** Активные непрерывные операции (холст, лампа, ползунок). Одна — один шаг истории. */
+const activeSources = new Set<OperationSource>();
+let operationBase: SceneState | null = null;
+/** Начало текущей серии колеса мыши; null — серии нет. */
+let wheelBase: SceneState | null = null;
+let wheelTimer: number | null = null;
+let toastTimer: number | null = null;
+let liveTimer: number | null = null;
+let saveNoticeTimer: number | null = null;
+/** PNG, подготовленный к «Фото» и оставленный про запас для «Файлов». */
+let pendingSave: { blob: Blob; fileName: string } | null = null;
+/** Системное меню уже открыто: второй снимок поверх него не готовим. */
+let photoBusy = false;
+/** Последний выбранный формат снимка: его кнопка получает фокус при следующем открытии. */
+let lastPhotoRatio: PhotoRatioId | null = null;
+/** Закрытие окна сохранения произошло после запуска записи в «Файлы». */
+let closedAfterFiles = false;
+/** Центр градиента фона, тот же, что записан в CSS-переменные сцены. */
+let sceneCenterXPercent = 50;
+let sceneCenterYPercent = 38;
+
+/** Измеренная нижняя граница верхних кнопок (CSS px), не зависит от открытой панели. */
+let measuredControlsBottom = 0;
+/** Дополнительный верхний отступ кадра для тесных раскладок с крупным текстом. */
+let reserveTop = 0;
+
+/* ------------------------------------------------------------------ */
+/* Сохранение состояния                                                */
+/* ------------------------------------------------------------------ */
+
+function flushSave(): void {
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  saveSceneState(storage, state);
+}
+
+function scheduleSave(): void {
+  if (saveTimer !== null) window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(flushSave, 140);
+}
+
+window.addEventListener('pagehide', flushSave);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushSave();
+});
+
+/* ------------------------------------------------------------------ */
+/* Подсказка первого запуска, плашка и озвучка                         */
+/* ------------------------------------------------------------------ */
+
+function updateHint(): void {
+  const show = ready && !state.hasRotated && !panelOpen && !fatalShown && !drawingMode.active;
+  hint.classList.toggle('is-hidden', !show);
+  hint.setAttribute('aria-hidden', show ? 'false' : 'true');
+}
+
+/** Текст для VoiceOver (role="status"): повтор одного текста тоже озвучивается. */
+function announce(text: string): void {
+  if (liveTimer !== null) window.clearTimeout(liveTimer);
+  liveStatus.textContent = '';
+  liveTimer = window.setTimeout(() => {
+    liveTimer = null;
+    liveStatus.textContent = text;
+  }, 30);
+}
+
+function hideToast(): void {
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  toast.hidden = true;
+}
+
+function showUndoFeedback(): void {
+  if (drawingMode.active || fatalShown) return;
+  hideSaveNotice();
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toast.hidden = false;
+  toastTimer = window.setTimeout(() => {
+    toastTimer = null;
+    toast.hidden = true;
+  }, UNDO_TOAST_MS);
+  announce(LIVE_UNDO);
+}
+
+/**
+ * Приводит интерфейс к выбранной модели: активная карточка в панели «Модель»
+ * (цвет и галочка + aria-pressed), подпись холста для VoiceOver и подсказка
+ * кнопки «Модель». Во время рисования подпись холста не трогаем — там своя.
+ */
+function syncSubjectUi(): void {
+  const subject = getSubject(state.subject);
+  normalCanvasLabel = subject.canvasLabel;
+  if (!drawingMode.active && !fatalShown) canvas.setAttribute('aria-label', normalCanvasLabel);
+  for (const card of modelCards) {
+    card.setAttribute('aria-pressed', card.dataset.subject === state.subject ? 'true' : 'false');
+  }
+  modelTrigger.setAttribute('aria-label', `Модель: ${subject.name}. Выбрать голову, куб или шар`);
+  modelPanel.dataset.subject = state.subject;
+}
+
+/* ------------------------------------------------------------------ */
+/* Снимок «В Фото» и запасной путь в «Файлы» (этап 3)                 */
+/* ------------------------------------------------------------------ */
+
+type SaveFallbackReason = 'unsupported' | 'denied' | 'failed';
+
+const SAVE_FALLBACK_TEXT: Record<SaveFallbackReason, string> = {
+  unsupported:
+    'Этот браузер не умеет передавать снимок в «Фото». Сцена осталась на месте — картинку можно сохранить в «Файлы» как PNG.',
+  denied:
+    'Доступ к «Фото» не разрешён. Сцена осталась на месте — картинку можно сохранить в «Файлы» как PNG.',
+  failed:
+    'Сохранить снимок в «Фото» не получилось. Сцена осталась на месте — попробуйте сохранить картинку в «Файлы» как PNG.',
+};
+
+function hideSaveNotice(): void {
+  if (saveNoticeTimer !== null) {
+    window.clearTimeout(saveNoticeTimer);
+    saveNoticeTimer = null;
+  }
+  saveNotice.hidden = true;
+}
+
+/** Видимое сообщение о снимке; VoiceOver слышит его через общий live-регион. */
+function showSaveNotice(message: string, duration = SAVE_NOTICE_MS): void {
+  if (drawingMode.active || fatalShown) return;
+  hideSaveNotice();
+  saveNotice.textContent = message;
+  saveNotice.hidden = false;
+  saveNoticeTimer = window.setTimeout(() => {
+    saveNoticeTimer = null;
+    saveNotice.hidden = true;
+  }, duration);
+  announce(message);
+}
+
+function presentSaveFallback(reason: SaveFallbackReason): void {
+  if (!pendingSave) return;
+  hideSaveNotice();
+  saveFallbackText.textContent = SAVE_FALLBACK_TEXT[reason];
+  const showHint = reason === 'denied';
+  saveFallbackHint.hidden = !showHint;
+  if (showHint) {
+    saveFallbackHint.textContent =
+      'Проверьте разрешение Safari на доступ к «Фото» в Настройках iPad или сохраните картинку в «Файлы».';
+  }
+  if (!saveFallback.open) {
+    if (typeof saveFallback.showModal === 'function') saveFallback.showModal();
+    else saveFallback.setAttribute('open', '');
+  }
+  saveToFiles.focus({ preventScroll: true });
+  announce(SAVE_FALLBACK_TEXT[reason]);
+}
+
+function afterShareFailure(error: unknown): void {
+  const kind = classifyShareFailure(error);
+  if (kind === 'cancelled') {
+    pendingSave = null;
+    showSaveNotice('Сохранение отменено. Сцена осталась прежней.', 2600);
+    return;
+  }
+  presentSaveFallback(kind);
+}
+
+/**
+ * «В Фото» открывает компактный выбор формата. Художник нажимает нужную
+ * пропорцию — и уже в этом же нажатии синхронно готовится PNG выбранного
+ * формата: та же сцена, поза и свет, бюст по центру, без кнопок и панелей.
+ * Затем файл отдаётся системному меню iPad «Поделиться». Состояние сцены,
+ * свет, история отмены, панель, масштаб и localStorage не меняются.
+ */
+function focusPhotoSave(): void {
+  if (ready && !fatalShown && !drawingMode.active && !photoSave.hidden) {
+    photoSave.focus({ preventScroll: true });
+  }
+}
+
+function showPhotoFormat(): void {
+  if (photoFormat.open) return;
+  hideSaveNotice();
+  const initial =
+    findPhotoRatio(lastPhotoRatio)?.id ??
+    pickDefaultPhotoRatio(window.innerWidth || 1, window.innerHeight || 1);
+  const button = photoRatioButtons.find((item) => item.dataset.ratio === initial) ?? photoRatioButtons[0];
+  if (typeof photoFormat.showModal === 'function') photoFormat.showModal();
+  else photoFormat.setAttribute('open', '');
+  button?.focus({ preventScroll: true });
+}
+
+function hidePhotoFormat(): void {
+  if (photoFormat.open) photoFormat.close();
+  else photoFormat.removeAttribute('open');
+  focusPhotoSave();
+}
+
+function cancelPhotoFormat(): void {
+  if (!photoFormat.open) return;
+  hidePhotoFormat();
+  pendingSave = null;
+  showSaveNotice('Сохранение отменено. Сцена осталась прежней.', 2600);
+}
+
+function onPhotoSaveClick(): void {
+  if (!ready || fatalShown || drawingMode.active || photoBusy || saveFallback.open || photoFormat.open) return;
+  if (!scene) return;
+  showPhotoFormat();
+}
+
+function savePhotoWithRatio(ratio: PhotoRatio): void {
+  if (!scene || photoBusy) return;
+  lastPhotoRatio = ratio.id;
+  hidePhotoFormat();
+  const now = new Date();
+  const fileName = formatPhotoFileName(now);
+  let blob: Blob;
+  let file: File;
+  try {
+    // Снимок пересобирается под выбранные пропорции: камера смотрит в центр
+    // бюста, поэтому голова целиком в кадре и не искажается. Фон — тот же
+    // серый эллиптический градиент с центром в середине снимка.
+    const sceneCanvas = scene.renderPhoto(ratio.width, ratio.height);
+    const exportCanvas = composeExportCanvas(sceneCanvas, 50, 50);
+    // Большие временные холсты сразу отпускаем: на iPad память важна.
+    sceneCanvas.width = 0;
+    sceneCanvas.height = 0;
+    blob = canvasToPngBlob(exportCanvas);
+    exportCanvas.width = 0;
+    exportCanvas.height = 0;
+    file = new File([blob], fileName, { type: PNG_MIME_TYPE, lastModified: now.getTime() });
+  } catch {
+    pendingSave = null;
+    showSaveNotice('Не удалось подготовить снимок. Сцена осталась прежней.', 3000);
+    return;
+  }
+
+  pendingSave = { blob, fileName };
+  if (!canSharePngFile(navigator, file)) {
+    presentSaveFallback('unsupported');
+    return;
+  }
+
+  hideSaveNotice();
+  photoBusy = true;
+  let sharing: Promise<void>;
+  try {
+    sharing = navigator.share({ files: [file], title: 'Студия света' });
+  } catch (error) {
+    photoBusy = false;
+    afterShareFailure(error);
+    return;
+  }
+  Promise.resolve(sharing).then(
+    () => {
+      photoBusy = false;
+      pendingSave = null;
+      showSaveNotice('Снимок передан. Проверьте «Фото».');
+    },
+    (error) => {
+      photoBusy = false;
+      afterShareFailure(error);
+    },
+  );
+}
+
+saveToFiles.addEventListener('click', () => {
+  if (!pendingSave) {
+    if (saveFallback.open) saveFallback.close();
+    return;
+  }
+  const { blob, fileName } = pendingSave;
+  try {
+    downloadBlob(blob, fileName);
+  } catch {
+    showSaveNotice('Не удалось начать сохранение в «Файлы». Сцена осталась прежней.', 3000);
+    return;
+  }
+  pendingSave = null;
+  closedAfterFiles = true;
+  if (saveFallback.open) saveFallback.close();
+  else saveFallback.removeAttribute('open');
+  showSaveNotice('Снимок сохраняется в «Файлы».');
+});
+
+saveFallbackClose.addEventListener('click', () => {
+  if (saveFallback.open) saveFallback.close();
+  else saveFallback.removeAttribute('open');
+});
+
+saveFallback.addEventListener('close', () => {
+  const savedToFiles = closedAfterFiles;
+  closedAfterFiles = false;
+  if (!savedToFiles) {
+    pendingSave = null;
+    announce('Сохранение отменено. Сцена осталась прежней.');
+  }
+  if (ready && !fatalShown && !drawingMode.active) {
+    photoSave.focus({ preventScroll: true });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Состав видимых элементов управления                                 */
+/* ------------------------------------------------------------------ */
+
+function renderUi(): void {
+  const alive = ready && !fatalShown;
+  const ui = projectUi(drawingMode, panelOpen, alive && !state.hasRotated);
+
+  const showTop = alive && ui.topControls;
+  topControls.hidden = !showTop;
+  undoButton.hidden = !showTop;
+  drawingStart.hidden = !showTop;
+  photoSave.hidden = !showTop;
+
+  const showTrigger = showTop && !panelOpen;
+  trigger.hidden = !showTrigger;
+  trigger.setAttribute('aria-expanded', panelOpen && showTop && openedPanel === 'light' ? 'true' : 'false');
+  modelTrigger.hidden = !showTrigger;
+  modelTrigger.setAttribute('aria-expanded', panelOpen && showTop && openedPanel === 'model' ? 'true' : 'false');
+
+  const showPanel = alive && ui.panel;
+  const showLightPanel = showPanel && panelOpen && openedPanel === 'light';
+  const showModelPanel = showPanel && panelOpen && openedPanel === 'model';
+  panel.hidden = !showLightPanel;
+  modelPanel.hidden = !showModelPanel;
+  app.dataset.panel = showPanel && panelOpen ? 'open' : 'closed';
+  app.dataset.panelKind = showPanel && panelOpen ? openedPanel : 'none';
+
+  updateHint();
+
+  const showLayer = alive && ui.drawingLayer;
+  drawingLayer.hidden = !showLayer;
+  // В режиме рисования подсказка не просто прозрачна, а полностью убрана из
+  // разметки и дерева доступности — на экране и для VoiceOver остаётся только «Вернуться».
+  hint.hidden = showLayer;
+  if (!showLayer) hideToast();
+
+  app.dataset.mode = alive && drawingMode.active ? 'drawing' : 'normal';
+  app.dataset.canUndo = history.canUndo ? 'true' : 'false';
+}
+
+function showFatal(kind: SceneErrorKind): void {
+  fatalShown = true;
+  ready = false;
+  pendingSave = null;
+  photoBusy = false;
+  hideSaveNotice();
+  if (saveFallback.open) saveFallback.close();
+  if (photoFormat.open) photoFormat.close();
+  panelOpen = false;
+  drawingMode = NORMAL_DRAWING_MODE;
+  activeSources.clear();
+  operationBase = null;
+  wheelBase = null;
+  hideToast();
+  loading.hidden = true;
+  app.dataset.ready = 'false';
+  canvas.setAttribute('aria-label', normalCanvasLabel);
+  renderUi();
+  if (fatalTitle) {
+    fatalTitle.textContent = kind === 'webgl' ? 'Не удалось открыть 3D-сцену' : 'Не удалось загрузить модель';
+  }
+  fatalText.textContent =
+    kind === 'webgl'
+      ? 'Обновите страницу. Если сцена не появилась, откройте её в Safari или другом современном браузере с включённым WebGL.'
+      : 'Обновите страницу. Если не поможет, проверьте, что iPad подключён к той же сети, что и компьютер.';
+  fatal.hidden = false;
+}
+
+function markReady(): void {
+  ready = true;
+  fatalShown = false;
+  loading.hidden = true;
+  app.dataset.ready = 'true';
+  scene?.apply(state);
+  syncSubjectUi();
+  renderUi();
+  updateUndoHistoryUi();
+  refreshLayout();
+}
+
+/* ------------------------------------------------------------------ */
+/* История: кнопка «Отменить» и группировка операций                   */
+/* ------------------------------------------------------------------ */
+
+function updateUndoHistoryUi(): void {
+  const canUndo = history.canUndo;
+  const hadFocus = document.activeElement === undoButton;
+  undoButton.disabled = !canUndo;
+  undoButton.setAttribute('aria-disabled', canUndo ? 'false' : 'true');
+  app.dataset.canUndo = canUndo ? 'true' : 'false';
+  if (!canUndo && hadFocus && !undoButton.hidden) {
+    // Сфокусированная «серая» кнопка теряет фокус в браузере — переводим его
+    // на следующую логичную кнопку, чтобы клавиатурный пользователь не потерялся.
+    drawingStart.focus({ preventScroll: true });
+  }
+}
+
+function commitOperation(before: SceneState, after: SceneState = state): boolean {
+  const added = history.commit(before, after);
+  if (added) updateUndoHistoryUi();
+  return added;
+}
+
+/** Начало непрерывной операции: общая точка отсчёта для всех активных источников. */
+function beginContinuous(source: OperationSource): void {
+  if (drawingMode.active || fatalShown || !ready) return;
+  if (activeSources.size === 0) {
+    flushWheelGroup();
+    operationBase = state;
+  }
+  activeSources.add(source);
+}
+
+/**
+ * Закрывает текущую непрерывную операцию. keepOpen=true используется перед
+ * отменой: шаг фиксируется, но продолжающийся жест начинает новый отсчёт.
+ */
+function finalizeActiveOperations(keepOpen: boolean): void {
+  if (activeSources.size === 0) return;
+  const base = operationBase;
+  if (keepOpen) operationBase = state;
+  if (base) commitOperation(base, state);
+  if (!keepOpen) {
+    activeSources.clear();
+    operationBase = null;
+  }
+}
+
+function endContinuous(source: OperationSource): void {
+  if (!activeSources.has(source)) return;
+  activeSources.delete(source);
+  if (activeSources.size > 0) return;
+  const base = operationBase;
+  operationBase = null;
+  if (base) commitOperation(base, state);
+}
+
+/** Закрывает серию wheel-событий (по паузе или перед другим действием). */
+function flushWheelGroup(): void {
+  if (wheelTimer !== null) {
+    window.clearTimeout(wheelTimer);
+    wheelTimer = null;
+  }
+  if (wheelBase === null) return;
+  const base = wheelBase;
+  wheelBase = null;
+  commitOperation(base, state);
+}
+
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function undoLast(): void {
+  if (drawingMode.active || fatalShown || !ready) return;
+  // Незавершённые группы сначала закрываются, чтобы отмена сняла ровно последнее изменение.
+  flushWheelGroup();
+  finalizeActiveOperations(true);
+  const previous = history.undo(state);
+  if (!previous) {
+    updateUndoHistoryUi();
+    return;
+  }
+  state = previous;
+  if (activeLamp === 'second' && !state.secondLight) activeLamp = 'primary';
+  if (activeSources.size > 0) operationBase = state;
+  // Синхронно: 3D-сцена, панель (точка лампы, ползунок, aria), кнопка и localStorage.
+  scene?.apply(state);
+  lightPanel?.sync(state, activeLamp);
+  syncSubjectUi();
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  saveSceneState(storage, state);
+  updateUndoHistoryUi();
+  updateHint();
+  showUndoFeedback();
+}
+
+/* ------------------------------------------------------------------ */
+/* Раскладка и фон                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Верхний отступ кадра нужен только когда верхние кнопки (при крупном тексте)
+ * переносятся на вторую строку и их нижний край подходит вплотную к голове.
+ * Тогда голова чуть опускается и уменьшается, но остаётся над панелью. В
+ * обычных размерах возвращается 0 — кадр этапа 1 не меняется.
+ */
+function computeTopReserve(width: number, height: number, controlsBottom: number): number {
+  if (!(controlsBottom > 0)) return 0;
+  const layout = layoutInfo(width, height);
+  const base = computeFrame(width, height, 1, 0);
+  const headTop = base.centerY - SILHOUETTE_TOP * base.pxPerUnit;
+  const desired = controlsBottom + 12;
+  if (headTop >= desired) return 0;
+  let reserve = Math.max(0, desired - headTop);
+  const maxReserve = Math.max(0, height - layout.reserveBottom - 140);
+  for (let i = 0; i < 14; i += 1) {
+    const frame = computeFrame(width, height, 1, reserve);
+    const top = frame.centerY - SILHOUETTE_TOP * frame.pxPerUnit;
+    if (top >= desired) return Math.ceil(reserve);
+    reserve += (desired - top) * 1.2;
+    if (reserve >= maxReserve) return Math.floor(maxReserve);
+  }
+  return Math.ceil(reserve);
+}
+
+function refreshLayout(): void {
+  const width = Math.max(1, canvas.clientWidth || window.innerWidth || 1);
+  const height = Math.max(1, canvas.clientHeight || window.innerHeight || 1);
+  const layout = layoutInfo(width, height);
+
+  // Увеличенный текст (например, 200% в настройках браузера) — не только
+  // типографика: под него подстраиваются панель и, при необходимости, кадр.
+  const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  app.dataset.textScale = Number.isFinite(rootPx) && rootPx >= 16 * 1.45 ? 'large' : 'normal';
+
+  app.dataset.layout = layout.mode;
+  app.dataset.narrow = String(layout.narrow);
+  app.style.setProperty('--reserve-right', `${layout.reserveRight}px`);
+  app.style.setProperty('--reserve-bottom', `${layout.reserveBottom}px`);
+  app.style.setProperty('--panel-side-width', `${FRAME.sidePanelWidth}px`);
+  app.style.setProperty(
+    '--panel-bottom-height',
+    `${layout.narrow ? FRAME.bottomNarrowHeight : FRAME.bottomHeight}px`,
+  );
+
+  // Пока открыта панель, кнопки-открыватели скрыты, и верхняя строка может
+  // стать ниже. Замер и отступ кадра при этом не пересчитываем: открытие
+  // панели не должно сдвигать или уменьшать модель (важно при 200% текста
+  // и в узком окне, где правая группа кнопок занимает несколько строк).
+  if (!topControls.hidden && !panelOpen) {
+    const rect = topControls.getBoundingClientRect();
+    if (rect.height > 0) measuredControlsBottom = Math.max(0, rect.bottom);
+  }
+  app.style.setProperty('--top-bar-bottom', `${measuredControlsBottom}px`);
+
+  // Во время «Для рисования» кадр неприкосновенен: не пересчитываем отступ,
+  // даже если пришло событие resize. Актуальный расчёт произойдёт при выходе.
+  if (!drawingMode.active) {
+    reserveTop = computeTopReserve(width, height, measuredControlsBottom);
+  }
+  scene?.setTopReserve(reserveTop);
+  app.style.setProperty('--reserve-top', `${reserveTop}px`);
+
+  // Светлое пятно фона следует за центром свободной области, где стоит голова.
+  // Всё это не зависит от открытой панели: при её появлении фон не меняется.
+  sceneCenterXPercent = ((layout.reserveRight + (width - layout.reserveRight) / 2) / width) * 100;
+  app.style.setProperty('--scene-x', `${sceneCenterXPercent}%`);
+  const usableHeight = Math.max(1, height - layout.reserveBottom - reserveTop);
+  sceneCenterYPercent = Number((((reserveTop + usableHeight / 2) / height) * 100).toFixed(3));
+  app.style.setProperty('--scene-y', `${sceneCenterYPercent}%`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Состояние сцены                                                     */
+/* ------------------------------------------------------------------ */
+
+function applyPose(next: SceneState): void {
+  state = next;
+  scene?.apply(state);
+  scheduleSave();
+}
+
+function onRotate(dxPx: number, dyPx: number): void {
+  if (drawingMode.active || fatalShown) return;
+  const rotated = withRotation(state, dxPx * DRAG_YAW_DEG_PER_PX, dyPx * DRAG_PITCH_DEG_PER_PX);
+  if (rotated.yaw === state.yaw && rotated.pitch === state.pitch) return;
+  const firstTurn = !state.hasRotated;
+  applyPose(firstTurn ? withHasRotated(rotated) : rotated);
+  if (firstTurn) updateHint();
+}
+
+/** Применяет новый масштаб и/или сдвиг кадра, не трогая поворот и свет. */
+function applyView(view: { zoom: number; panX: number; panY: number }): void {
+  if (view.zoom === state.zoom && view.panX === state.panX && view.panY === state.panY) return;
+  applyPose({ ...state, zoom: view.zoom, panX: view.panX, panY: view.panY });
+}
+
+/**
+ * Двухпальцевый жест: масштаб и перемещение — одной непрерывной операцией.
+ * Точка между пальцами остаётся под ними, поэтому приблизить можно именно
+ * нужное место, а сдвинув два пальца вместе — показать отрезанную макушку
+ * или нижний край бюста. Кадр не может «уехать» бесследно: сдвиг ограничен.
+ */
+function onPinch(effect: { zoomFactor: number; dx: number; dy: number; midX: number; midY: number }): void {
+  if (drawingMode.active || fatalShown) return;
+  const rect = canvas.getBoundingClientRect();
+  const view = transformPinchView({
+    width: canvas.clientWidth || window.innerWidth,
+    height: canvas.clientHeight || window.innerHeight,
+    zoom: state.zoom,
+    panX: state.panX,
+    panY: state.panY,
+    factor: effect.zoomFactor,
+    fromX: effect.midX - effect.dx - rect.left,
+    fromY: effect.midY - effect.dy - rect.top,
+    toX: effect.midX - rect.left,
+    toY: effect.midY - rect.top,
+    reserveTop,
+  });
+  applyView(view);
+}
+
+/** Перемещение увеличенного кадра правой/средней кнопкой мыши (тачпад, компьютер). */
+function onPanByMouse(dxPx: number, dyPx: number): void {
+  if (drawingMode.active || fatalShown) return;
+  const view = panViewByPixels(
+    canvas.clientWidth || window.innerWidth,
+    canvas.clientHeight || window.innerHeight,
+    state.zoom,
+    state.panX,
+    state.panY,
+    dxPx,
+    dyPx,
+    reserveTop,
+  );
+  applyView({ zoom: state.zoom, panX: view.x, panY: view.y });
+}
+
+/** Колесо: серия событий копится как одна операция до паузы или другого действия. */
+function onWheelZoom(factor: number): void {
+  if (drawingMode.active || fatalShown) return;
+  const width = canvas.clientWidth || window.innerWidth;
+  const height = canvas.clientHeight || window.innerHeight;
+  const base = computeFrame(width, height, 1, reserveTop);
+  const view = transformPinchView({
+    width,
+    height,
+    zoom: state.zoom,
+    panX: state.panX,
+    panY: state.panY,
+    factor,
+    fromX: base.centerX,
+    fromY: base.centerY,
+    toX: base.centerX,
+    toY: base.centerY,
+    reserveTop,
+  });
+  if (view.zoom === state.zoom && view.panX === state.panX && view.panY === state.panY) return;
+  if (wheelBase === null) wheelBase = state;
+  applyView(view);
+  if (wheelTimer !== null) window.clearTimeout(wheelTimer);
+  wheelTimer = window.setTimeout(() => {
+    wheelTimer = null;
+    flushWheelGroup();
+  }, WHEEL_GROUP_MS);
+}
+
+function onPanelChange(next: SceneState): void {
+  if (drawingMode.active || fatalShown) return;
+  if (sceneValuesEqual(next, state)) return;
+  const before = state;
+  // Дискретное изменение (клавиатура, ввод без pointerdown) — отдельный шаг:
+  // незакрытая серия колеса должна попасть в историю раньше него.
+  if (activeSources.size === 0) flushWheelGroup();
+  state = next;
+  scene?.apply(state);
+  lightPanel?.sync(state, activeLamp);
+  syncSubjectUi();
+  scheduleSave();
+  if (activeSources.size === 0) commitOperation(before, state);
+}
+
+/* ------------------------------------------------------------------ */
+/* Панель света                                                        */
+/* ------------------------------------------------------------------ */
+
+/** Выбор лампы для настройки — только интерфейс, без шага истории и без записи сцены. */
+function selectLamp(slot: LampSlot): void {
+  if (drawingMode.active || fatalShown) return;
+  if (slot === 'second' && !state.secondLight) return;
+  if (activeLamp === slot) return;
+  activeLamp = slot;
+  lightPanel?.sync(state, activeLamp);
+}
+
+/** «Добавить свет»: появляется вторая независимая лампа, она сразу выбрана. */
+function addSecondLight(): void {
+  if (drawingMode.active || fatalShown || state.secondLight) return;
+  const next = withAddedSecondLight(state);
+  if (!next.secondLight) return;
+  activeLamp = 'second';
+  onPanelChange(next);
+}
+
+/** Удаление второй лампы: первая остаётся на своём месте со всеми настройками. */
+function removeSecondLight(): void {
+  if (drawingMode.active || fatalShown || !state.secondLight) return;
+  activeLamp = 'primary';
+  onPanelChange(withRemovedSecondLight(state));
+}
+
+function openPanel(kind: PanelKind): void {
+  if (!ready || panelOpen || fatalShown || drawingMode.active) return;
+  openPanelKind(kind);
+}
+
+/** Открывает одну из панелей («Свет» или «Модель»); второй панели в этот момент нет. */
+function openPanelKind(kind: PanelKind): void {
+  panelOpen = true;
+  openedPanel = kind;
+  renderUi();
+  lightPanel?.sync(state, activeLamp);
+  syncSubjectUi();
+  // Передаём фокус самой панели (не сцене): кадр и свет при этом не меняются.
+  (kind === 'model' ? modelPanel : panel).focus({ preventScroll: true });
+}
+
+function closePanel(returnFocus = true): void {
+  if (!panelOpen) return;
+  const closed = openedPanel;
+  panelOpen = false;
+  renderUi();
+  if (ready && !fatalShown && !drawingMode.active) refreshLayout();
+  if (returnFocus && ready && !fatalShown && !drawingMode.active) {
+    (closed === 'model' ? modelTrigger : trigger).focus({ preventScroll: true });
+  }
+}
+
+/** Выбор модели в панели: один шаг истории, свет и ракурс не меняются. */
+function chooseSubject(id: SubjectId): void {
+  if (!ready || fatalShown || drawingMode.active || id === state.subject) return;
+  const next = withSubject(state, id);
+  if (next === state) return;
+  onPanelChange(next);
+  announce(getSubject(state.subject).announce);
+}
+
+/* ------------------------------------------------------------------ */
+/* Режим «Для рисования»                                               */
+/* ------------------------------------------------------------------ */
+
+function enterDrawingMode(): void {
+  if (!ready || fatalShown || drawingMode.active) return;
+  // Незаконченные жесты и серия колеса не теряются: они становятся шагами истории.
+  flushWheelGroup();
+  finalizeActiveOperations(false);
+  gestures?.reset();
+  hideToast();
+  hideSaveNotice();
+  pendingSave = null;
+  if (panelOpen) panelKindToRestore = openedPanel;
+  drawingMode = startDrawingMode(drawingMode, panelOpen);
+  panelOpen = false;
+  canvas.setAttribute('aria-label', DRAWING_MODE_CANVAS_LABEL);
+  renderUi();
+  drawingReturn.focus({ preventScroll: true });
+  announce('Режим для рисования. Кадр заблокирован. Нажмите «Вернуться», чтобы возобновить управление.');
+}
+
+function exitDrawingMode(): void {
+  if (!drawingMode.active) return;
+  const reopenPanel = panelAfterDrawing(drawingMode, panelOpen);
+  drawingMode = stopDrawingMode(drawingMode);
+  panelOpen = reopenPanel && ready && !fatalShown;
+  if (panelOpen) openedPanel = panelKindToRestore;
+  syncSubjectUi();
+  gestures?.reset();
+  activeSources.clear();
+  operationBase = null;
+  renderUi();
+  lightPanel?.sync(state, activeLamp);
+  refreshLayout();
+  if (panelOpen) (openedPanel === 'model' ? modelPanel : panel).focus({ preventScroll: true });
+  else if (ready && !fatalShown) drawingStart.focus({ preventScroll: true });
+  announce(
+    !panelOpen
+      ? 'Управление снова доступно.'
+      : openedPanel === 'model'
+        ? 'Управление снова доступно. Панель модели открыта.'
+        : 'Управление снова доступно. Панель света открыта.',
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* События                                                                 */
+/* ------------------------------------------------------------------ */
+
+trigger.addEventListener('click', () => openPanel('light'));
+modelTrigger.addEventListener('click', () => openPanel('model'));
+modelDone.addEventListener('click', () => closePanel());
+undoButton.addEventListener('click', undoLast);
+for (const card of modelCards) {
+  card.addEventListener('click', () => {
+    const id = card.dataset.subject;
+    if (isSubjectId(id)) chooseSubject(id);
+  });
+}
+drawingStart.addEventListener('click', enterDrawingMode);
+drawingReturn.addEventListener('click', exitDrawingMode);
+photoSave.addEventListener('click', onPhotoSaveClick);
+for (const button of photoRatioButtons) {
+  button.addEventListener('click', () => {
+    const ratio = findPhotoRatio(button.dataset.ratio);
+    if (!ratio || photoBusy) return;
+    savePhotoWithRatio(ratio);
+  });
+}
+photoFormatClose.addEventListener('click', cancelPhotoFormat);
+photoFormat.addEventListener('cancel', (event) => {
+  // Escape закрывает только выбор формата, а не панель света под ним.
+  event.preventDefault();
+  cancelPhotoFormat();
+});
+photoFormat.addEventListener('click', (event) => {
+  // Щелчок по затемнённой подложке вне окна — тоже отмена.
+  if (event.target === photoFormat) cancelPhotoFormat();
+});
+
+document.addEventListener('keydown', (event) => {
+  // Открытое окно запасного сохранения само обрабатывает Escape и удерживает
+  // фокус. Не даём той же клавише закрыть панель света под ним.
+  if (saveFallback.open || photoFormat.open) return;
+  if (event.key === 'Escape') {
+    if (drawingMode.active) {
+      event.preventDefault();
+      exitDrawingMode();
+      return;
+    }
+    if (panelOpen) {
+      event.preventDefault();
+      closePanel();
+      return;
+    }
+  }
+  // Ctrl+Z / ⌘Z. В режиме рисования, при вводе в поле и с Shift (это был бы
+  // Redo, которого нет) — игнорируем. Redo не добавляем.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    if (event.key.toLowerCase() !== 'z') return;
+    if (drawingMode.active || fatalShown || !ready) return;
+    if (isTextEntryTarget(event.target)) return;
+    event.preventDefault();
+    undoLast();
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Запуск                                                              */
+/* ------------------------------------------------------------------ */
+
+function boot(): void {
+  refreshLayout();
+  window.addEventListener('resize', refreshLayout);
+  window.addEventListener('orientationchange', refreshLayout);
+
+  try {
+    scene = new StudioScene(canvas, {
+      onReady: markReady,
+      onError: (kind) => {
+        // Ошибка загрузки модели: рендерер уже создан, поэтому просто показываем сообщение.
+        scene?.dispose();
+        showFatal(kind);
+      },
+      onLoadingChange: (busy) => {
+        // Первичная загрузка уже показывает «Загружаем модель…» до markReady.
+        if (!ready || fatalShown) return;
+        loading.textContent = 'Загружаем модель…';
+        loading.hidden = !busy;
+      },
+    });
+  } catch {
+    showFatal('webgl');
+    return;
+  }
+  scene.apply(state);
+  scene.setTopReserve(reserveTop);
+
+  lightPanel = new LightPanel(panel, activeLamp, state, {
+    getState: () => state,
+    onChange: onPanelChange,
+    onSelectLamp: selectLamp,
+    onAddLight: addSecondLight,
+    onRemoveLight: removeSecondLight,
+    onOperationStart: beginContinuous,
+    onOperationEnd: endContinuous,
+    onClose: () => closePanel(),
+  });
+  lightPanel.sync(state, activeLamp);
+  syncSubjectUi();
+
+  gestures = attachSceneGestures(canvas, {
+    onRotate,
+    onPinch,
+    onPan: onPanByMouse,
+    onWheelZoom,
+    onGestureStart: () => beginContinuous('canvas'),
+    onGestureEnd: () => endContinuous('canvas'),
+  });
+
+  // Когда текст увеличили уже после загрузки, верхние кнопки меняют размер —
+  // пересчитываем отступ кадра. В «Для рисования» кнопки скрыты, не трогаем.
+  if (typeof ResizeObserver !== 'undefined') {
+    const controlsObserver = new ResizeObserver(() => {
+      if (!ready || fatalShown || drawingMode.active || panelOpen) return;
+      refreshLayout();
+    });
+    controlsObserver.observe(topControls);
+  }
+
+  renderUi();
+  updateUndoHistoryUi();
+}
+
+boot();

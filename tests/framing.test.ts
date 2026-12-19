@@ -1,0 +1,506 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FRAME,
+  PHOTO_FRAME,
+  clampViewPan,
+  computeFrame,
+  computePhotoFrame,
+  layoutInfo,
+  panViewByPixels,
+  transformPinchView,
+  type CameraFrame,
+} from '../src/framing';
+import { PHOTO_RATIOS } from '../src/photoExport';
+import { LIMITS } from '../src/state';
+
+// Полуразмеры бюста после центрирования и масштабирования до высоты 8.
+// Размеры взяты из GLB (Poly Haven Marble Bust 01): ширина 0.27175, глубина 0.29971,
+// высота 0.51494 в единицах файла → после масштаба 15.5357: 4.2218 × 8 × 4.6563.
+const MODEL = {
+  halfX: 2.1109094216645428,
+  halfY: 4,
+  halfZ: 2.328129925024279,
+};
+
+function rad(degrees: number): number {
+  return (degrees * Math.PI) / 180;
+}
+
+/** Проекция точки модели (после поворота Ry(yaw)·Rx(pitch)) в CSS-пиксели кадра. */
+function project(frame: CameraFrame, local: [number, number, number], yawDeg: number, pitchDeg: number) {
+  const [lx, ly, lz] = local;
+  const cp = Math.cos(rad(pitchDeg));
+  const sp = Math.sin(rad(pitchDeg));
+  const pitchedY = ly * cp - lz * sp;
+  const pitchedZ = ly * sp + lz * cp;
+  const cy = Math.cos(rad(yawDeg));
+  const sy = Math.sin(rad(yawDeg));
+  const worldX = lx * cy + pitchedZ * sy;
+  const worldZ = -lx * sy + pitchedZ * cy;
+  const worldY = pitchedY;
+
+  const focal = frame.height / (2 * Math.tan(rad(frame.fovDeg) / 2));
+  const depth = frame.cameraZ - worldZ;
+  return {
+    x: frame.width / 2 + ((worldX - frame.cameraX) * focal) / depth,
+    y: frame.height / 2 - ((worldY - frame.cameraY) * focal) / depth,
+    depth,
+  };
+}
+
+function corners(): Array<[number, number, number]> {
+  const result: Array<[number, number, number]> = [];
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        result.push([sx * MODEL.halfX, sy * MODEL.halfY, sz * MODEL.halfZ]);
+      }
+    }
+  }
+  return result;
+}
+
+describe('раскладка', () => {
+  it('iPad 1180×820: панель справа, под неё резервируется 368 px', () => {
+    const info = layoutInfo(1180, 820);
+    expect(info.mode).toBe('side');
+    expect(info.reserveRight).toBe(FRAME.sidePanelWidth + FRAME.sideInset + FRAME.sideGap);
+    expect(info.reserveRight).toBe(368);
+    expect(info.reserveBottom).toBe(0);
+  });
+
+  it('iPad 820×1180: панель снизу, под неё резервируется 328 px', () => {
+    const info = layoutInfo(820, 1180);
+    expect(info.mode).toBe('bottom');
+    expect(info.narrow).toBe(false);
+    expect(info.reserveRight).toBe(0);
+    expect(info.reserveBottom).toBe(FRAME.bottomHeight + FRAME.bottomInset + FRAME.bottomGap);
+    expect(info.reserveBottom).toBe(328);
+  });
+
+  it('широкий портретный экран тоже ставит панель снизу', () => {
+    expect(layoutInfo(1024, 1366).mode).toBe('bottom');
+    expect(layoutInfo(900, 900).mode).toBe('bottom');
+  });
+
+  it('узкое окно включает компактную нижнюю раскладку с большим резервом высоты', () => {
+    const info = layoutInfo(390, 844);
+    expect(info.mode).toBe('bottom');
+    expect(info.narrow).toBe(true);
+    expect(info.reserveBottom).toBe(FRAME.bottomNarrowHeight + FRAME.bottomInset + FRAME.bottomGap);
+    expect(info.reserveBottom).toBeGreaterThan(328);
+  });
+
+  it('раскладка не зависит от положения света и панели — только от размеров окна', () => {
+    expect(layoutInfo(1180, 820)).toEqual(layoutInfo(1180, 820));
+  });
+});
+
+describe('кадр камеры', () => {
+  it('1180×820: центр головы в середине свободной области слева от панели', () => {
+    const frame = computeFrame(1180, 820, 1);
+    expect(frame.centerX).toBe(406);
+    expect(frame.centerY).toBe(410);
+    expect(frame.baseScale).toBeCloseTo(61.395, 2);
+    expect(frame.pxPerUnit).toBeCloseTo(frame.baseScale, 12);
+    const origin = project(frame, [0, 0, 0], 0, 0);
+    expect(origin.x).toBeCloseTo(406, 9);
+    expect(origin.y).toBeCloseTo(410, 9);
+    // Свободная область не пересекается с будущей панелью.
+    expect(frame.centerX + 370).toBeLessThan(1180 - 368 + 1);
+  });
+
+  it('820×1180: центр головы в середине свободной области над панелью', () => {
+    const frame = computeFrame(820, 1180, 1);
+    expect(frame.centerX).toBe(410);
+    expect(frame.centerY).toBe(426);
+    expect(frame.baseScale).toBeCloseTo(62.0, 2);
+    const origin = project(frame, [0, 0, 0], 0, 0);
+    expect(origin.x).toBeCloseTo(410, 9);
+    expect(origin.y).toBeCloseTo(426, 9);
+  });
+
+  it('при любом масштабе центр головы остаётся на том же месте экрана', () => {
+    for (const [w, h] of [
+      [1180, 820],
+      [820, 1180],
+    ]) {
+      const base = computeFrame(w, h, 1);
+      for (const zoom of [LIMITS.zoomMin, 0.8, 1, 1.35, LIMITS.zoomMax]) {
+        const frame = computeFrame(w, h, zoom);
+        const origin = project(frame, [0, 0, 0], 0, 0);
+        expect(origin.x).toBeCloseTo(base.centerX, 9);
+        expect(origin.y).toBeCloseTo(base.centerY, 9);
+        expect(frame.pxPerUnit).toBeCloseTo(frame.baseScale * zoom, 9);
+        expect(frame.cameraZ).toBeCloseTo(frame.distance, 12);
+        // Масштаб на плоскости центра головы совпадает с baseScale × zoom.
+        const atCenter = project(frame, [1, 0, 0], 0, 0);
+        expect(atCenter.x - origin.x).toBeCloseTo(frame.baseScale * zoom, 9);
+      }
+    }
+  });
+
+  it('масштаб в пределах допустимого и защищён от мусора', () => {
+    const normal = computeFrame(1180, 820, 1.2);
+    expect(computeFrame(1180, 820, 99)).toEqual(computeFrame(1180, 820, LIMITS.zoomMax));
+    expect(computeFrame(1180, 820, -5)).toEqual(computeFrame(1180, 820, LIMITS.zoomMin));
+    expect(computeFrame(1180, 820, Number.NaN)).toEqual(computeFrame(1180, 820, 1));
+    expect(normal.pxPerUnit).toBeGreaterThan(computeFrame(1180, 820, 1).pxPerUnit);
+  });
+
+  it('вертикальный угол обзора 28° и корректный aspect', () => {
+    const frame = computeFrame(820, 1180, 1);
+    expect(frame.fovDeg).toBe(28);
+    // Видимая высота мира на плоскости центра = 2·d·tan(fov/2); в пикселях это высота окна.
+    const visibleHeightWorld = 2 * frame.distance * Math.tan(rad(frame.fovDeg) / 2);
+    expect(visibleHeightWorld * frame.pxPerUnit).toBeCloseTo(1180, 6);
+  });
+
+  it('размеры окна не могут быть нулевыми или отрицательными', () => {
+    const frame = computeFrame(0, 0, 1);
+    expect(frame.width).toBe(1);
+    expect(frame.height).toBe(1);
+    expect(Number.isFinite(frame.cameraZ)).toBe(true);
+  });
+});
+
+describe('кадр фотографии «В Фото»', () => {
+  /**
+   * Проекция углов габарита бюста в кадр фотографии: камера в (0,0,distance)
+   * смотрит в начало координат, fov = 28°, размер кадра w×h пикселей.
+   * Возвращает максимальные |u| и |v| в долях полуширины/полувысоты кадра.
+   */
+  function worstExtent(width: number, height: number, zoom: number): { u: number; v: number; distance: number } {
+    const frame = computePhotoFrame(width, height, zoom);
+    const focal = height / (2 * Math.tan(rad(frame.fovDeg) / 2));
+    let worstU = 0;
+    let worstV = 0;
+    for (let yaw = 0; yaw < 360; yaw += 3) {
+      for (let pitch = -24; pitch <= 24; pitch += 3) {
+        for (const sx of [-1, 1]) {
+          for (const sy of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const lx = sx * MODEL.halfX;
+              const ly = sy * MODEL.halfY;
+              const lz = sz * MODEL.halfZ;
+              const cy = Math.cos(rad(yaw));
+              const syw = Math.sin(rad(yaw));
+              const cp = Math.cos(rad(pitch));
+              const sp = Math.sin(rad(pitch));
+              const pitchedY = ly * cp - lz * sp;
+              const pitchedZ = ly * sp + lz * cp;
+              const wx = lx * cy + pitchedZ * syw;
+              const wz = -lx * syw + pitchedZ * cy;
+              const depth = frame.distance - wz;
+              const px = width / 2 + (wx * focal) / depth;
+              const py = height / 2 - (pitchedY * focal) / depth;
+              worstU = Math.max(worstU, Math.abs((px - width / 2) / (width / 2)));
+              worstV = Math.max(worstV, Math.abs((py - height / 2) / (height / 2)));
+            }
+          }
+        }
+      }
+    }
+    return { u: worstU, v: worstV, distance: frame.distance };
+  }
+
+  it('при zoom = 1 весь бюст целиком в каждом из пяти форматов и при любом повороте/наклоне', () => {
+    for (const ratio of PHOTO_RATIOS) {
+      const extent = worstExtent(ratio.width, ratio.height, 1);
+      expect(extent.distance).toBeGreaterThan(5);
+      expect(Number.isFinite(extent.distance)).toBe(true);
+      expect(extent.u).toBeLessThan(0.92);
+      expect(extent.v).toBeLessThan(0.98);
+    }
+  });
+
+  it('центр бюста проецируется точно в центр каждого формата', () => {
+    for (const ratio of PHOTO_RATIOS) {
+      const frame = computePhotoFrame(ratio.width, ratio.height, 1);
+      expect(frame.fovDeg).toBe(28);
+      const focal = ratio.height / (2 * Math.tan(rad(frame.fovDeg) / 2));
+      // Камера в (0, 0, distance) смотрит в начало координат.
+      const project = (x: number, y: number, z: number) => [
+        ratio.width / 2 + (x * focal) / (frame.distance - z),
+        ratio.height / 2 - (y * focal) / (frame.distance - z),
+      ];
+      expect(project(0, 0, 0)).toEqual([ratio.width / 2, ratio.height / 2]);
+      // Симметричные точки слева/справа от центра остаются симметричными.
+      const left = project(-0.5, 0.4, 0.2);
+      const right = project(0.5, 0.4, 0.2);
+      expect(left[0] + right[0]).toBeCloseTo(ratio.width, 9);
+      expect(left[1]).toBeCloseTo(right[1], 9);
+      // Точка ближе к камере кажется крупнее (перспектива, а не плоская проекция).
+      const far = project(0.5, 0, -1);
+      const nearPoint = project(0.5, 0, 1);
+      expect(Math.abs(nearPoint[0] - ratio.width / 2)).toBeGreaterThan(
+        Math.abs(far[0] - ratio.width / 2),
+      );
+    }
+  });
+
+  it('масштаб zoom приближает или отдаляет камеру ровно обратно пропорционально', () => {
+    const base = computePhotoFrame(1888, 2360, 1);
+    const near = computePhotoFrame(1888, 2360, 1.9);
+    const far = computePhotoFrame(1888, 2360, 0.55);
+    expect(near.distance).toBeCloseTo(base.distance / 1.9, 9);
+    expect(far.distance).toBeCloseTo(base.distance / 0.55, 9);
+    expect(far.distance).toBeGreaterThan(base.distance);
+    expect(near.distance).toBeLessThan(base.distance);
+  });
+
+  it('кадр зависит только от размеров PNG и zoom; nan/мусор дают обычный zoom = 1', () => {
+    expect(computePhotoFrame(2360, 2360, 1)).toEqual(computePhotoFrame(2360, 2360, 1));
+    expect(computePhotoFrame(2360, 2360, Number.NaN)).toEqual(computePhotoFrame(2360, 2360, 1));
+    expect(computePhotoFrame(2360, 2360, 100)).toEqual(computePhotoFrame(2360, 2360, 1.9));
+    expect(computePhotoFrame(2360, 2360, 0.01)).toEqual(computePhotoFrame(2360, 2360, 0.55));
+    expect(PHOTO_FRAME.padding).toBeGreaterThan(0.9);
+    expect(PHOTO_FRAME.padding).toBeLessThan(1);
+  });
+});
+
+describe('силуэт при крайних поворотах не заходит под панель (zoom = 1)', () => {
+  const viewports: Array<[number, number]> = [
+    [1180, 820],
+    [820, 1180],
+    [900, 820],
+    [1024, 768],
+    [1180, 820 + 0.1],
+  ];
+
+  it.each(viewports)('%i×%i: все углы и наклоны головы помещаются в свободную область', (w, h) => {
+    const frame = computeFrame(w, h, 1);
+    const info = layoutInfo(w, h);
+    const left = 1;
+    const top = 1;
+    const right = w - info.reserveRight - 1;
+    const bottom = h - info.reserveBottom - 1;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let yaw = 0; yaw < 360; yaw += 2) {
+      for (const pitch of [LIMITS.pitchMin, -12, 0, 12, LIMITS.pitchMax]) {
+        for (const corner of corners()) {
+          const p = project(frame, corner, yaw, pitch);
+          expect(p.depth).toBeGreaterThan(0);
+          minX = Math.min(minX, p.x);
+          maxX = Math.max(maxX, p.x);
+          minY = Math.min(minY, p.y);
+          maxY = Math.max(maxY, p.y);
+        }
+      }
+    }
+    expect(minX).toBeGreaterThan(left);
+    expect(maxX).toBeLessThan(right);
+    expect(minY).toBeGreaterThan(top);
+    expect(maxY).toBeLessThan(bottom);
+  });
+
+  it('на iPad-размерах остаётся заметный воздух до панели и краёв', () => {
+    for (const [w, h] of [
+      [1180, 820],
+      [820, 1180],
+    ]) {
+      const frame = computeFrame(w, h, 1);
+      const info = layoutInfo(w, h);
+      let halfWidth = 0;
+      let halfHeight = 0;
+      for (let yaw = 0; yaw < 360; yaw += 2) {
+        for (const pitch of [LIMITS.pitchMin, 0, LIMITS.pitchMax]) {
+          for (const corner of corners()) {
+            const p = project(frame, corner, yaw, pitch);
+            halfWidth = Math.max(halfWidth, Math.abs(p.x - frame.centerX));
+            halfHeight = Math.max(halfHeight, Math.abs(p.y - frame.centerY));
+          }
+        }
+      }
+      const freeHalfWidth = (w - info.reserveRight) / 2;
+      const freeHalfHeight = (h - info.reserveBottom) / 2;
+      // Самый тесный случай — 1180×820 при yaw ≈ 156° и наклоне −24°: слева остаётся ~24 px.
+      expect(freeHalfWidth - halfWidth).toBeGreaterThan(20);
+      expect(freeHalfHeight - halfHeight).toBeGreaterThan(20);
+    }
+  });
+});
+
+describe('верхний отступ кадра для крупного текста (reserveTop, этап 2)', () => {
+  it('без аргумента и с reserveTop = 0 кадр совпадает с этапом 1', () => {
+    for (const [w, h] of [
+      [1180, 820],
+      [820, 1180],
+      [540, 900],
+    ]) {
+      const oldFrame = computeFrame(w, h, 1);
+      expect(computeFrame(w, h, 1, 0)).toEqual(oldFrame);
+    }
+  });
+
+  it('отступ только опускает центр и уменьшает масштаб, не сдвигая по горизонтали', () => {
+    const base = computeFrame(540, 900, 1);
+    const frame = computeFrame(540, 900, 1, 90);
+    expect(frame.centerX).toBe(base.centerX);
+    expect(frame.centerY).toBeGreaterThan(base.centerY);
+    expect(frame.centerY).toBeCloseTo(90 + (900 - base.layout.reserveBottom - 90) / 2, 9);
+    expect(frame.baseScale).toBeLessThan(base.baseScale);
+    expect(frame.centerY + base.layout.reserveBottom).toBeLessThan(900);
+    // Центр головы по-прежнему проецируется в центр свободной области.
+    const origin = project(frame, [0, 0, 0], 0, 0);
+    expect(origin.x).toBeCloseTo(frame.centerX, 9);
+    expect(origin.y).toBeCloseTo(frame.centerY, 9);
+    expect(frame.baseScale).toBeCloseTo(frame.pxPerUnit, 9);
+  });
+
+  it('верх головы при reserveTop оказывается ниже запрошенной границы', () => {
+    const frame = computeFrame(540, 900, 1, 140);
+    // Расчётная вершина модели (высота 8, центр в начале координат) — centerY − 4·pxPerUnit.
+    expect(frame.centerY - 4 * frame.pxPerUnit).toBeGreaterThan(140);
+  });
+
+  it('мусор и слишком большой reserveTop безопасно ограничиваются', () => {
+    const frame = computeFrame(820, 1180, 1, 10_000);
+    expect(Number.isFinite(frame.centerY)).toBe(true);
+    expect(Number.isFinite(frame.baseScale)).toBe(true);
+    expect(frame.baseScale).toBeGreaterThan(0);
+    expect(frame.centerY).toBeLessThan(1180);
+    expect(computeFrame(820, 1180, 1, Number.NaN)).toEqual(computeFrame(820, 1180, 1, 0));
+    expect(computeFrame(820, 1180, 1, -50)).toEqual(computeFrame(820, 1180, 1, 0));
+  });
+
+  it('на обычных размерах этапа 1 верх головы остаётся ниже верхних кнопок (≥ 12 px запаса)', () => {
+    const normalChromeBottom = 14 + 50; // top + высота кнопок при обычном тексте
+    for (const [w, h] of [
+      [820, 1180],
+      [1180, 820],
+      [540, 900],
+    ]) {
+      const frame = computeFrame(w, h, 1, 0);
+      const headTop = frame.centerY - 4 * frame.pxPerUnit;
+      expect(headTop).toBeGreaterThan(normalChromeBottom + 12);
+    }
+  });
+});
+
+describe('увеличенный кадр можно перемещать (исправление проверки на iPad)', () => {
+  const IPAD = [820, 1180] as const;
+
+  it('при zoom ≤ 1 сдвиг всегда нулевой, а при приближении ограничен', () => {
+    for (const zoom of [LIMITS.zoomMin, 0.8, 1]) {
+      expect(clampViewPan(...IPAD, zoom, 2, -3)).toEqual({ x: 0, y: 0 });
+    }
+    const atMax = clampViewPan(...IPAD, LIMITS.zoomMax, 99, -99);
+    expect(atMax.x).toBeGreaterThan(0);
+    expect(atMax.y).toBeLessThan(0);
+    expect(Math.abs(atMax.x)).toBeLessThan(LIMITS.panMax);
+    expect(Math.abs(atMax.y)).toBeLessThan(LIMITS.panMax);
+    // Глубже в масштабе — больше свободы перемещения.
+    const shallow = clampViewPan(...IPAD, 1.2, 99, 99);
+    expect(shallow.x).toBeLessThan(atMax.x);
+    expect(shallow.y).toBeLessThan(Math.abs(atMax.y));
+  });
+
+  it('computeFrame сдвигает камеру так, что центр головы уходит на pan × масштаб', () => {
+    const frame = computeFrame(...IPAD, 1.9, 0, 0.8, -0.6);
+    expect(frame.panX).toBeCloseTo(0.8, 9);
+    expect(frame.panY).toBeCloseTo(-0.6, 9);
+    const origin = project(frame, [0, 0, 0], 0, 0);
+    expect(origin.x).toBeCloseTo(frame.centerX + frame.panX * frame.pxPerUnit, 6);
+    expect(origin.y).toBeCloseTo(frame.centerY + frame.panY * frame.pxPerUnit, 6);
+    // Слишком большой сдвиг молча ограничивается, кадр не улетает.
+    const clamped = computeFrame(...IPAD, 1.9, 0, 100, 100);
+    expect(clamped.panX).toBeLessThanOrEqual(LIMITS.panMax);
+    expect(Number.isFinite(clamped.cameraX)).toBe(true);
+  });
+
+  it('panViewByPixels ведёт кадр за пальцем и не работает без приближения', () => {
+    const base = computeFrame(...IPAD, 1.9);
+    const moved = panViewByPixels(...IPAD, 1.9, 0, 0, 80, -60);
+    expect(moved.x * base.pxPerUnit).toBeCloseTo(80, 6);
+    expect(moved.y * base.pxPerUnit).toBeCloseTo(-60, 6);
+    expect(panViewByPixels(...IPAD, 1, 0, 0, 80, -60)).toEqual({ x: 0, y: 0 });
+    // Упор в границу: повторный сдвиг в ту же сторону не уводит кадр дальше.
+    const edge = panViewByPixels(...IPAD, 1.9, 0, 0, 100000, 100000);
+    const again = panViewByPixels(...IPAD, 1.9, edge.x, edge.y, 1000, 1000);
+    expect(again).toEqual(edge);
+  });
+
+  it('pinch удерживает точку между пальцами под ними при изменении масштаба', () => {
+    const width = IPAD[0];
+    const height = IPAD[1];
+    const base = computeFrame(width, height, 1);
+    const fromX = 520;
+    const fromY = 330;
+    const worldX = (fromX - base.centerX) / base.pxPerUnit;
+    const worldY = (fromY - base.centerY) / base.pxPerUnit;
+    const next = transformPinchView({
+      width,
+      height,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      factor: 1.5,
+      fromX,
+      fromY,
+      toX: fromX,
+      toY: fromY,
+    });
+    expect(next.zoom).toBeCloseTo(1.5, 9);
+    const pxAfter = base.baseScale * next.zoom;
+    const screenAfterX = base.centerX + (next.panX + worldX) * pxAfter;
+    const screenAfterY = base.centerY + (next.panY + worldY) * pxAfter;
+    expect(screenAfterX).toBeCloseTo(fromX, 6);
+    expect(screenAfterY).toBeCloseTo(fromY, 6);
+    expect(next.panX).toBeLessThan(0); // приближали справа от центра — кадр ушёл влево
+  });
+
+  it('два пальца вместе двигают кадр, а возврат к zoom 1 центрирует его', () => {
+    const before = transformPinchView({
+      width: IPAD[0],
+      height: IPAD[1],
+      zoom: 1.9,
+      panX: 0,
+      panY: 0,
+      factor: 1,
+      fromX: 410,
+      fromY: 500,
+      toX: 470,
+      toY: 560,
+    });
+    const px = computeFrame(...IPAD, 1.9).pxPerUnit;
+    expect(before.panX * px).toBeCloseTo(60, 6);
+    expect(before.panY * px).toBeCloseTo(60, 6);
+    const back = transformPinchView({
+      width: IPAD[0],
+      height: IPAD[1],
+      zoom: 1.9,
+      panX: before.panX,
+      panY: before.panY,
+      factor: 1 / 1.9,
+      fromX: 410,
+      fromY: 426,
+      toX: 410,
+      toY: 426,
+    });
+    expect(back.zoom).toBeCloseTo(1, 9);
+    expect(back.panX).toBe(0);
+    expect(back.panY).toBe(0);
+  });
+
+  it('мусорные аргументы pinch не ломают кадр', () => {
+    const next = transformPinchView({
+      width: IPAD[0],
+      height: IPAD[1],
+      zoom: Number.NaN,
+      panX: Number.NaN,
+      panY: Number.POSITIVE_INFINITY,
+      factor: -5,
+      fromX: Number.NaN,
+      fromY: Number.NaN,
+      toX: Number.NaN,
+      toY: Number.NaN,
+    });
+    expect(next.zoom).toBe(1);
+    expect(next.panX).toBe(0);
+    expect(next.panY).toBe(0);
+  });
+});

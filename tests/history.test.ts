@@ -1,0 +1,498 @@
+import { describe, expect, it } from 'vitest';
+import {
+  HISTORY_LIMIT,
+  SceneHistory,
+  copySceneState,
+  sceneValues,
+  sceneValuesEqual,
+  valuesEqual,
+  withSceneValues,
+} from '../src/history';
+import {
+  createDefaultState,
+  validateState,
+  withAddedSecondLight,
+  withAzimuth,
+  withElevation,
+  withHasRotated,
+  withLightColor,
+  withLightEnabled,
+  withLightIntensity,
+  withRemovedSecondLight,
+  withRotation,
+  withSubject,
+  withZoomFactor,
+  type SceneState,
+} from '../src/state';
+
+function stateWith(patch: Partial<SceneState>): SceneState {
+  return { ...createDefaultState(), ...patch };
+}
+
+/** Заведомо различные допустимые состояния (для проверок предела и порядка отмены). */
+function distinctState(index: number): SceneState {
+  const zoom = 0.6 + (index % 9) * 0.1;
+  let state = stateWith({
+    yaw: (index * 37.3) % 360,
+    pitch: ((index % 7) - 3) * 3,
+    zoom,
+    panX: zoom > 1 ? 0.1 : 0,
+    panY: 0,
+    azimuth: (index * 11) % 360,
+    elevation: -50 + (index % 10) * 11,
+    primaryLight: {
+      enabled: index % 3 !== 0,
+      intensity: 60 + (index % 5) * 20,
+      color: index % 3 === 0 ? 'warm' : index % 3 === 1 ? 'white' : 'cool',
+    },
+    hasRotated: index > 0,
+  });
+  if (index % 2 === 0) {
+    state = withAddedSecondLight(state, {
+      azimuth: (index * 23) % 360,
+      elevation: -20 + (index % 6) * 10,
+      intensity: 40 + (index % 4) * 15,
+      color: index % 4 === 0 ? 'cool' : 'warm',
+      enabled: index % 3 !== 1,
+    });
+  }
+  return state;
+}
+
+/** Небольшая последовательность реальных операций над сценой. */
+function applyOperation(state: SceneState, index: number): SceneState {
+  let withSecond = state;
+  switch (index % 8) {
+    case 0:
+      return withRotation(state, 30, 5);
+    case 1:
+      return withZoomFactor(state, 1.2);
+    case 2:
+      return withAzimuth(state, state.azimuth + 20);
+    case 3:
+      return withElevation(state, state.elevation + 10);
+    case 4:
+      withSecond = state.secondLight ? state : withAddedSecondLight(state);
+      return withLightIntensity(withSecond, 'second', (withSecond.secondLight?.intensity ?? 65) + 5);
+    case 5:
+      return state.secondLight ? withLightColor(state, 'second', state.secondLight.color === 'cool' ? 'warm' : 'cool') : state;
+    case 6:
+      return state.secondLight ? withLightEnabled(state, 'second', !state.secondLight.enabled) : withLightEnabled(state, 'primary', !state.primaryLight.enabled);
+    default:
+      return state.secondLight ? withAzimuth(state, state.secondLight.azimuth + 15, 'second') : withRemovedSecondLight(withAddedSecondLight(state));
+  }
+}
+
+describe('чистые помощники истории', () => {
+  it('sceneValues берёт все изменяемые параметры, включая обе лампы и модель, и не включает hasRotated', () => {
+    let state = stateWith({
+      yaw: 12,
+      pitch: 4,
+      zoom: 1.3,
+      panX: 0.25,
+      panY: -0.15,
+      azimuth: 99,
+      elevation: -5,
+      hasRotated: true,
+    });
+    state = withAddedSecondLight(state, { azimuth: 210, elevation: 15, intensity: 70, color: 'cool' });
+    state = withLightIntensity(withLightColor(state, 'primary', 'warm'), 'primary', 120);
+    const values = sceneValues(state);
+    expect(values).toEqual({
+      version: 4,
+      yaw: 12,
+      pitch: 4,
+      zoom: 1.3,
+      panX: 0.25,
+      panY: -0.15,
+      azimuth: 99,
+      elevation: -5,
+      primaryLight: { enabled: true, intensity: 120, color: 'warm' },
+      secondLight: { enabled: true, intensity: 70, color: 'cool', azimuth: 210, elevation: 15 },
+      subject: 'houdon',
+    });
+    expect('hasRotated' in values).toBe(false);
+    expect(Object.keys(values).sort()).toEqual([
+      'azimuth',
+      'elevation',
+      'panX',
+      'panY',
+      'pitch',
+      'primaryLight',
+      'secondLight',
+      'subject',
+      'version',
+      'yaw',
+      'zoom',
+    ]);
+  });
+
+  it('valuesEqual и sceneValuesEqual сравнивают значения и вложенные лампы, а не ссылки', () => {
+    const a = withAddedSecondLight(stateWith({ yaw: 10 }));
+    const b = copySceneState(a);
+    expect(a).not.toBe(b);
+    expect(a.primaryLight).not.toBe(b.primaryLight);
+    expect(a.secondLight).not.toBe(b.secondLight);
+    expect(valuesEqual(sceneValues(a), sceneValues(b))).toBe(true);
+    expect(sceneValuesEqual(a, b)).toBe(true);
+    expect(sceneValuesEqual(a, withHasRotated(a))).toBe(true);
+    const variants: Array<SceneState> = [
+      stateWith({ yaw: 11 }),
+      stateWith({ pitch: 0 }),
+      stateWith({ zoom: 1.0001 }),
+      stateWith({ panX: 0.01 }),
+      stateWith({ panY: 0.01 }),
+      withAzimuth(a, 321),
+      withElevation(a, 37),
+      withLightEnabled(a, 'primary', false),
+      withLightIntensity(a, 'primary', 101),
+      withLightColor(a, 'primary', 'warm'),
+      withLightEnabled(a, 'second', false),
+      withLightIntensity(a, 'second', 66),
+      withLightColor(a, 'second', 'warm'),
+      withAzimuth(a, 206, 'second'),
+      withElevation(a, 25, 'second'),
+      withRemovedSecondLight(a),
+      withSubject(a, 'david'),
+      withSubject(a, 'cube'),
+    ];
+    for (const variant of variants) expect(sceneValuesEqual(a, variant)).toBe(false);
+  });
+
+  it('withSceneValues меняет все параметры сцены, сохраняя hasRotated, и не мутирует current', () => {
+    const current = withAddedSecondLight(stateWith({ hasRotated: true }));
+    const wanted = withLightColor(
+      withLightIntensity(stateWith({ yaw: 1, pitch: 2, zoom: 0.8, panX: 0, panY: 0 }), 'second', 80),
+      'primary',
+      'warm',
+    );
+    const next = withSceneValues(current, sceneValues(wanted));
+    expect(next).toEqual({ ...wanted, hasRotated: true });
+    expect(next.version).toBe(4);
+    expect(next.hasRotated).toBe(true);
+    expect(current.yaw).toBe(26); // исходный объект не изменён
+    expect(current.primaryLight.color).toBe('white');
+    expect(validateState(next)).not.toBeNull();
+  });
+
+  it('copySceneState делает глубокую независимую копию', () => {
+    const state = withAddedSecondLight(stateWith({ hasRotated: true }));
+    const copy = copySceneState(state);
+    expect(copy).toEqual(state);
+    expect(copy).not.toBe(state);
+    expect(copy.primaryLight).not.toBe(state.primaryLight);
+    expect(copy.secondLight).not.toBe(state.secondLight);
+    copy.primaryLight.intensity = 5;
+    if (copy.secondLight) copy.secondLight.azimuth = 5;
+    expect(state.primaryLight.intensity).toBe(100);
+    expect(state.secondLight?.azimuth).toBe(120);
+  });
+});
+
+describe('SceneHistory: пустая история и commit', () => {
+  it('новая история пуста: canUndo=false, size=0, peek=null, undo=null', () => {
+    const history = new SceneHistory();
+    expect(history.canUndo).toBe(false);
+    expect(history.size).toBe(0);
+    expect(history.peek()).toBeNull();
+    expect(history.undo(createDefaultState())).toBeNull();
+    expect(history.capacity).toBe(HISTORY_LIMIT);
+    expect(HISTORY_LIMIT).toBe(50);
+  });
+
+  it('предел должен быть целым положительным числом', () => {
+    for (const bad of [0, -3, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => new SceneHistory(bad)).toThrow(RangeError);
+    }
+    expect(() => new SceneHistory(1)).not.toThrow();
+  });
+
+  it('commit записывает шаг только при реальном изменении сцены', () => {
+    const history = new SceneHistory();
+    const a = createDefaultState();
+    const same = stateWith({});
+    expect(history.commit(a, same)).toBe(false);
+    expect(history.size).toBe(0);
+
+    const rotated = withRotation(a, 10, 0);
+    expect(history.commit(a, rotated)).toBe(true);
+    expect(history.size).toBe(1);
+    expect(history.canUndo).toBe(true);
+    expect(history.peek()).toEqual(a);
+  });
+
+  it('изменение одного только hasRotated не считается шагом истории', () => {
+    const history = new SceneHistory();
+    const a = createDefaultState();
+    const flagged = withHasRotated(a);
+    expect(history.commit(a, flagged)).toBe(false);
+    expect(history.size).toBe(0);
+  });
+
+  it('commit каждого параметра вида, света и обеих ламп создаёт шаг', () => {
+    const history = new SceneHistory();
+    let current = withAddedSecondLight(createDefaultState());
+    const operations: Array<(s: SceneState) => SceneState> = [
+      (s) => withRotation(s, 15, 0),
+      (s) => withRotation(s, 0, 8),
+      (s) => withZoomFactor(s, 1.25),
+      (s) => ({ ...s, panX: 0.4 }),
+      (s) => withAzimuth(s, 100),
+      (s) => withElevation(s, 20),
+      (s) => withLightEnabled(s, 'primary', false),
+      (s) => withLightIntensity(s, 'primary', 130),
+      (s) => withLightColor(s, 'primary', 'warm'),
+      (s) => withAzimuth(s, 180, 'second'),
+      (s) => withElevation(s, 30, 'second'),
+      (s) => withLightEnabled(s, 'second', false),
+      (s) => withLightIntensity(s, 'second', 90),
+      (s) => withLightColor(s, 'second', 'warm'),
+      (s) => withLightColor(s, 'second', 'cool'),
+      (s) => withRemovedSecondLight(s),
+      (s) => withAddedSecondLight(s),
+      (s) => withSubject(s, 'david'),
+      (s) => withSubject(s, 'model_woman'),
+      (s) => withSubject(s, 'cube'),
+      (s) => withSubject(s, 'sphere'),
+      (s) => withSubject(s, 'houdon'),
+    ];
+    for (const operation of operations) {
+      const next = operation(current);
+      expect(sceneValuesEqual(next, current)).toBe(false);
+      expect(history.commit(current, next)).toBe(true);
+      current = next;
+    }
+    expect(history.size).toBe(operations.length);
+  });
+});
+
+describe('SceneHistory: отмена', () => {
+  it('undo возвращает состояние до последней операции и снимает только её', () => {
+    const history = new SceneHistory();
+    const a = createDefaultState();
+    const b = withRotation(a, 40, 6);
+    const c = withZoomFactor(b, 1.4);
+    history.commit(a, b);
+    history.commit(b, c);
+
+    const afterFirstUndo = history.undo(c);
+    expect(afterFirstUndo).not.toBeNull();
+    expect(sceneValuesEqual(afterFirstUndo!, b)).toBe(true);
+    expect(history.size).toBe(1);
+    expect(history.canUndo).toBe(true);
+
+    const afterSecondUndo = history.undo(afterFirstUndo!);
+    expect(sceneValuesEqual(afterSecondUndo!, a)).toBe(true);
+    expect(afterSecondUndo!.zoom).toBe(1);
+    expect(history.size).toBe(0);
+    expect(history.canUndo).toBe(false);
+    expect(history.undo(afterSecondUndo!)).toBeNull();
+  });
+
+  it('последовательные отмены идут шаг за шагом до исходного состояния', () => {
+    const history = new SceneHistory();
+    const states: SceneState[] = [createDefaultState()];
+    for (let i = 0; i < 16; i += 1) states.push(applyOperation(states[i]!, i));
+    for (let i = 1; i < states.length; i += 1) history.commit(states[i - 1]!, states[i]!);
+    expect(history.size).toBe(16);
+
+    let current = states[states.length - 1]!;
+    for (let i = states.length - 2; i >= 0; i -= 1) {
+      current = history.undo(current)!;
+      expect(sceneValuesEqual(current, states[i]!)).toBe(true);
+    }
+    expect(history.canUndo).toBe(false);
+    expect(current).toEqual(states[0]);
+    expect(history.undo(current)).toBeNull();
+  });
+
+  it('отмена возвращает положение, яркость, цвет и включение обеих ламп целиком', () => {
+    const history = new SceneHistory();
+    let before = withAddedSecondLight(stateWith({ yaw: 70, pitch: 12, zoom: 1.4, panX: 0.3, panY: -0.2, azimuth: 45, elevation: -20 }));
+    before = withLightIntensity(withLightColor(before, 'primary', 'warm'), 'primary', 140);
+    before = withLightEnabled(withLightIntensity(withLightColor(before, 'second', 'cool'), 'second', 80), 'second', false);
+    before = { ...before, hasRotated: true };
+    let after = withLightEnabled(before, 'second', true);
+    after = withLightColor(withLightIntensity(after, 'primary', 70), 'second', 'warm');
+    after = withLightEnabled(withAzimuth(after, 200, 'second'), 'primary', false);
+    history.commit(before, after);
+    const restored = history.undo(after)!;
+    expect(sceneValues(restored)).toEqual(sceneValues(before));
+    expect(restored.version).toBe(before.version);
+  });
+
+  it('отмена удаления и добавления второй лампы возвращает её настройки', () => {
+    const history = new SceneHistory();
+    const single = createDefaultState();
+    const withSecond = withLightIntensity(withLightColor(withAddedSecondLight(single), 'second', 'warm'), 'second', 90);
+    history.commit(single, withSecond);
+    const removed = withRemovedSecondLight(withSecond);
+    history.commit(withSecond, removed);
+    expect(history.undo(removed)?.secondLight).toEqual(withSecond.secondLight);
+    expect(history.undo(withSecond)).toEqual(single);
+    expect(history.undo(withSecond)).toBeNull();
+  });
+
+  it('отмена возвращает прежнюю модель: выбор Давида и модели — отдельные шаги', () => {
+    const history = new SceneHistory();
+    const houdon = createDefaultState();
+    const david = withSubject(houdon, 'david');
+    const faustina = withSubject(david, 'model_woman');
+    expect(history.commit(houdon, david)).toBe(true);
+    expect(history.commit(david, faustina)).toBe(true);
+    const backToDavid = history.undo(faustina)!;
+    expect(backToDavid.subject).toBe('david');
+    expect(sceneValuesEqual(backToDavid, david)).toBe(true);
+    const backToHoudon = history.undo(backToDavid)!;
+    expect(backToHoudon.subject).toBe('houdon');
+    expect(sceneValuesEqual(backToHoudon, houdon)).toBe(true);
+    expect(history.canUndo).toBe(false);
+  });
+
+  it('снимок истории хранит выбранную модель независимо от последующих изменений состояния', () => {
+    const history = new SceneHistory();
+    const before = withSubject(createDefaultState(), 'model_woman');
+    const after = withRotation(before, 30, 0);
+    history.commit(before, after);
+    before.subject = 'sphere';
+    expect(history.undo(after)!.subject).toBe('model_woman');
+  });
+
+  it('hasRotated не откатывается: подсказка первого поворота не возвращается после отмены', () => {
+    const history = new SceneHistory();
+    const before = createDefaultState();
+    const rotated = withHasRotated(withRotation(before, 25, 4));
+    expect(rotated.hasRotated).toBe(true);
+    history.commit(before, rotated);
+    const restored = history.undo(rotated)!;
+    expect(restored.hasRotated).toBe(true);
+    expect(restored.yaw).toBe(before.yaw);
+    expect(restored.pitch).toBe(before.pitch);
+  });
+
+  it('round-trip: состояние после commit и undo совпадает с исходным, включая JSON', () => {
+    const history = new SceneHistory();
+    let before = stateWith({ yaw: 77.25, pitch: 8.5, zoom: 1.333, azimuth: 5.5, elevation: 42, hasRotated: true });
+    before = withAddedSecondLight(before, { azimuth: 200, elevation: 10, color: 'warm', intensity: 80 });
+    const after = withLightEnabled(withRotation(withZoomFactor(before, 0.8), -33, 7), 'second', false);
+    history.commit(before, after);
+    const restored = history.undo(after)!;
+    expect(restored).toEqual(before);
+    expect(JSON.stringify(restored)).toBe(JSON.stringify(before));
+    expect(validateState(JSON.parse(JSON.stringify(restored)))).toEqual(before);
+  });
+
+  it('undo не изменяет переданный current и не добавляет шагов в историю', () => {
+    const history = new SceneHistory();
+    const a = createDefaultState();
+    const b = withRotation(a, 20, 0);
+    history.commit(a, b);
+    const current = copySceneState(b);
+    const restored = history.undo(current)!;
+    expect(current).toEqual(b);
+    expect(restored).not.toBe(current);
+    expect(history.size).toBe(0);
+  });
+});
+
+describe('SceneHistory: предел и независимость снимков', () => {
+  it('по умолчанию хранит не больше 50 шагов и вытесняет самые старые', () => {
+    const history = new SceneHistory();
+    const states = Array.from({ length: HISTORY_LIMIT + 11 }, (_, i) => distinctState(i));
+    for (let i = 1; i < states.length; i += 1) {
+      expect(history.commit(states[i - 1]!, states[i]!)).toBe(true);
+    }
+    expect(history.size).toBe(HISTORY_LIMIT);
+    let current = states[states.length - 1]!;
+    let steps = 0;
+    let last = current;
+    while (history.canUndo) {
+      current = history.undo(current)!;
+      last = current;
+      steps += 1;
+    }
+    expect(steps).toBe(HISTORY_LIMIT);
+    expect(history.size).toBe(0);
+    // Самым старым сохранённым снимком было состояние перед 11-й (последней из 60) операцией:
+    // states.length - 1 - 50 — индекс состояния, до которого дотягивается история.
+    expect(sceneValues(last)).toEqual(sceneValues(states[states.length - 1 - HISTORY_LIMIT]!));
+    expect(sceneValuesEqual(last, states[0])).toBe(false);
+  });
+
+  it('предел 3: после пяти операций отменяются только три последние', () => {
+    const history = new SceneHistory(3);
+    const states = Array.from({ length: 6 }, (_, i) => distinctState(i + 1));
+    for (let i = 1; i <= 5; i += 1) history.commit(states[i - 1]!, states[i]!);
+    expect(history.size).toBe(3);
+    expect(sceneValues(history.peek()!)).toEqual(sceneValues(states[4]!));
+    let current = states[5]!;
+    const undones: SceneState[] = [];
+    while (history.canUndo) {
+      current = history.undo(current)!;
+      undones.push(current);
+    }
+    expect(undones.map((s) => sceneValues(s))).toEqual([
+      sceneValues(states[4]!),
+      sceneValues(states[3]!),
+      sceneValues(states[2]!),
+    ]);
+    // До состояния states[1] и states[0] история уже не дотягивается.
+    expect(sceneValuesEqual(current, states[1]!)).toBe(false);
+  });
+
+  it('снимки независимы от последующих изменений исходных объектов, включая лампы', () => {
+    const history = new SceneHistory();
+    let before = withAddedSecondLight(stateWith({ yaw: 70, pitch: 2, zoom: 1.2, azimuth: 100, elevation: 10 }));
+    before = withLightIntensity(withLightColor(before, 'primary', 'warm'), 'primary', 130);
+    const after = withRotation(before, 30, 0);
+    history.commit(before, after);
+    // Внешний код «портит» исходные объекты после коммита — история не должна измениться.
+    before.primaryLight.intensity = 10;
+    before.primaryLight.color = 'cool';
+    if (before.secondLight) before.secondLight.azimuth = 1;
+    (before as { yaw: number }).yaw = 999;
+    (before as { hasRotated: boolean }).hasRotated = true;
+    const restored = history.undo(after)!;
+    expect(restored.yaw).toBe(70);
+    expect(restored.primaryLight).toEqual({ enabled: true, intensity: 130, color: 'warm' });
+    expect(restored.secondLight?.azimuth).toBe(120);
+    expect(restored.hasRotated).toBe(after.hasRotated); // hasRotated не откатывается
+  });
+
+  it('peek возвращает копию, а результат undo можно менять без влияния на стек', () => {
+    const history = new SceneHistory();
+    const a = createDefaultState();
+    const b = withRotation(a, 10, 0);
+    const c = withRotation(b, 10, 0);
+    history.commit(a, b);
+    history.commit(b, c);
+
+    const peeked = history.peek()!;
+    expect(peeked.yaw).toBe(b.yaw);
+    peeked.yaw = 123;
+    peeked.primaryLight.intensity = 10;
+    expect(history.peek()!.yaw).toBe(b.yaw);
+    expect(history.peek()!.primaryLight.intensity).toBe(100);
+
+    const first = history.undo(c)!;
+    first.yaw = -777;
+    first.zoom = 0.55;
+    first.primaryLight.enabled = false;
+    const second = history.undo(c)!;
+    expect(second.yaw).toBe(a.yaw);
+    expect(second.zoom).toBe(a.zoom);
+    expect(second.primaryLight.enabled).toBe(true);
+  });
+
+  it('clear очищает историю, после чего отменять нечего', () => {
+    const history = new SceneHistory();
+    const a = createDefaultState();
+    const b = withRotation(a, 40, 0);
+    history.commit(a, b);
+    history.clear();
+    expect(history.size).toBe(0);
+    expect(history.canUndo).toBe(false);
+    expect(history.peek()).toBeNull();
+    expect(history.undo(b)).toBeNull();
+  });
+});

@@ -1,0 +1,663 @@
+/**
+ * Трёхмерная сцена «Студии света» (этап 6).
+ *
+ * На сцене — одна из восьми учебных моделей: обрубовка по Гудону (по умолчанию),
+ * голова Давида, анатомия женщины, анатомия мужчины, портрет модели (женщина с
+ * пучком), Илья, куб или шар (fix4: Фаустина убрана по просьбе художника). Волосы
+ * и причёски убраны совсем. Модели голов — опубликованные сканы со свободными лицензиями
+ * (авторы и ссылки — в CREDITS.md); куб и шар строятся из точных примитивов.
+ * Все модели приводятся к общему кадру по `targetHeight` и `offsetY` из
+ * subjects.ts. Смена модели сохраняет поворот, масштаб, кадр и свет.
+ *
+ * Свет и самозатенение считает WebGL-рендерер Three.js по реальной геометрии
+ * выбранной модели. Положение каждой лампы задаётся в мировых координатах и
+ * не зависит от поворота модели; поворот, в свою очередь, не двигает камеру
+ * и лампы. До двух независимых прожекторов (SpotLight) с картами теней:
+ * первая лампа включена по умолчанию, вторая появляется после «Добавить свет».
+ */
+
+import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clampViewPan, computeFrame, computePhotoFrame } from './framing';
+import { LIGHT_RADIUS, degToRad, lightPosition } from './lightMath';
+import { prefersTouchQuality, qualityFor, type SceneQuality } from './quality';
+import { createDefaultState, lightColorHex, type LightColorId, type SceneState } from './state';
+import { getSubject, type SubjectId } from './subjects';
+
+/** Базовая высота головы в условных единицах сцены; от неё считается общий кадр. */
+export const MODEL_HEIGHT = 8;
+
+/**
+ * Настройки света и гипса (fix3, 19.12.2026, вечер — «плавный переход и рефлекс»).
+ *
+ * Свет сцены — академическая постановка с гипсовым шаром:
+ *  - ключевой прожектор `spotIntensity` (780 кд, decay 2, 15,5 ед. от центра);
+ *  - мягкий заполняющий полусферный свет: белое «небо» и светлый нейтрально-тёплый
+ *    «пол» (0xc9c3b9 вместо прежнего тёмно-коричневого 0x8a8580) — тень перестаёт
+ *    быть однородно-коричневой, а в ней читается форма;
+ *  - «рефлекс» — отражённый от воображаемой светлой карты/пола свет: отдельный
+ *    PointLight `bounce` без теней, стоящий с противоположной от ключа стороны и
+ *    ниже (азимут ключа + 145°, высота −24°); его яркость — доля `bounceFactor`
+ *    яркости ключевой лампы, цвет — цвет ключевой лампы. Он освещает только теневую
+ *    сторону и даёт более светлую полосу у теневого края (рефлекс), не заливая свет.
+ *  - гипс остаётся матовым: `plasterRoughness` 0.86 (было 0.94) даёт лишь мягкий
+ *    широкий блик, metalness 0; `dithering: true` добавляет субпиксельный шум перед
+ *    выводом в 8-битный sRGB и убирает ступеньки/полосы на плавных полутонах.
+ */
+export const LOOK = {
+  exposure: 0.9,
+  spotIntensity: 780,
+  spotAngleRad: 0.76,
+  spotPenumbra: 0.55,
+  spotDecay: 2,
+  ambientIntensity: 0.88,
+  ambientSky: 0xffffff,
+  ambientGround: 0xbfb9b0,
+  /** Доля яркости ключевой лампы, уходящая в отражённый свет (рефлекс). */
+  bounceFactor: 0.18,
+  /** Куда ставится отражённый свет относительно азимута ключа и на какой высоте. */
+  bounceAzimuthOffsetDeg: 145,
+  bounceElevationDeg: -24,
+  shadowFocus: 0.8,
+  shadowNear: 4,
+  shadowFar: 34,
+  shadowBias: -0.0002,
+  shadowNormalBias: 0.025,
+  shadowRadius: 5,
+  plasterColor: 0xc9c4ba,
+  plasterRoughness: 0.86,
+  dithering: true,
+} as const;
+
+export type SceneErrorKind = 'webgl' | 'model';
+
+export interface StudioSceneCallbacks {
+  /** Первый кадр с загруженной моделью действительно отрисован. */
+  onReady(): void;
+  /** Что-то не дало показать сцену; текст для пользователя выбирает main.ts. */
+  onError(kind: SceneErrorKind): void;
+  /** Выбранная модель ещё грузится после первого кадра (показать «Загружаем модель…»). */
+  onLoadingChange?(loading: boolean): void;
+}
+
+interface CachedSubject {
+  /** Готовая группа в системе координат pivot: приведена к кадру и центрирована. */
+  readonly group: THREE.Group;
+  /** Освобождает геометрию этой модели (материал гипса общий, он не трогается). */
+  dispose(): void;
+}
+
+/**
+ * Создание WebGL-рендерера может бросить исключение (WebGL выключен или
+ * недоступен) — вызывающий код обязан поймать это и показать сообщение.
+ */
+export class StudioScene {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly callbacks: StudioSceneCallbacks;
+  private readonly quality: SceneQuality;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly pivot = new THREE.Group();
+  private readonly spot: THREE.SpotLight;
+  private readonly secondSpot: THREE.SpotLight;
+  private readonly bounce: THREE.PointLight;
+  private readonly ambient: THREE.HemisphereLight;
+  private readonly loader = new GLTFLoader();
+  private readonly resizeObserver: ResizeObserver;
+  private readonly plaster: THREE.MeshStandardMaterial;
+  /**
+   * Кэш рассчитан ровно на одну активную модель: головы после возврата детализации
+   * весят ~218k/100k/300k треугольников, и держать их все в памяти GPU (включая
+   * невидимые) незачем. При смене модели прежняя запись сразу освобождается
+   * (`dispose`), а при повторном выборе GLB читается и готовится заново.
+   */
+  private readonly pendingLoads = new Set<SubjectId>();
+  private activeSubject: SubjectId | null = null;
+  private activeEntry: CachedSubject | null = null;
+  private requestedSubject: SubjectId | null = null;
+  private loading = false;
+
+  private state: SceneState = createDefaultState();
+  /** Дополнительный отступ сверху для тесных раскладок с крупным текстом (CSS px). */
+  private topReserve = 0;
+  private width = 1;
+  private height = 1;
+  private pixelRatio = 1;
+  private announcedReady = false;
+  private disposed = false;
+  private rafId: number | null = null;
+
+  constructor(canvas: HTMLCanvasElement, callbacks: StudioSceneCallbacks) {
+    this.canvas = canvas;
+    this.callbacks = callbacks;
+    // На iPad Safari общая память GPU ограничена: сенсорный профиль снижает
+    // плотность холста, убирает MSAA и уменьшает карты теней до 1024².
+    this.quality = qualityFor(prefersTouchQuality());
+
+    // Здесь намеренно нет try/catch: при недоступном WebGL исключение
+    // обрабатывает main.ts и показывает понятное сообщение.
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: this.quality.antialias,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = LOOK.exposure;
+    this.renderer.shadowMap.enabled = true;
+    // Классическая карта сравнения глубин с мягким фильтром PCF: без обрывов
+    // VSM и без предупреждений о PCFSoftShadowMap в three r187.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    this.camera = new THREE.PerspectiveCamera(28, 1, 0.5, 220);
+
+    this.pivot.name = 'SubjectPivot';
+    this.pivot.rotation.order = 'YXZ';
+    this.scene.add(this.pivot);
+
+    // Один общий матовый гипсовый материал для всех моделей: цвет и шероховатость
+    // не зависят от исходных материалов сканов (текстуры в поставку не входят).
+    this.plaster = new THREE.MeshStandardMaterial({
+      color: LOOK.plasterColor,
+      roughness: LOOK.plasterRoughness,
+      metalness: 0,
+      dithering: LOOK.dithering,
+    });
+    this.plaster.name = 'MattePlaster';
+
+    this.spot = this.createSpot('KeySpot');
+    this.secondSpot = this.createSpot('SecondSpot');
+    this.secondSpot.visible = false;
+    this.secondSpot.castShadow = false;
+    this.scene.add(this.spot, this.spot.target, this.secondSpot, this.secondSpot.target);
+
+    // Отражённый свет (рефлекс): без карты теней, включается только вместе с ключом.
+    this.bounce = new THREE.PointLight(0xffffff, 0, 0, LOOK.spotDecay);
+    this.bounce.name = 'BounceFill';
+    this.bounce.castShadow = false;
+    this.bounce.visible = false;
+    this.scene.add(this.bounce);
+
+    this.ambient = new THREE.HemisphereLight(LOOK.ambientSky, LOOK.ambientGround, LOOK.ambientIntensity);
+    this.ambient.name = 'AmbientFill';
+    this.scene.add(this.ambient);
+
+    this.resizeObserver = new ResizeObserver(this.handleResize);
+    this.resizeObserver.observe(canvas);
+    window.addEventListener('resize', this.handleResize);
+    canvas.addEventListener('webglcontextlost', this.handleContextLost);
+
+    this.resize();
+    this.applyLightAndPose();
+    this.ensureSubject(this.state.subject);
+  }
+
+  /** Прожектор с мягкой картой теней; включение и параметры задаёт applyLightAndPose. */
+  private createSpot(name: string): THREE.SpotLight {
+    const spot = new THREE.SpotLight(
+      0xffffff,
+      LOOK.spotIntensity,
+      0,
+      LOOK.spotAngleRad,
+      LOOK.spotPenumbra,
+      LOOK.spotDecay,
+    );
+    spot.name = name;
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(this.quality.shadowMapSize, this.quality.shadowMapSize);
+    spot.shadow.camera.near = LOOK.shadowNear;
+    spot.shadow.camera.far = LOOK.shadowFar;
+    spot.shadow.focus = LOOK.shadowFocus;
+    spot.shadow.bias = LOOK.shadowBias;
+    spot.shadow.normalBias = LOOK.shadowNormalBias;
+    spot.shadow.radius = LOOK.shadowRadius;
+    spot.target.position.set(0, 0, 0);
+    return spot;
+  }
+
+  /** Применяет состояние сцены: выбранную модель, позу, положение света и масштаб камеры. */
+  apply(state: SceneState): void {
+    this.state = state;
+    this.ensureSubject(state.subject);
+    this.applyLightAndPose();
+    this.updateCamera();
+    this.requestRender();
+  }
+
+  /**
+   * Задаёт верхний отступ кадра (CSS px). В обычных раскладках он равен 0;
+   * main.ts увеличивает его, только когда верхние кнопки при крупном тексте
+   * переносятся на вторую строку и иначе перекрыли бы модель.
+   */
+  setTopReserve(px: number): void {
+    const next = Number.isFinite(px) ? Math.max(0, px) : 0;
+    if (Math.abs(next - this.topReserve) < 0.01) return;
+    this.topReserve = next;
+    this.updateCamera();
+    this.requestRender();
+  }
+
+  /**
+   * Выбирает модель для показа. Уже загруженная или построенная модель
+   * включается сразу; скан при first use читается с диска асинхронно, а до его
+   * готовности остаётся прежняя модель. В памяти хранится только активная
+   * модель: при переключении прежняя геометрия освобождается, поэтому
+   * повторный выбор уже показанной головы снова читает её GLB (браузерный
+   * HTTP-кэш при этом может отдать байты без сети). Пока идёт загрузка,
+   * прежняя модель остаётся на экране и освобождается только в момент, когда
+   * новая действительно готова. Повторный вызов с той же моделью ничего не
+   * перезапускает.
+   */
+  private ensureSubject(id: SubjectId): void {
+    if (this.disposed) return;
+    this.requestedSubject = id;
+    if (this.activeSubject === id && this.activeEntry) {
+      this.syncLoading();
+      return;
+    }
+    const info = getSubject(id);
+    if (info.kind === 'solid') {
+      this.activateSubject(id, this.buildSolid(id));
+      this.syncLoading();
+      this.requestRender();
+      return;
+    }
+    if (this.pendingLoads.has(id) || !info.file) {
+      this.syncLoading();
+      return;
+    }
+    this.pendingLoads.add(id);
+    this.syncLoading();
+    const url = `${import.meta.env.BASE_URL}${info.file}`;
+    this.loader.load(
+      url,
+      (gltf) => {
+        this.pendingLoads.delete(id);
+        if (this.disposed) {
+          this.disposeImported(gltf);
+          return;
+        }
+        // Пока грузилась эта голова, художник мог выбрать другую: готовый,
+        // но уже ненужный GLB сразу освобождаем и в кэш не кладём.
+        if (this.requestedSubject !== id) {
+          this.disposeImported(gltf);
+          this.syncLoading();
+          return;
+        }
+        let entry: CachedSubject;
+        try {
+          entry = this.prepareScanned(id, gltf);
+        } catch {
+          this.disposeImported(gltf);
+          this.syncLoading();
+          this.callbacks.onError('model');
+          return;
+        }
+        this.activateSubject(id, entry);
+        this.syncLoading();
+        this.requestRender();
+      },
+      undefined,
+      () => {
+        this.pendingLoads.delete(id);
+        if (this.disposed) return;
+        if (this.requestedSubject === id) {
+          this.syncLoading();
+          this.callbacks.onError('model');
+        }
+      },
+    );
+  }
+
+  /** Сообщает main.ts, ждёт ли выбранная модель загрузки; без лишних вызовов. */
+  private syncLoading(): void {
+    const busy = this.requestedSubject !== null && this.activeSubject !== this.requestedSubject;
+    if (busy === this.loading) return;
+    this.loading = busy;
+    this.callbacks.onLoadingChange?.(busy);
+  }
+
+  private activateSubject(id: SubjectId, entry: CachedSubject): void {
+    if (this.activeEntry === entry) return;
+    if (this.activeEntry) {
+      // Кэш на одну модель: прежняя голова (или куб/шар) покидает сцену и
+      // немедленно освобождает свои буферы GPU. При следующем выборе
+      // геометрия будет создана заново из GLB или примитива.
+      this.pivot.remove(this.activeEntry.group);
+      this.activeEntry.dispose();
+    }
+    this.pivot.add(entry.group);
+    this.activeSubject = id;
+    this.activeEntry = entry;
+  }
+
+  /**
+   * Готовит загруженный скан: один общий матовый гипс вместо исходных
+   * материалов, центрирование по габариту и приведение к общему кадру.
+   * Реальная геометрия и нормали скана не меняются — только масштаб и сдвиг
+   * всей группы целиком.
+   */
+  private prepareScanned(id: SubjectId, gltf: GLTF): CachedSubject {
+    const info = getSubject(id);
+    const root = gltf.scene;
+    root.updateMatrixWorld(true);
+    const meshes: THREE.Mesh[] = [];
+    root.traverse((object) => {
+      if ((object as THREE.Mesh).isMesh === true) meshes.push(object as THREE.Mesh);
+    });
+    if (meshes.length === 0) throw new Error('В GLB нет меша модели');
+
+    const box = new THREE.Box3();
+    for (const mesh of meshes) {
+      const geometry = mesh.geometry as THREE.BufferGeometry;
+      if (!geometry.getAttribute('position')) throw new Error('У геометрии модели нет координат');
+      if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
+      geometry.computeBoundingBox();
+      if (!geometry.boundingBox) throw new Error('У геометрии модели нет границ');
+      box.union(geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld));
+    }
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(center);
+    box.getSize(size);
+    if (!(size.y > 0) || !Number.isFinite(size.y)) throw new Error('Некорректный размер модели');
+
+    const scale = info.targetHeight / size.y;
+    const wrapper = new THREE.Group();
+    wrapper.name = `Subject:${id}`;
+    wrapper.scale.setScalar(scale);
+    // После масштабирования центр габарита попадает в (0, offsetY, 0):
+    // так глаза всех голов оказываются на одной высоте кадра.
+    wrapper.position.set(-center.x * scale, -center.y * scale + info.offsetY, -center.z * scale);
+
+    for (const mesh of meshes) {
+      const imported = mesh.material;
+      mesh.material = this.plaster;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = true;
+      const materials = Array.isArray(imported) ? imported : [imported];
+      for (const material of materials) {
+        if (material && material !== this.plaster) this.disposeMaterial(material);
+      }
+    }
+    wrapper.add(root);
+    return {
+      group: wrapper,
+      dispose: () => {
+        for (const mesh of meshes) mesh.geometry.dispose();
+      },
+    };
+  }
+
+  /** Освобождает геометрию и материалы загруженного GLB, который уже не понадобился. */
+  private disposeImported(gltf: GLTF): void {
+    gltf.scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (mesh.isMesh !== true) return;
+      mesh.geometry?.dispose();
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        if (material && material !== this.plaster) this.disposeMaterial(material);
+      }
+    });
+  }
+
+  /**
+   * Освобождает импортированный материал GLB вместе с его картами (у сканов
+   * может быть карта нормалей и др.): без dispose текстур GPU-память осталась бы
+   * висеть, даже когда материал уже заменён общим гипсом. Общий `plaster` сюда
+   * не попадает — его освобождает только dispose() всей сцены.
+   */
+  private disposeMaterial(material: THREE.Material): void {
+    for (const value of Object.values(material)) {
+      if (value && (value as THREE.Texture).isTexture === true) (value as THREE.Texture).dispose();
+    }
+    material.dispose();
+  }
+
+  /** Куб и шар: точные примитивы Three.js, тот же матовый гипс и настоящие тени. */
+  private buildSolid(id: SubjectId): CachedSubject {
+    const info = getSubject(id);
+    const geometry =
+      id === 'cube'
+        ? new THREE.BoxGeometry(info.targetHeight, info.targetHeight, info.targetHeight)
+        : new THREE.SphereGeometry(info.targetHeight / 2, 96, 64);
+    const mesh = new THREE.Mesh(geometry, this.plaster);
+    mesh.name = id === 'cube' ? 'PlasterCube' : 'PlasterSphere';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const group = new THREE.Group();
+    group.name = `Subject:${id}`;
+    group.position.y = info.offsetY;
+    if (id === 'cube') {
+      // Куб развёрнут тремя гранями уже при исходном ракурсе: чуть повёрнут
+      // вокруг вертикали и наклонён так, чтобы была видна верхняя грань.
+      // Поворот модели вокруг своей оси сохраняет свет и общий ракурс сцены.
+      group.rotation.set(degToRad(24), degToRad(18), 0);
+    }
+    group.add(mesh);
+    return { group, dispose: () => geometry.dispose() };
+  }
+
+  private applyLightAndPose(): void {
+    const state = this.state;
+    this.pivot.rotation.set(degToRad(state.pitch), degToRad(state.yaw), 0);
+
+    this.applyLamp(
+      this.spot,
+      state.primaryLight.enabled,
+      state.primaryLight.intensity,
+      state.primaryLight.color,
+      state.azimuth,
+      state.elevation,
+    );
+    this.applyBounce();
+    const second = state.secondLight;
+    if (second) {
+      this.applyLamp(
+        this.secondSpot,
+        second.enabled,
+        second.intensity,
+        second.color,
+        second.azimuth,
+        second.elevation,
+      );
+    } else {
+      this.secondSpot.visible = false;
+      this.secondSpot.castShadow = false;
+    }
+  }
+
+  /**
+   * Отражённый свет (рефлекс). Стоит с противоположной от ключевой лампы стороны,
+   * ниже уровня глаз, не отбрасывает теней и включается только при включённом
+   * ключе. Его яркость и цвет следуют за ключевой лампой: погасили ключ — погас и
+   * рефлекс; двигаем лампу — рефлекс остаётся на противоположной теневой стороне.
+   */
+  private applyBounce(): void {
+    const primary = this.state.primaryLight;
+    const on = primary.enabled && primary.intensity > 0;
+    this.bounce.visible = on;
+    if (!on) {
+      this.bounce.intensity = 0;
+      return;
+    }
+    const azimuth = ((this.state.azimuth + LOOK.bounceAzimuthOffsetDeg) % 360 + 360) % 360;
+    const position = lightPosition(azimuth, LOOK.bounceElevationDeg, LIGHT_RADIUS);
+    this.bounce.position.set(position.x, position.y, position.z);
+    this.bounce.color.setHex(lightColorHex(primary.color));
+    this.bounce.intensity = LOOK.spotIntensity * LOOK.bounceFactor * (primary.intensity / 100);
+  }
+
+  private applyLamp(
+    spot: THREE.SpotLight,
+    enabled: boolean,
+    intensityPercent: number,
+    color: LightColorId,
+    azimuth: number,
+    elevation: number,
+  ): void {
+    const on = enabled && intensityPercent > 0;
+    spot.visible = on;
+    spot.castShadow = on;
+    spot.color.setHex(lightColorHex(color));
+    spot.intensity = LOOK.spotIntensity * (intensityPercent / 100);
+    const position = lightPosition(azimuth, elevation, LIGHT_RADIUS);
+    spot.position.set(position.x, position.y, position.z);
+    spot.target.position.set(0, 0, 0);
+    spot.target.updateMatrixWorld();
+  }
+
+  private updateCamera(): void {
+    const frame = computeFrame(
+      this.width,
+      this.height,
+      this.state.zoom,
+      this.topReserve,
+      this.state.panX,
+      this.state.panY,
+    );
+    this.camera.fov = frame.fovDeg;
+    this.camera.aspect = this.width / this.height;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.set(frame.cameraX, frame.cameraY, frame.cameraZ);
+    this.camera.lookAt(frame.cameraX, frame.cameraY, 0);
+    this.camera.updateMatrixWorld();
+  }
+
+  private readonly handleResize = (): void => {
+    this.resize();
+  };
+
+  private resize(): void {
+    if (this.disposed) return;
+    const cssWidth = Math.max(1, Math.round(this.canvas.clientWidth || window.innerWidth || 1));
+    const cssHeight = Math.max(1, Math.round(this.canvas.clientHeight || window.innerHeight || 1));
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), this.quality.pixelRatioCap);
+    if (cssWidth === this.width && cssHeight === this.height && dpr === this.pixelRatio) return;
+
+    this.width = cssWidth;
+    this.height = cssHeight;
+    this.pixelRatio = dpr;
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(cssWidth, cssHeight, false);
+    this.updateCamera();
+    this.requestRender();
+  }
+
+  private requestRender(): void {
+    if (this.disposed || this.rafId !== null) return;
+    this.rafId = requestAnimationFrame(() => {
+      this.rafId = null;
+      if (!this.renderNow()) return;
+      if (!this.announcedReady) {
+        this.announcedReady = true;
+        this.callbacks.onReady();
+      }
+    });
+  }
+
+  /**
+   * Рисует текущее состояние сцены прямо сейчас, не дожидаясь кадра
+   * браузера. Нужен для снимка: холст WebGL сразу содержит ровно то, что
+   * увидит художник, и его можно скопировать в PNG в том же жесте.
+   * Возвращает false, пока ни одна модель ещё не готова или сцена закрыта.
+   */
+  renderNow(): boolean {
+    if (this.disposed || !this.activeSubject) return false;
+    this.renderer.render(this.scene, this.camera);
+    return true;
+  }
+
+  /**
+   * Готовит фотографию для «В Фото»: та же выбранная модель в той же позе,
+   * с тем же светом, масштабом zoom и положением увеличенного кадра, но
+   * камера подобрана под выбранные пропорции (модель по центру, целиком при
+   * zoom = 1). Рендер идёт в буфер размера width×height физических пикселей;
+   * готовый прозрачный кадр копируется в обычный 2D-холст, после чего
+   * основной холст и камера на экране тут же возвращаются как были и
+   * перерисовываются. Всё синхронно, поэтому художник не видит промежуточного
+   * кадра и меню «Поделиться» открывается в том же жесте.
+   *
+   * Ничего в состоянии сцены, истории или localStorage метод не меняет.
+   */
+  renderPhoto(width: number, height: number): HTMLCanvasElement {
+    if (this.disposed || !this.activeSubject) throw new Error('Сцена ещё не готова');
+    if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) {
+      throw new Error('Неверный размер снимка');
+    }
+    const w = Math.round(width);
+    const h = Math.round(height);
+    const frame = computePhotoFrame(w, h, this.state.zoom);
+    // Сохраняем не только масштаб, но и положение увеличенного кадра: если
+    // художник приблизил и сдвинул кадр к макушке, снимок покажет то же место.
+    const pan = clampViewPan(
+      this.width,
+      this.height,
+      this.state.zoom,
+      this.state.panX,
+      this.state.panY,
+      this.topReserve,
+    );
+    const photoCamera = new THREE.PerspectiveCamera(frame.fovDeg, w / h, 0.5, 220);
+    photoCamera.position.set(-pan.x, pan.y, frame.distance);
+    photoCamera.lookAt(-pan.x, pan.y, 0);
+    photoCamera.updateMatrixWorld();
+
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(w, h, false);
+    const snapshot = document.createElement('canvas');
+    snapshot.width = w;
+    snapshot.height = h;
+    try {
+      this.renderer.render(this.scene, photoCamera);
+      const context = snapshot.getContext('2d');
+      if (!context) throw new Error('Браузер не дал скопировать снимок');
+      // Прозрачный кадр WebGL копируем как есть; серый фон добавит сборка PNG.
+      context.drawImage(this.renderer.domElement, 0, 0);
+    } finally {
+      // Возвращаем экранный холст в исходное состояние при любом исходе.
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.renderer.setSize(this.width, this.height, false);
+      this.updateCamera();
+      this.renderer.render(this.scene, this.camera);
+    }
+    return snapshot;
+  }
+
+  /** Холст WebGL с текущим кадром — только для проверок, без элементов интерфейса. */
+  get drawingCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  private readonly handleContextLost = (event: Event): void => {
+    // Без preventDefault браузер не попытается восстановить контекст; в любом
+    // случае показываем сообщение, чтобы пользователь не смотрел в пустой экран.
+    event.preventDefault();
+    if (!this.disposed) this.callbacks.onError('webgl');
+  };
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    this.resizeObserver.disconnect();
+    window.removeEventListener('resize', this.handleResize);
+    this.canvas.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.spot.shadow.map?.dispose();
+    this.secondSpot.shadow.map?.dispose();
+    if (this.activeEntry) {
+      this.pivot.remove(this.activeEntry.group);
+      this.activeEntry.dispose();
+    }
+    this.activeSubject = null;
+    this.activeEntry = null;
+    this.plaster.dispose();
+    this.renderer.dispose();
+  }
+}

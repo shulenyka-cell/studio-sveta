@@ -1,0 +1,25 @@
+{
+  "name": "studio-sveta",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "description": "Студия света для iPad — этап 6: учебные гипсовые модели (обрубовка по Гудону, голова Давида, анатомия женщины, анатомия мужчины, портрет модели, Илья, куб, шар) с выбором в панели «Модель», два независимых источника света с тенями, отмена, «Для рисования» и снимок PNG через системное меню «Поделиться»",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173 --strictPort",
+    "test": "vitest run",
+    "test:e2e": "node tests/e2e.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/three": "~0.187.0",
+    "playwright-core": "^1.56.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.2",
+    "vitest": "^4.0.14"
+  }
+}

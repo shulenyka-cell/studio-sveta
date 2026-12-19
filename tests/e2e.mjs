@@ -1,0 +1,8151 @@
+/**
+ * Сквозная проверка этапов 1–6 «Студия света» на production-сборке.
+ *
+ * Запуск:  node tests/e2e.mjs   (или pnpm run test:e2e)
+ * Адрес:   BASE_URL, по умолчанию http://192.168.2.121:4173/ (LAN-адрес компьютера).
+ * Браузер: установленный Microsoft Edge (headless), WebGL через SwiftShader.
+ *
+ * Этапы 1–4 (разделы 1–14, сохранены): первый экран, панель света, сохранение
+ * сцены, подсказка первого поворота, жесты, колесо, светотени и кадрирование,
+ * отмена последнего изменения, «Для рисования», узкое окно, текст 200%, снимок
+ * «В Фото» и запасной путь в «Файлы», приближение/перемещение кадра, вторая
+ * независимая лампа. Пиксельные метрики считаются по PNG через ImageBitmap и
+ * 2D canvas.
+ *
+ * Этап 5 (волосы) ОТМЕНЁН этапом 6: причёска, переключатель «Волосы» и
+ * hairVisible удалены из кода и сборки. Прежние проверки волос — в архиве
+ * пятого этапа (tests-artifacts, файлы с префиксом stage5).
+ *
+ * Этап 6 (раздел 15): вместо бюста Вашингтона — обрубовка по Гудону (по
+ * умолчанию), голова Давида, портрет Фаустины Младшей, куб и шар. Панель «Модель» с
+ * пятью карточками (role=group, aria-pressed, зоны ≥44×44): выбор мышью,
+ * пальцем и клавиатурой, один шаг отмены, reload, «Для рисования», «В Фото»,
+ * раскладки 820×1180 / 1180×820 / 540×900 и текст 200%. Состояние версии 4:
+ * поле subject, миграции v1/v2/v3→v4 с сохранением света/позы/кадра/ламп и
+ * отбрасыванием hairVisible. Старые GLB (Вашингтон, причёска) — 404.
+ * 19.12.2026 (вечер, fix2): Афродита заменена на Фаустину Младшую.
+ * 19.12.2026 (вечер, fix4): Фаустина убрана; по решению художника — Гудон, Давид,
+ * анатомия женщины, анатомия мужчины, портрет модели (женщина с пучком), Илья, куб, шар.
+ * Прежние subject: 'aphrodite' и 'faustina' читаются как model_woman (пиксельно тот же
+ * кадр, что и у явного model_woman), новые снимки сохраняют model_woman; файлы Афродиты
+ * и Фаустины — 404.
+ */
+
+import { chromium } from 'playwright-core';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = path.join(ROOT, 'tests-artifacts');
+const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const BASE_URL = (process.env.BASE_URL || 'http://192.168.2.121:4173/').replace(/\/?$/, '/');
+const KEY = 'studio-sveta.scene.v1';
+const DPR = 2;
+/**
+ * Три учебные головы этапа 6 после возврата детализации (19.12.2026, вечер):
+ * файл, SHA-256, размер в байтах, число треугольников и вершин, разрядность индексов
+ * (фактические public/models). Все три — полные сетки исходников без упрощения.
+ */
+const HEAD_MODELS = [
+  { id: 'houdon', file: 'models/houdon_blockin.glb', sha256: 'E58FFDE42A5B813829D1D159E9C330D670B2E198C96AD437EF262D7186ECDE8C', bytes: 5242132, triangles: 218364, vertices: 109182, indexType: 5125 },
+  { id: 'david', file: 'models/david_head.glb', sha256: '2A665A1CEA8C4A9CA49F2C0FB1D9C02D46F72F10459999005BBA5C9EAA658316', bytes: 1801292, triangles: 100000, vertices: 49996, indexType: 5123 },
+  { id: 'female_anatomy', file: 'models/female_anatomy.glb', sha256: 'A44334C2F534945A588C903867A001899D8A08BC13D58B258A1B8F5EC0A1102F', bytes: 22460564, triangles: 935804, vertices: 467904, indexType: 5125 },
+  { id: 'male_anatomy', file: 'models/male_anatomy.glb', sha256: '710DC13075CC79393FC68AEC52953D5F5029F353D59329F1C3773667532C1179', bytes: 54361428, triangles: 2264768, vertices: 1132624, indexType: 5125 },
+  { id: 'model_woman', file: 'models/model_woman.glb', sha256: '6840AE08DC9D8A705F59EE13361197D6F9C1840F44203E641914F2DAF0F735BF', bytes: 24547328, triangles: 998446, vertices: 523531, indexType: 5125 },
+  { id: 'ilya', file: 'models/ilya.glb', sha256: '54B765318DFDCCEE76E9549B2B3BF56E56D9B0292FF864849055178EF54A6195', bytes: 11373320, triangles: 473261, vertices: 237207, indexType: 5125 },
+];
+/**
+ * Приложению больше не нужен бюджет 60 000 треугольников: художник забраковал
+ * упрощённые головы (пропали черты лица, пошли артефакты при повороте). Теперь
+ * проверяется, что детализация не деградировала: каждая голова — не меньше
+ * 90 000 треугольников, а сумма по трём головам равна 618 384 (218 364 + 100 000
+ * + 300 020). Полные сетки занимают ~14,25 МБ файлов; в памяти GPU одновременно
+ * остаётся только активная голова (кэш на одну модель в src/renderer.ts).
+ */
+const MIN_HEAD_TRIANGLES = 90000;
+const TOTAL_HEAD_TRIANGLES = 4990643;
+/** Голова по умолчанию — обрубовка по Гудону. */
+const MODEL_FILE = HEAD_MODELS[0].file;
+const MODEL_SHA = HEAD_MODELS[0].sha256;
+const MODEL_SIZE = HEAD_MODELS[0].bytes;
+/** Файлов, удалённых на этапе 6 (Вашингтон, причёска и ещё более ранние головы), в сборке быть не должно. */
+const REMOVED_MODELS = [
+  'models/washington_bust.glb',
+  'models/bob_bangs_hair.glb',
+  'models/marble_bust_01.glb',
+  'models/LeePerrySmith.glb',
+  // Афродита и Фаустина убраны по решению художника (19.12.2026, вечер, fix2/fix4).
+  'models/aphrodite_head.glb',
+  'ui/models/aphrodite.png',
+  'models/faustina_head.glb',
+  'ui/models/faustina.png',
+  'ui/models/faustina.jpg',
+];
+/** Миниатюры восьми карточек панели «Модель». */
+const SUBJECT_THUMBS = ['ui/models/houdon.png', 'ui/models/david.png', 'ui/models/female_anatomy.png', 'ui/models/male_anatomy.png', 'ui/models/model_woman.png', 'ui/models/ilya.png', 'ui/models/cube.png', 'ui/models/sphere.png'];
+/** Идентификаторы карточек в порядке разметки. */
+const SUBJECT_IDS = ['houdon', 'david', 'female_anatomy', 'male_anatomy', 'model_woman', 'ilya', 'cube', 'sphere'];
+/** Облегчённый сенсорный профиль (pointer: coarse в мобильном контексте Playwright). */
+const TOUCH_DPR = 1.5;
+const PORTRAIT = { width: 820, height: 1180 };
+const LANDSCAPE = { width: 1180, height: 820 };
+const NARROW = { width: 540, height: 900 };
+/** Для отладки: E2E_SOFT=1 печатает все проваленные проверки и продолжает прогон. */
+const SOFT_CHECKS = process.env.E2E_SOFT === '1';
+const failedChecks = [];
+
+const DEFAULT_STATE = {
+  version: 4,
+  yaw: 26,
+  pitch: -3,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  azimuth: 322,
+  elevation: 36,
+  primaryLight: { enabled: true, intensity: 100, color: 'white' },
+  secondLight: null,
+  subject: 'houdon',
+  hasRotated: false,
+};
+
+/** Вторая лампа по умолчанию (как SECOND_LIGHT_DEFAULTS в src/state.ts). */
+const SECOND_LIGHT_DEFAULT = {
+  enabled: true,
+  intensity: 65,
+  color: 'cool',
+  azimuth: 120,
+  elevation: 24,
+};
+
+function withPrimaryLight(patch = {}) {
+  return { ...DEFAULT_STATE, primaryLight: { ...DEFAULT_STATE.primaryLight, ...patch } };
+}
+
+function withSecondLight(patch = {}) {
+  return {
+    ...DEFAULT_STATE,
+    secondLight: { ...SECOND_LIGHT_DEFAULT, ...patch },
+  };
+}
+
+// Области на лице модели по умолчанию — обрубовки по Гудону (CSS-пиксели портретного окна
+// 820×1180, анфас, масштаб 1). Перезамерены 19.12.2026 по фактическим кадрам этапа 6
+// stage6-05-front-left/06-right/07-high/08-low: щёки у носа (слева/справа), глазницы под
+// бровями, шея под подбородком. Проверки света раздела 4 с новыми зонами проходят с запасом.
+const FACE_BOXES = {
+  noseShadowRight: [440, 388, 472, 416],
+  noseShadowLeft: [388, 388, 420, 416],
+  underBrowLeft: [356, 332, 384, 352],
+  underBrowRight: [444, 332, 472, 352],
+  underChinNeck: [388, 530, 448, 578],
+  upperNeck: [388, 530, 448, 560],
+};
+
+// Снимок «только сцена»: фон и весь интерфейс становятся прозрачными. Именно
+// opacity:0, а не display:none — иначе браузер снял бы фокус с кнопки, и
+// последующие клавиатурные проверки (Space на «Вернуться» и т. п.) вели бы себя
+// иначе, чем в настоящем интерфейсе.
+const SCENE_ONLY_CSS =
+  'html,body,#app{background:transparent !important}' +
+  // transition:none нужен, чтобы подсказка с transition по opacity скрылась мгновенно (без
+  // полупрозрачного хвоста в кадре). animation при этом не трогаем: сброс animation перезапустил
+  // бы panel-in после снятия стиля, и панель на мгновение стала бы невидимой для проверок.
+  ' .top-controls,.drawing-layer,.light-panel,.model-panel,.hint,.loading,.fatal,.toast,.save-notice,.save-fallback,.photo-format,.sr-only{opacity:0 !important;pointer-events:none !important;transition:none !important}' +
+  ' .save-fallback::backdrop,.photo-format::backdrop{display:none !important}';
+
+/** Тот же экран, но без кнопок, панелей, подсказок и сообщений: чистый фон + сцена. */
+const CLEAN_PAGE_CSS =
+  '.top-controls,.drawing-layer,.light-panel,.model-panel,.hint,.loading,.fatal,.toast,.save-notice,.save-fallback,.photo-format,.sr-only{opacity:0 !important;pointer-events:none !important;transition:none !important}' +
+  ' .save-fallback::backdrop,.photo-format::backdrop{display:none !important}';
+
+const metrics = {
+  startedAt: new Date().toISOString(),
+  baseUrl: BASE_URL,
+  browser: null,
+  checks: 0,
+  sections: {},
+  artifacts: {},
+};
+
+let checks = 0;
+let browser = null;
+let analyzer = null;
+
+function log(section, text) {
+  console.log(`[${section}] ${text}`);
+}
+
+function record(section, key, value) {
+  metrics.sections[section] ??= {};
+  metrics.sections[section][key] = value;
+}
+
+function check(condition, message, details) {
+  checks += 1;
+  metrics.checks = checks;
+  if (!condition) {
+    const suffix = details === undefined ? '' : `\n  Детали: ${JSON.stringify(details)}`;
+    if (SOFT_CHECKS) {
+      failedChecks.push(`${message}${suffix}`);
+      console.log(`[SOFT FAIL] ${message}${suffix}`);
+      return;
+    }
+    throw new Error(`ПРОВЕРКА НЕ ПРОЙДЕНА: ${message}${suffix}`);
+  }
+}
+
+function near(actual, expected, tolerance = 0.05) {
+  return typeof actual === 'number' && Number.isFinite(actual) && Math.abs(actual - expected) <= tolerance;
+}
+
+function assertNear(actual, expected, tolerance, message) {
+  check(near(actual, expected, tolerance), message, { actual, expected, tolerance });
+}
+
+function round(value, digits = 2) {
+  return typeof value === 'number' ? Number(value.toFixed(digits)) : value;
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/* ------------------------------------------------------------------ */
+/* Цвет и контраст                                                     */
+/* ------------------------------------------------------------------ */
+
+function parseRgb(text) {
+  const m = String(text).match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+  if (!m) throw new Error(`Не разобран цвет: ${text}`);
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function linearChannel(value) {
+  const c = value / 255;
+  return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance([r, g, b]) {
+  return 0.2126 * linearChannel(r) + 0.7152 * linearChannel(g) + 0.0722 * linearChannel(b);
+}
+
+function contrastRatio(rgbA, rgbB) {
+  const a = relativeLuminance(rgbA);
+  const b = relativeLuminance(rgbB);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+function composite(fg, alpha, bg) {
+  return fg.map((value, index) => Math.round(value * alpha + bg[index] * (1 - alpha)));
+}
+
+/* ------------------------------------------------------------------ */
+/* Анализ PNG в браузере: ImageBitmap + 2D canvas, без новых библиотек  */
+/* ------------------------------------------------------------------ */
+
+async function createAnalyzer() {
+  analyzer = await browser.newPage();
+  await analyzer.goto('about:blank');
+  await analyzer.evaluate(() => {
+    const decode = async (b64) => {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bmp, 0, 0);
+      const image = ctx.getImageData(0, 0, bmp.width, bmp.height);
+      const width = bmp.width;
+      const height = bmp.height;
+      bmp.close();
+      return { width, height, data: image.data };
+    };
+    const lum = (d, p) => 0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2];
+    const toCssRect = (rect, sx, sy) => [
+      Math.round(rect[0] * sx),
+      Math.round(rect[1] * sy),
+      Math.round(rect[2] * sx),
+      Math.round(rect[3] * sy),
+    ];
+    const boxStats = (img, boxes, sx, sy) => {
+      const { width, height, data } = img;
+      const result = {};
+      for (const [name, rect] of Object.entries(boxes)) {
+        const [x0, y0, x1, y1] = toCssRect(rect, sx, sy);
+        let sum = 0;
+        let sum2 = 0;
+        let count = 0;
+        for (let y = Math.max(0, y0); y < Math.min(height, y1); y += 1) {
+          for (let x = Math.max(0, x0); x < Math.min(width, x1); x += 1) {
+            const p = (y * width + x) * 4;
+            if (data[p + 3] < 250) continue;
+            const l = lum(data, p);
+            sum += l;
+            sum2 += l * l;
+            count += 1;
+          }
+        }
+        const mean = count ? sum / count : 0;
+        result[name] = {
+          mean: +mean.toFixed(2),
+          sd: count ? +Math.sqrt(Math.max(0, sum2 / count - mean * mean)).toFixed(2) : 0,
+          count,
+        };
+      }
+      return result;
+    };
+
+    window.__e2e = {
+      decode,
+      boxStats,
+      /** Непрозрачный снимок: размеры, альфа-канал и общая яркость. */
+      async opaque(b64) {
+        const img = await decode(b64);
+        const { width, height, data } = img;
+        let nonOpaque = 0;
+        let sum = 0;
+        let sum2 = 0;
+        let minL = 255;
+        let maxL = 0;
+        for (let p = 0; p < data.length; p += 4) {
+          if (data[p + 3] !== 255) nonOpaque += 1;
+          const l = lum(data, p);
+          sum += l;
+          sum2 += l * l;
+          if (l < minL) minL = l;
+          if (l > maxL) maxL = l;
+        }
+        const pixels = width * height;
+        const mean = sum / pixels;
+        return {
+          width,
+          height,
+          pixels,
+          nonOpaque,
+          meanLuma: +mean.toFixed(2),
+          sdLuma: +Math.sqrt(Math.max(0, sum2 / pixels - mean * mean)).toFixed(2),
+          minLuma: +minL.toFixed(1),
+          maxLuma: +maxL.toFixed(1),
+        };
+      },
+      /** RGBA одного физического пикселя (координаты CSS-пикселя умножаются на масштаб PNG). */
+      async pixel(b64, cssX, cssY, cssW, cssH) {
+        const img = await decode(b64);
+        const x = Math.min(img.width - 1, Math.max(0, Math.round((cssX * img.width) / cssW)));
+        const y = Math.min(img.height - 1, Math.max(0, Math.round((cssY * img.height) / cssH)));
+        const p = (y * img.width + x) * 4;
+        return { x, y, rgba: Array.from(img.data.slice(p, p + 4)) };
+      },
+      /** Яркостная статистика в областях лица для непрозрачного PNG. */
+      async opaqueRegions(b64, cssW, cssH, boxes) {
+        const img = await decode(b64);
+        return boxStats(img, boxes, img.width / cssW, img.height / cssH);
+      },
+      /** Одиночный прозрачный кадр сцены: силуэт, светотень, области лица. */
+      async single(b64, cssW, cssH, boxes) {
+        const img = await decode(b64);
+        const { width, height, data } = img;
+        const sx = width / cssW;
+        const sy = height / cssH;
+        let count = 0;
+        let cx = 0;
+        let cy = 0;
+        let minX = width;
+        let minY = height;
+        let maxX = -1;
+        let maxY = -1;
+        let sum = 0;
+        let sum2 = 0;
+        let interiorCount = 0;
+        let leftSum = 0;
+        let leftCount = 0;
+        let rightSum = 0;
+        let rightCount = 0;
+        let leftInteriorSum = 0;
+        let leftInteriorCount = 0;
+        let rightInteriorSum = 0;
+        let rightInteriorCount = 0;
+        const hist = new Uint32Array(256);
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const p = (y * width + x) * 4;
+            const a = data[p + 3];
+            if (a > 128) {
+              count += 1;
+              cx += x;
+              cy += y;
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+            if (a > 250) {
+              const l = lum(data, p);
+              sum += l;
+              sum2 += l * l;
+              interiorCount += 1;
+              hist[Math.min(255, Math.max(0, Math.round(l)))] += 1;
+            }
+          }
+        }
+        const bboxCenterX = (minX + maxX) / 2;
+        const bboxCenterY = (minY + maxY) / 2;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const p = (y * width + x) * 4;
+            const a = data[p + 3];
+            if (a > 128) {
+              const l = lum(data, p);
+              if (x < bboxCenterX) {
+                leftSum += l;
+                leftCount += 1;
+              } else {
+                rightSum += l;
+                rightCount += 1;
+              }
+            }
+            if (a > 250 && Math.abs(y - bboxCenterY) < (maxY - minY) * 0.25) {
+              const l = lum(data, p);
+              if (x < width / 2) {
+                leftInteriorSum += l;
+                leftInteriorCount += 1;
+              } else {
+                rightInteriorSum += l;
+                rightInteriorCount += 1;
+              }
+            }
+          }
+        }
+        const percentile = (q) => {
+          let target = (interiorCount || 1) * q;
+          for (let i = 0; i < 256; i += 1) {
+            target -= hist[i];
+            if (target <= 0) return i;
+          }
+          return 255;
+        };
+        const meanInterior = interiorCount ? sum / interiorCount : 0;
+        return {
+          width,
+          height,
+          alpha: {
+            count,
+            areaCss: +(count / (sx * sy)).toFixed(1),
+            bboxCss: [+(minX / sx).toFixed(2), +(minY / sy).toFixed(2), +(maxX / sx).toFixed(2), +(maxY / sy).toFixed(2)],
+            centroidCss: [+(cx / count / sx).toFixed(2), +(cy / count / sy).toFixed(2)],
+            coverage: +(count / (width * height)).toFixed(4),
+          },
+          interior: {
+            count: interiorCount,
+            mean: +meanInterior.toFixed(2),
+            sd: interiorCount ? +Math.sqrt(Math.max(0, sum2 / interiorCount - meanInterior * meanInterior)).toFixed(2) : 0,
+            p05: percentile(0.05),
+            p95: percentile(0.95),
+            leftMean: leftCount ? +(leftSum / leftCount).toFixed(2) : 0,
+            rightMean: rightCount ? +(rightSum / rightCount).toFixed(2) : 0,
+            bandLeftMean: leftInteriorCount ? +(leftInteriorSum / leftInteriorCount).toFixed(2) : 0,
+            bandRightMean: rightInteriorCount ? +(rightInteriorSum / rightInteriorCount).toFixed(2) : 0,
+          },
+          regions: boxStats(img, boxes, sx, sy),
+        };
+      },
+
+      /** Сравнение двух прозрачных кадров сцены: силуэт (alpha) + светотень (RGB). */
+      async compare(a64, b64, cssW, cssH, boxes) {
+        const A = await decode(a64);
+        const B = await decode(b64);
+        if (A.width !== B.width || A.height !== B.height) throw new Error('Размеры кадров различны');
+        const { width, height, data: da } = A;
+        const db = B.data;
+        const sx = width / cssW;
+        const sy = height / cssH;
+        let countA = 0;
+        let countB = 0;
+        let inter = 0;
+        let xor = 0;
+        let cxA = 0;
+        let cyA = 0;
+        let cxB = 0;
+        let cyB = 0;
+        const bboxA = [width, height, -1, -1];
+        const bboxB = [width, height, -1, -1];
+        let interior = 0;
+        let absLumaSum = 0;
+        let sqLumaSum = 0;
+        let changed = 0;
+        let stronger = 0;
+        let maxChannel = 0;
+        let interiorDiffPixels = 0;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const p = (y * width + x) * 4;
+            const ma = da[p + 3] > 128;
+            const mb = db[p + 3] > 128;
+            if (ma) {
+              countA += 1;
+              cxA += x;
+              cyA += y;
+              if (x < bboxA[0]) bboxA[0] = x;
+              if (x > bboxA[2]) bboxA[2] = x;
+              if (y < bboxA[1]) bboxA[1] = y;
+              if (y > bboxA[3]) bboxA[3] = y;
+            }
+            if (mb) {
+              countB += 1;
+              cxB += x;
+              cyB += y;
+              if (x < bboxB[0]) bboxB[0] = x;
+              if (x > bboxB[2]) bboxB[2] = x;
+              if (y < bboxB[1]) bboxB[1] = y;
+              if (y > bboxB[3]) bboxB[3] = y;
+            }
+            if (ma && mb) inter += 1;
+            else if (ma || mb) xor += 1;
+            if (da[p + 3] > 250 && db[p + 3] > 250) {
+              const la = lum(da, p);
+              const lb = lum(db, p);
+              const dl = lb - la;
+              interior += 1;
+              absLumaSum += Math.abs(dl);
+              sqLumaSum += dl * dl;
+              if (Math.abs(dl) > 12) {
+                changed += 1;
+                if (dl > 0) stronger += 1;
+              }
+              for (let c = 0; c < 3; c += 1) {
+                const dc = Math.abs(da[p + c] - db[p + c]);
+                if (dc > maxChannel) maxChannel = dc;
+                if (dc > 0) interiorDiffPixels += 1;
+              }
+            }
+          }
+        }
+        const union = inter + xor;
+        const regions = {};
+        for (const [name, rect] of Object.entries(boxes)) {
+          const [x0, y0, x1, y1] = toCssRect(rect, sx, sy);
+          let n = 0;
+          let sa = 0;
+          let sb = 0;
+          let sa2 = 0;
+          let sb2 = 0;
+          let ch = 0;
+          for (let y = Math.max(0, y0); y < Math.min(height, y1); y += 1) {
+            for (let x = Math.max(0, x0); x < Math.min(width, x1); x += 1) {
+              const p = (y * width + x) * 4;
+              if (da[p + 3] < 250 || db[p + 3] < 250) continue;
+              const la = lum(da, p);
+              const lb = lum(db, p);
+              n += 1;
+              sa += la;
+              sb += lb;
+              sa2 += la * la;
+              sb2 += lb * lb;
+              if (Math.abs(lb - la) > 20) ch += 1;
+            }
+          }
+          const meanA = n ? sa / n : 0;
+          const meanB = n ? sb / n : 0;
+          regions[name] = {
+            count: n,
+            meanA: +meanA.toFixed(2),
+            meanB: +meanB.toFixed(2),
+            delta: +(meanB - meanA).toFixed(2),
+            sdA: n ? +Math.sqrt(Math.max(0, sa2 / n - meanA * meanA)).toFixed(2) : 0,
+            sdB: n ? +Math.sqrt(Math.max(0, sb2 / n - meanB * meanB)).toFixed(2) : 0,
+            changedFraction: n ? +(ch / n).toFixed(3) : 0,
+          };
+        }
+        return {
+          alpha: {
+            identical: xor === 0 && countA === countB,
+            xor,
+            iou: union ? +(inter / union).toFixed(6) : 1,
+            countA,
+            countB,
+            areaA: +(countA / (sx * sy)).toFixed(1),
+            areaB: +(countB / (sx * sy)).toFixed(1),
+            bboxA: [+(bboxA[0] / sx).toFixed(2), +(bboxA[1] / sy).toFixed(2), +(bboxA[2] / sx).toFixed(2), +(bboxA[3] / sy).toFixed(2)],
+            bboxB: [+(bboxB[0] / sx).toFixed(2), +(bboxB[1] / sy).toFixed(2), +(bboxB[2] / sx).toFixed(2), +(bboxB[3] / sy).toFixed(2)],
+            centroidA: [+(cxA / countA / sx).toFixed(2), +(cyA / countA / sy).toFixed(2)],
+            centroidB: [+(cxB / countB / sx).toFixed(2), +(cyB / countB / sy).toFixed(2)],
+          },
+          interior: {
+            pixels: interior,
+            meanAbsLuma: interior ? +(absLumaSum / interior).toFixed(2) : 0,
+            rmsLuma: interior ? +Math.sqrt(sqLumaSum / interior).toFixed(2) : 0,
+            changedFraction: interior ? +(changed / interior).toFixed(3) : 0,
+            brighterFraction: interior ? +(stronger / interior).toFixed(3) : 0,
+            maxAbsChannel: maxChannel,
+            differingFraction: interior ? +(interiorDiffPixels / (interior * 3)).toFixed(4) : 0,
+          },
+          regions,
+        };
+      },
+
+      /**
+       * Состав фотографии, сохранённой «В Фото»: фон градиента — серый
+       * (яркость 100…190), бюст — светлые и тёмные участки (яркость >190 или
+       * <100). Возвращает границы бюста и число его пикселей в краевых полосах:
+       * так проверяется, что голова целиком в кадре и не касается краёв.
+       */
+      async photoComposition(a64) {
+        const img = await decode(a64);
+        const { width, height, data } = img;
+        const bands = [0.02, 0.03, 0.04, 0.05];
+        const bandCounts = bands.map(() => 0);
+        let bright = 0;
+        let dark = 0;
+        // Силуэт гипса определяется по тёплому оттенку (R−B > 6): фон сцены холодно-серый
+        // (R−B ≈ −4…−5), а гипс #c9c4ba тёплый даже в глубокой тени. Прежний порог
+        // «яркость > 190 или < 100» зависел от уровня заполняющего света и после fix3
+        // (светлый рефлекс, светло-серый пол) перестал ловить часть теневой стороны.
+        let warm = 0;
+        let sum = 0;
+        let sum2 = 0;
+        let minL = 255;
+        let maxL = 0;
+        let minX = width;
+        let minY = height;
+        let maxX = -1;
+        let maxY = -1;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const p = (y * width + x) * 4;
+            const l = lum(data, p);
+            sum += l;
+            sum2 += l * l;
+            if (l < minL) minL = l;
+            if (l > maxL) maxL = l;
+            if (l > 190) bright += 1;
+            else if (l < 100) dark += 1;
+            if (data[p] - data[p + 2] > 6) {
+              warm += 1;
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+              for (let b = 0; b < bands.length; b += 1) {
+                const band = bands[b];
+                if (
+                  x < width * band ||
+                  x >= width * (1 - band) ||
+                  y < height * band ||
+                  y >= height * (1 - band)
+                ) {
+                  bandCounts[b] += 1;
+                }
+              }
+            }
+          }
+        }
+        const pixels = width * height;
+        const mean = sum / pixels;
+        const subjectXor = minX > maxX || minY > maxY ? 0 : (maxX - minX + 1) * (maxY - minY + 1);
+        return {
+          width,
+          height,
+          mean: +mean.toFixed(2),
+          sd: +Math.sqrt(Math.max(0, sum2 / pixels - mean * mean)).toFixed(2),
+          minL: +minL.toFixed(1),
+          maxL: +maxL.toFixed(1),
+          bright,
+          dark,
+          subjectPixels: warm,
+          subjectFraction: +(warm / pixels).toFixed(4),
+          subjectBbox: [minX, minY, maxX, maxY],
+          subjectWidth: maxX >= minX ? maxX - minX + 1 : 0,
+          subjectHeight: maxY >= minY ? maxY - minY + 1 : 0,
+          subjectXor,
+          margins: {
+            left: +(minX / width).toFixed(4),
+            top: +(minY / height).toFixed(4),
+            right: +((width - 1 - maxX) / width).toFixed(4),
+            bottom: +((height - 1 - maxY) / height).toFixed(4),
+          },
+          edgeSubject: Object.fromEntries(bands.map((band, index) => [band, bandCounts[index]])),
+        };
+      },
+
+      /** Попиксельное сравнение (RGBA) двух снимков одинакового размера. */
+      async diff(a64, b64) {
+        const A = await decode(a64);
+        const B = await decode(b64);
+        if (A.width !== B.width || A.height !== B.height) throw new Error('Размеры кадров различны');
+        const da = A.data;
+        const db = B.data;
+        let diffPixels = 0;
+        let maxDiff = 0;
+        let channelDiff = 0;
+        for (let p = 0; p < da.length; p += 4) {
+          let pixelDiffers = false;
+          for (let c = 0; c < 4; c += 1) {
+            const d = Math.abs(da[p + c] - db[p + c]);
+            if (d > 0) {
+              channelDiff += 1;
+              if (d > maxDiff) maxDiff = d;
+              pixelDiffers = true;
+            }
+          }
+          if (pixelDiffers) diffPixels += 1;
+        }
+        return {
+          width: A.width,
+          height: A.height,
+          diffPixels,
+          totalPixels: A.width * A.height,
+          maxDiff,
+          channelDiff,
+        };
+      },
+
+      /** Сравнение обычных снимков страницы вне прямоугольников UI (CSS-пиксели). */
+      async diffOutside(a64, b64, cssW, cssH, excludedCss) {
+        const A = await decode(a64);
+        const B = await decode(b64);
+        if (A.width !== B.width || A.height !== B.height) throw new Error('Размеры кадров различны');
+        const { width, height, data: da } = A;
+        const db = B.data;
+        const sx = width / cssW;
+        const sy = height / cssH;
+        const rects = excludedCss.map((r) => [
+          Math.floor(r[0] * sx),
+          Math.floor(r[1] * sy),
+          Math.ceil(r[2] * sx),
+          Math.ceil(r[3] * sy),
+        ]);
+        let outsidePixels = 0;
+        let outsideDiff = 0;
+        let outsideMaxDiff = 0;
+        let insideDiff = 0;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            let excluded = false;
+            for (const r of rects) {
+              if (x >= r[0] && x < r[2] && y >= r[1] && y < r[3]) {
+                excluded = true;
+                break;
+              }
+            }
+            const p = (y * width + x) * 4;
+            let d = 0;
+            for (let c = 0; c < 3; c += 1) d = Math.max(d, Math.abs(da[p + c] - db[p + c]));
+            if (excluded) {
+              if (d > 0) insideDiff += 1;
+            } else {
+              outsidePixels += 1;
+              if (d > 0) {
+                outsideDiff += 1;
+                if (d > outsideMaxDiff) outsideMaxDiff = d;
+              }
+            }
+          }
+        }
+        return { width, height, outsidePixels, outsideDiff, outsideMaxDiff, insideDiff };
+      },
+      /**
+       * Профиль яркости шара из прозрачного кадра сцены (RGBA PNG) по диаметру через
+       * центр в направлении ключевой лампы: t = −1 — светлый край (к лампе), t = +1 —
+       * теневой край силуэта. Возвращает массив яркостей (sRGB, 0…255) и метрики:
+       * пик, минимум в тени, подъём яркости у теневого края (рефлекс), монотонность
+       * светлой стороны и полутона, максимальный шаг между соседними выборками (1 %
+       * радиуса) и число «полок» — серий из ≥3 выборок с шагом < 0.08 (ступеньки
+       * 8-битного градиента, для борьбы с которыми включён dithering).
+       */
+      async sphereProfile(b64, cssW, cssH, azDeg, elDeg) {
+        const img = await decode(b64);
+        const { width, height, data } = img;
+        let minX = width;
+        let maxX = -1;
+        let minY = height;
+        let maxY = -1;
+        for (let y = 0; y < height; y += 2) {
+          for (let x = 0; x < width; x += 2) {
+            if (data[(y * width + x) * 4 + 3] > 128) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (maxX < 0) return null;
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        const R = (maxX - minX + 1 + (maxY - minY + 1)) / 4;
+        const scale = width / cssW;
+        const az = (azDeg * Math.PI) / 180;
+        const el = (elDeg * Math.PI) / 180;
+        const Lx = Math.cos(el) * Math.sin(az);
+        const Ly = Math.sin(el);
+        let dx = -Lx;
+        let dy = Ly;
+        const dl = Math.hypot(dx, dy) || 1;
+        dx /= dl;
+        dy /= dl;
+        const px = -dy;
+        const py = dx;
+        const bil = (x, y, c) => {
+          let x0 = Math.floor(x);
+          let y0 = Math.floor(y);
+          const fx = x - x0;
+          const fy = y - y0;
+          let x1 = x0 + 1;
+          let y1 = y0 + 1;
+          x0 = Math.max(0, Math.min(width - 1, x0));
+          x1 = Math.max(0, Math.min(width - 1, x1));
+          y0 = Math.max(0, Math.min(height - 1, y0));
+          y1 = Math.max(0, Math.min(height - 1, y1));
+          return (
+            data[(y0 * width + x0) * 4 + c] * (1 - fx) * (1 - fy) +
+            data[(y0 * width + x1) * 4 + c] * fx * (1 - fy) +
+            data[(y1 * width + x0) * 4 + c] * (1 - fx) * fy +
+            data[(y1 * width + x1) * 4 + c] * fx * fy
+          );
+        };
+        const ts = [];
+        const luma = [];
+        const r = R * 0.975;
+        for (let i = -98; i <= 98; i += 1) {
+          const t = i / 100;
+          let sum = 0;
+          for (const o of [-1.5 * scale, 0, 1.5 * scale]) {
+            const x = cx + t * r * dx + o * px;
+            const y = cy + t * r * dy + o * py;
+            sum += 0.2126 * bil(x, y, 0) + 0.7152 * bil(x, y, 1) + 0.0722 * bil(x, y, 2);
+          }
+          ts.push(t);
+          luma.push(sum / 3);
+        }
+        const at = (t) => {
+          let bi = 0;
+          let bd = 9;
+          for (let i = 0; i < ts.length; i += 1) {
+            const dd = Math.abs(ts[i] - t);
+            if (dd < bd) {
+              bd = dd;
+              bi = i;
+            }
+          }
+          return luma[bi];
+        };
+        let iPeak = 0;
+        for (let i = 1; i < luma.length; i += 1) if (luma[i] > luma[iPeak]) iPeak = i;
+        const peakT = ts[iPeak];
+        const peakLuma = luma[iPeak];
+        let iMin = -1;
+        for (let i = 0; i < ts.length; i += 1) {
+          if (ts[i] >= 0.2 && ts[i] <= 0.93 && (iMin < 0 || luma[i] < luma[iMin])) iMin = i;
+        }
+        const shadowMinT = ts[iMin];
+        const shadowMinLuma = luma[iMin];
+        let iRef = -1;
+        for (let i = iMin + 1; i < ts.length; i += 1) if (iRef < 0 || luma[i] > luma[iRef]) iRef = i;
+        const reflexT = ts[iRef];
+        const reflexLuma = luma[iRef];
+        const reflexRise = reflexLuma - shadowMinLuma;
+        // Светлая сторона и полутон: от пика (отступив от плоской вершины блика) до ядра тени.
+        let maxBump = 0;
+        let bumps = 0;
+        let maxStep = 0;
+        let flatRun = 0;
+        let flatRuns = 0;
+        let flatSamples = 0;
+        let prev = null;
+        for (let i = 0; i < ts.length; i += 1) {
+          if (ts[i] < peakT + 0.1 || ts[i] > shadowMinT) continue;
+          if (prev !== null) {
+            const d = luma[i] - prev;
+            if (d > maxBump) maxBump = d;
+            if (d > 0.6) bumps += 1;
+            const a = Math.abs(d);
+            if (a > maxStep) maxStep = a;
+            // «Полки» ищем только на склоне: последние 12% до ядра тени — естественное
+            // выполаживание гладкой кривой у минимума, а не ступенька 8-битного градиента.
+            if (ts[i] <= shadowMinT - 0.12) {
+              if (a < 0.08) {
+                flatRun += 1;
+                flatSamples += 1;
+              } else {
+                if (flatRun >= 2) flatRuns += 1;
+                flatRun = 0;
+              }
+            }
+          }
+          prev = luma[i];
+        }
+        if (flatRun >= 2) flatRuns += 1;
+        return {
+          radiusPx: +R.toFixed(2),
+          center: [+cx.toFixed(1), +cy.toFixed(1)],
+          peakT: +peakT.toFixed(3),
+          peakLuma: +peakLuma.toFixed(2),
+          centerLuma: +at(0).toFixed(2),
+          luma50: +at(0.5).toFixed(2),
+          luma70: +at(0.7).toFixed(2),
+          luma85: +at(0.85).toFixed(2),
+          luma97: +at(0.97).toFixed(2),
+          shadowMinT: +shadowMinT.toFixed(3),
+          shadowMinLuma: +shadowMinLuma.toFixed(2),
+          reflexT: +reflexT.toFixed(3),
+          reflexLuma: +reflexLuma.toFixed(2),
+          reflexRise: +reflexRise.toFixed(2),
+          reflexRisePct: +((reflexRise / Math.max(shadowMinLuma, 1e-6)) * 100).toFixed(1),
+          bumps,
+          maxBump: +maxBump.toFixed(3),
+          maxStep: +maxStep.toFixed(3),
+          flatRuns,
+          flatSamples,
+          contrastLuma: +(peakLuma - shadowMinLuma).toFixed(2),
+          profile: luma.map((v) => +v.toFixed(2)),
+        };
+      },
+    };
+  });
+}
+
+function b64(buffer) {
+  return buffer.toString('base64');
+}
+
+async function analyzeSingle(buffer, cssW, cssH, boxes = FACE_BOXES) {
+  return analyzer.evaluate(
+    ({ a, cssW: w, cssH: h, boxes: b }) => window.__e2e.single(a, w, h, b),
+    { a: b64(buffer), cssW, cssH, boxes },
+  );
+}
+
+async function compareScenes(a, b, cssW, cssH, boxes = FACE_BOXES) {
+  return analyzer.evaluate(
+    ({ a: aa, b: bb, cssW: w, cssH: h, boxes: bx }) => window.__e2e.compare(aa, bb, w, h, bx),
+    { a: b64(a), b: b64(b), cssW, cssH, boxes },
+  );
+}
+
+async function diffShots(a, b) {
+  return analyzer.evaluate(({ a: aa, b: bb }) => window.__e2e.diff(aa, bb), { a: b64(a), b: b64(b) });
+}
+
+async function photoComposition(buffer) {
+  return analyzer.evaluate(({ a }) => window.__e2e.photoComposition(a), { a: b64(buffer) });
+}
+
+async function diffOutside(a, b, cssW, cssH, excludedCss) {
+  return analyzer.evaluate(
+    ({ a: aa, b: bb, cssW: w, cssH: h, excluded }) => window.__e2e.diffOutside(aa, bb, w, h, excluded),
+    { a: b64(a), b: b64(b), cssW, cssH, excluded: excludedCss },
+  );
+}
+
+async function opaqueStats(buffer) {
+  return analyzer.evaluate((a) => window.__e2e.opaque(a), b64(buffer));
+}
+
+async function pixelAt(buffer, cssX, cssY, cssW, cssH) {
+  return analyzer.evaluate(
+    ({ a, x, y, w, h }) => window.__e2e.pixel(a, x, y, w, h),
+    { a: b64(buffer), x: cssX, y: cssY, w: cssW, h: cssH },
+  );
+}
+
+async function opaqueRegions(buffer, cssW, cssH, boxes = FACE_BOXES) {
+  return analyzer.evaluate(
+    ({ a, w, h, b }) => window.__e2e.opaqueRegions(a, w, h, b),
+    { a: b64(buffer), w: cssW, h: cssH, b: boxes },
+  );
+}
+
+/** Профиль яркости шара по диаметру к ключевой лампе (azDeg, elDeg) из прозрачного кадра сцены. */
+async function sphereProfile(buffer, cssW, cssH, azDeg, elDeg) {
+  return analyzer.evaluate(
+    ({ a, w, h, az, el }) => window.__e2e.sphereProfile(a, w, h, az, el),
+    { a: b64(buffer), w: cssW, h: cssH, az: azDeg, el: elDeg },
+  );
+}
+
+/** Снимок страницы с фоном и сценой, но без какого-либо интерфейса. */
+async function cleanPageShot(page, name) {
+  const handle = await page.addStyleTag({ content: CLEAN_PAGE_CSS });
+  try {
+    const buffer = await page.screenshot({
+      path: name ? path.join(OUT, name) : undefined,
+      animations: 'disabled',
+    });
+    if (name) metrics.artifacts[name] = buffer.length;
+    return buffer;
+  } finally {
+    await handle.evaluate((element) => element.remove());
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Браузер: сессии, снимки, состояние, жесты                           */
+/* ------------------------------------------------------------------ */
+
+async function withSession({ viewport, seed, breakStorage = false }, fn) {
+  const context = await browser.newContext({
+    viewport,
+    deviceScaleFactor: DPR,
+    hasTouch: true,
+    isMobile: true,
+    acceptDownloads: true,
+  });
+  const errors = [];
+  if (seed !== undefined || breakStorage) {
+    const rawSeed =
+      seed === undefined ? null : typeof seed === 'string' ? seed : JSON.stringify(seed);
+    await context.addInitScript(
+      ({ key, raw, broke, onlyFirst }) => {
+        if (broke) {
+          Storage.prototype.getItem = function getItem() {
+            throw new DOMException('Доступ к хранилищу запрещён', 'SecurityError');
+          };
+          Storage.prototype.setItem = function setItem() {
+            throw new DOMException('Доступ к хранилищу запрещён', 'SecurityError');
+          };
+          return;
+        }
+        try {
+          if (onlyFirst) {
+            if (sessionStorage.getItem('__e2e_seeded__')) return;
+            sessionStorage.setItem('__e2e_seeded__', '1');
+          }
+          if (raw !== null) localStorage.setItem(key, raw);
+        } catch {
+          /* хранилище может быть недоступно — это отдельный сценарий */
+        }
+      },
+      { key: KEY, raw: rawSeed, broke: breakStorage, onlyFirst: true },
+    );
+  }
+  const page = await context.newPage();
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+  });
+  page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
+  page.on('requestfailed', (request) =>
+    errors.push(`requestfailed: ${request.url()} ${request.failure()?.errorText ?? ''}`),
+  );
+  page.on('response', (response) => {
+    if (response.status() >= 400) errors.push(`http ${response.status()}: ${response.url()}`);
+  });
+  const session = { context, page, errors, viewport };
+  try {
+    await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+    await waitReady(page);
+    await fn(session);
+    check(errors.length === 0, 'в консоли и сети нет ошибок', { errors });
+  } finally {
+    await context.close();
+  }
+}
+
+async function waitReady(page, settleMs = 380) {
+  await page.waitForSelector('#app[data-ready="true"]', { timeout: 30000 });
+  await page.waitForTimeout(settleMs);
+}
+
+async function reloadScene(page) {
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitReady(page);
+}
+
+async function readState(page) {
+  return page.evaluate((key) => {
+    const raw = localStorage.getItem(key);
+    return raw === null ? null : JSON.parse(raw);
+  }, KEY);
+}
+
+async function readStateAfterSave(page, ms = 300) {
+  await page.waitForTimeout(ms);
+  return readState(page);
+}
+
+async function fullShot(page, name) {
+  const buffer = await page.screenshot({ path: name ? path.join(OUT, name) : undefined });
+  if (name) metrics.artifacts[name] = buffer.length;
+  return buffer;
+}
+
+async function sceneShot(page, name) {
+  const handle = await page.addStyleTag({ content: SCENE_ONLY_CSS });
+  try {
+    const buffer = await page.screenshot({
+      omitBackground: true,
+      path: name ? path.join(OUT, name) : undefined,
+    });
+    if (name) metrics.artifacts[name] = buffer.length;
+    return buffer;
+  } finally {
+    await handle.evaluate((element) => element.remove());
+  }
+}
+
+async function domInfo(page) {
+  return page.evaluate(() => {
+    const q = (selector) => document.querySelector(selector);
+    const rect = (selector) => {
+      const element = q(selector);
+      if (!element) return null;
+      const r = element.getBoundingClientRect();
+      return {
+        x: +r.x.toFixed(2),
+        y: +r.y.toFixed(2),
+        width: +r.width.toFixed(2),
+        height: +r.height.toFixed(2),
+        top: +r.top.toFixed(2),
+        left: +r.left.toFixed(2),
+        right: +r.right.toFixed(2),
+        bottom: +r.bottom.toFixed(2),
+      };
+    };
+    const visible = (selector) => {
+      const element = q(selector);
+      if (!element) return false;
+      const r = element.getBoundingClientRect();
+      const st = getComputedStyle(element);
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        st.display !== 'none' &&
+        st.visibility !== 'hidden' &&
+        Number(st.opacity) > 0.05 &&
+        !element.hidden &&
+        !element.closest('[hidden]')
+      );
+    };
+    const isVisible = (element) => {
+      const r = element.getBoundingClientRect();
+      const st = getComputedStyle(element);
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        st.display !== 'none' &&
+        st.visibility !== 'hidden' &&
+        Number(st.opacity) > 0.05 &&
+        !element.closest('[hidden]')
+      );
+    };
+    const focusable = [
+      ...document.querySelectorAll(
+        'button, input, a, select, textarea, [role="slider"], [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter((element) => isVisible(element) && !element.closest('[hidden]') && !element.disabled);
+    const visibleControls = [
+      ...document.querySelectorAll('button, input, [role="slider"], a, select, textarea'),
+    ]
+      .filter((element) => isVisible(element))
+      .map((element) => element.id || element.tagName);
+
+    const app = q('#app');
+    const trigger = q('#light-trigger');
+    const modelTrigger = q('#model-trigger');
+    const modelPanel = q('#model-panel');
+    const modelCards = [...document.querySelectorAll('#model-panel [data-subject]')];
+    const hint = q('#hint');
+    const panel = q('#light-panel');
+    const orbit = q('#orbit');
+    const range = q('#light-height');
+    const brightness = q('#light-brightness');
+    const brightnessValue = q('#light-brightness-value');
+    const lightAdd = q('#light-add');
+    const lightRemove = q('#light-remove');
+    const tile2 = q('#lamp-tile-2');
+    const colorChips = [...document.querySelectorAll('#light-colors .color-chip')];
+    const canvas = q('#scene');
+    const undo = q('#undo');
+    const drawingStart = q('#drawing-start');
+    const photoSave = q('#photo-save');
+    const drawingReturn = q('#drawing-return');
+    const drawingLayer = q('#drawing-layer');
+    const topControls = q('#top-controls');
+    const toast = q('#toast');
+    const saveNotice = q('#save-notice');
+    const saveFallback = q('#save-fallback');
+    const srStatus = q('#sr-status');
+    const hintStyle = getComputedStyle(hint);
+    const canvasStyle = getComputedStyle(canvas);
+    const orbitStyle = getComputedStyle(orbit);
+    const rangeStyle = getComputedStyle(range);
+    const brightnessStyle = getComputedStyle(brightness);
+    const undoStyle = getComputedStyle(undo);
+    const drawingStartStyle = getComputedStyle(drawingStart);
+    const photoStyle = getComputedStyle(photoSave);
+    const modelTriggerStyle = getComputedStyle(modelTrigger);
+    const modelTitle = q('#model-title');
+    const returnStyle = getComputedStyle(drawingReturn);
+    const undoIcon = q('#undo .button-icon');
+    const drawingIcon = q('#drawing-start .button-icon');
+    const photoIcon = q('#photo-save .button-icon');
+    const returnIcon = q('#drawing-return .button-icon');
+    const labelInside = (button, label) => {
+      if (!button || !label) return false;
+      const b = button.getBoundingClientRect();
+      const l = label.getBoundingClientRect();
+      return (
+        l.width > 0 &&
+        l.height > 0 &&
+        l.left >= b.left - 0.5 &&
+        l.right <= b.right + 0.5 &&
+        l.top >= b.top - 0.5 &&
+        l.bottom <= b.bottom + 0.5
+      );
+    };
+    const overflowing = [];
+    for (const sel of [
+      '#undo',
+      '#undo .button-label',
+      '#drawing-start',
+      '#drawing-start .button-label',
+      '#photo-save',
+      '#photo-save .button-label',
+      '#model-trigger',
+      '#model-trigger .button-label',
+      '#model-done',
+      '.model-title',
+      '.model-note',
+      '.model-name',
+      '.model-kind',
+      '#drawing-return',
+      '#drawing-return .button-label',
+      '#light-trigger',
+      '#light-done',
+      '.light-title',
+      '.light-number',
+      '.height-label',
+      '.brightness-value',
+      '.control-label',
+      '.lamp-index',
+      '.lamp-state',
+      '.light-add',
+      '.light-add span',
+      '.color-chip',
+      '.color-name',
+      '.orbit-caption',
+      '.height-ends',
+      '.hint',
+      '.toast',
+      '.save-notice',
+      '.save-fallback-title',
+      '.save-fallback-text',
+      '.save-fallback-hint',
+      '#save-to-files',
+      '#save-fallback-close',
+      '.photo-format-title',
+      '.photo-format-note',
+      '.ratio-button',
+      '.ratio-name',
+      '.ratio-hint',
+      '#photo-format-cancel',
+    ]) {
+      const element = q(sel);
+      if (!element || !isVisible(element)) continue;
+      const st = getComputedStyle(element);
+      const clippedY = st.overflowY !== 'visible' && element.scrollHeight > element.clientHeight + 1;
+      if (element.scrollWidth > element.clientWidth + 1 || clippedY) {
+        overflowing.push({
+          sel,
+          sw: element.scrollWidth,
+          cw: element.clientWidth,
+          sh: element.scrollHeight,
+          ch: element.clientHeight,
+        });
+      }
+    }
+    const controlsOutOfViewport = [
+      ...document.querySelectorAll('button, input, [role="slider"], a, select, textarea'),
+    ]
+      .filter((element) => {
+        if (!isVisible(element)) return false;
+        const r = element.getBoundingClientRect();
+        return r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5;
+      })
+      .map((element) => element.id || element.tagName);
+
+    return {
+      app: {
+        layout: app.dataset.layout,
+        narrow: app.dataset.narrow,
+        panel: app.dataset.panel,
+        panelKind: app.dataset.panelKind,
+        ready: app.dataset.ready,
+        mode: app.dataset.mode,
+        textScale: app.dataset.textScale,
+        canUndo: app.dataset.canUndo,
+      },
+      rects: {
+        canvas: rect('#scene'),
+        trigger: rect('#light-trigger'),
+        photoSave: rect('#photo-save'),
+        modelTrigger: rect('#model-trigger'),
+        modelPanel: rect('#model-panel'),
+        modelDone: rect('#model-done'),
+        modelCards: modelCards.map((card) => {
+          const r = card.getBoundingClientRect();
+          return { x: +r.x.toFixed(2), y: +r.y.toFixed(2), width: +r.width.toFixed(2), height: +r.height.toFixed(2), top: +r.top.toFixed(2), left: +r.left.toFixed(2), right: +r.right.toFixed(2), bottom: +r.bottom.toFixed(2) };
+        }),
+        undo: rect('#undo'),
+        drawingStart: rect('#drawing-start'),
+        topRight: rect('.top-right'),
+        drawingReturn: rect('#drawing-return'),
+        topControls: rect('#top-controls'),
+        hint: rect('#hint'),
+        panel: rect('#light-panel'),
+        orbit: rect('#orbit'),
+        height: rect('#light-height'),
+        brightness: rect('#light-brightness'),
+        brightnessValue: rect('#light-brightness-value'),
+        done: rect('#light-done'),
+        lightAdd: rect('#light-add'),
+        lampTile1: rect('#lamp-list [data-lamp="primary"]'),
+        lampSelect1: rect('#lamp-select-1'),
+        lampToggle1: rect('#lamp-toggle-1'),
+        lampTile2: rect('#lamp-tile-2'),
+        lampSelect2: rect('#lamp-select-2'),
+        lampToggle2: rect('#lamp-toggle-2'),
+        lightRemove: rect('#light-remove'),
+        colorChips: colorChips.map((chip) => {
+          const r = chip.getBoundingClientRect();
+          return {
+            x: +r.x.toFixed(2),
+            y: +r.y.toFixed(2),
+            width: +r.width.toFixed(2),
+            height: +r.height.toFixed(2),
+            top: +r.top.toFixed(2),
+            left: +r.left.toFixed(2),
+            right: +r.right.toFixed(2),
+            bottom: +r.bottom.toFixed(2),
+          };
+        }),
+        lamp: rect('#orbit-lamp'),
+        toast: rect('#toast'),
+        saveNotice: rect('#save-notice'),
+        saveFallback: rect('#save-fallback'),
+        saveToFiles: rect('#save-to-files'),
+        saveFallbackClose: rect('#save-fallback-close'),
+        lightNumber: rect('.light-number'),
+        lightTitle: rect('#light-title'),
+        heightLabel: rect('.height-label'),
+        orbitCaption: rect('.orbit-caption'),
+      },
+      visible: {
+        trigger: visible('#light-trigger'),
+        photoSave: visible('#photo-save'),
+        modelTrigger: visible('#model-trigger'),
+        modelPanel: visible('#model-panel'),
+        modelDone: visible('#model-done'),
+        hint: visible('#hint'),
+        panel: visible('#light-panel'),
+        loading: visible('#loading'),
+        done: visible('#light-done'),
+        orbit: visible('#orbit'),
+        height: visible('#light-height'),
+        brightness: visible('#light-brightness'),
+        lightAdd: visible('#light-add'),
+        lampTile2: visible('#lamp-tile-2'),
+        lightRemove: visible('#light-remove'),
+        fatal: visible('#fatal'),
+        undo: visible('#undo'),
+        drawingStart: visible('#drawing-start'),
+        drawingReturn: visible('#drawing-return'),
+        drawingLayer: visible('#drawing-layer'),
+        topControls: visible('#top-controls'),
+        toast: visible('#toast'),
+        saveNotice: visible('#save-notice'),
+        saveFallback: visible('#save-fallback'),
+      },
+      hidden: {
+        trigger: trigger.hidden,
+        photoSave: photoSave.hidden,
+        modelTrigger: modelTrigger.hidden,
+        modelPanel: modelPanel.hidden,
+        panel: panel.hidden,
+        fatal: q('#fatal').hidden,
+        undo: undo.hidden,
+        drawingStart: drawingStart.hidden,
+        drawingLayer: drawingLayer.hidden,
+        drawingReturn: drawingReturn.hidden,
+        topControls: topControls.hidden,
+        toast: toast.hidden,
+        lampTile2: tile2.hidden,
+        lightAdd: lightAdd.hidden,
+        lightRemove: lightRemove.hidden,
+      },
+      attrs: {
+        triggerExpanded: trigger.getAttribute('aria-expanded'),
+        triggerControls: trigger.getAttribute('aria-controls'),
+        hintAriaHidden: hint.getAttribute('aria-hidden'),
+        hintOpacity: +Number(hintStyle.opacity).toFixed(3),
+        hintText: hint.textContent.trim().replace(/\s+/g, ' '),
+        panelRole: panel.getAttribute('role'),
+        panelLabelledby: panel.getAttribute('aria-labelledby'),
+        panelTitle: q('#light-title').textContent.trim(),
+        doneText: q('#light-done').textContent.trim(),
+        triggerText: trigger.innerText.trim(),
+        orbitRole: orbit.getAttribute('role'),
+        orbitLabel: orbit.getAttribute('aria-label'),
+        orbitDescribedby: orbit.getAttribute('aria-describedby'),
+        orbitNow: orbit.getAttribute('aria-valuenow'),
+        orbitMin: orbit.getAttribute('aria-valuemin'),
+        orbitMax: orbit.getAttribute('aria-valuemax'),
+        orbitText: orbit.getAttribute('aria-valuetext'),
+        lightNumber: q('#light-number').textContent.trim(),
+        heightLabel: q('label[for="light-height"]').textContent.trim(),
+        heightValue: range.value,
+        heightText: range.getAttribute('aria-valuetext'),
+        heightFill: range.style.getPropertyValue('--fill'),
+        brightnessLabel: q('label[for="light-brightness"]').textContent.trim(),
+        brightnessValue: brightnessValue.textContent.trim(),
+        brightnessText: brightness.getAttribute('aria-valuetext'),
+        brightnessFill: brightness.style.getPropertyValue('--fill'),
+        brightnessMin: brightness.getAttribute('min'),
+        brightnessMax: brightness.getAttribute('max'),
+        brightnessStep: brightness.getAttribute('step'),
+        lampActive: panel.dataset.activeLamp,
+        lampActiveEnabled: panel.dataset.activeEnabled,
+        lamp1State: q('#lamp-state-1').textContent.trim(),
+        lamp2State: q('#lamp-state-2').textContent.trim(),
+        lamp1TileActive: q('#lamp-list [data-lamp="primary"]').dataset.active,
+        lamp1TileEnabled: q('#lamp-list [data-lamp="primary"]').dataset.enabled,
+        lamp2TileActive: tile2.dataset.active,
+        lamp2TileEnabled: tile2.dataset.enabled,
+        lamp1Selected: q('#lamp-select-1').getAttribute('aria-pressed'),
+        lamp2Selected: q('#lamp-select-2').getAttribute('aria-pressed'),
+        lamp1ToggleChecked: q('#lamp-toggle-1').getAttribute('aria-checked'),
+        lamp2ToggleChecked: q('#lamp-toggle-2').getAttribute('aria-checked'),
+        lamp1ToggleRole: q('#lamp-toggle-1').getAttribute('role'),
+        lamp2ToggleRole: q('#lamp-toggle-2').getAttribute('role'),
+        lamp1ToggleLabel: q('#lamp-toggle-1').getAttribute('aria-label'),
+        lamp2ToggleLabel: q('#lamp-toggle-2').getAttribute('aria-label'),
+        lightAddText: lightAdd.innerText.trim().replace(/\s+/g, ' '),
+        lightAddHasIcon: !!q('#light-add svg'),
+        lightRemoveLabel: lightRemove.getAttribute('aria-label'),
+        lightRemoveHasIcon: !!q('#light-remove svg'),
+        orbitOtherHidden: q('#orbit-other').hasAttribute('hidden'),
+        orbitOtherTransform: q('#orbit-other').getAttribute('transform'),
+        colors: colorChips.map((chip) => ({
+          id: chip.dataset.color,
+          pressed: chip.getAttribute('aria-pressed'),
+          label: chip.innerText.trim().replace(/\s+/g, ' '),
+          checkVisible: getComputedStyle(chip.querySelector('.color-check')).display !== 'none',
+          bg: getComputedStyle(chip).backgroundColor,
+          color: getComputedStyle(chip).color,
+        })),
+        lampTransform: q('#orbit-lamp').getAttribute('transform'),
+        ray: {
+          x1: q('#orbit-ray').getAttribute('x1'),
+          y1: q('#orbit-ray').getAttribute('y1'),
+          x2: q('#orbit-ray').getAttribute('x2'),
+          y2: q('#orbit-ray').getAttribute('y2'),
+        },
+        undoDisabled: undo.disabled,
+        undoAriaDisabled: undo.getAttribute('aria-disabled'),
+        undoAriaLabel: undo.getAttribute('aria-label'),
+        undoText: undo.innerText.trim().replace(/\s+/g, ' '),
+        undoLabelInside: labelInside(undo, q('#undo .button-label')),
+        undoHasIcon: !!q('#undo svg'),
+        photoAriaLabel: photoSave.getAttribute('aria-label'),
+        modelExpanded: modelTrigger.getAttribute('aria-expanded'),
+        modelControls: modelTrigger.getAttribute('aria-controls'),
+        modelAriaLabel: modelTrigger.getAttribute('aria-label'),
+        modelText: modelTrigger.innerText.trim().replace(/\s+/g, ' '),
+        modelRole: modelPanel.getAttribute('role'),
+        modelLabelledby: modelPanel.getAttribute('aria-labelledby'),
+        modelTitleText: modelTitle.textContent.trim(),
+        modelDoneText: q('#model-done').textContent.trim(),
+        modelGridRole: q('#model-grid').getAttribute('role'),
+        modelGridLabelledby: q('#model-grid').getAttribute('aria-labelledby'),
+        modelNoteText: q('#model-note').textContent.trim(),
+        modelPressed: modelCards.map((card) => card.dataset.subject + ':' + card.getAttribute('aria-pressed')).join('|'),
+        modelCardLabels: modelCards.map((card) => card.getAttribute('aria-label')),
+        modelThumbsReady: [...document.querySelectorAll('#model-panel img[data-thumb]')].map((img) => img.complete && img.naturalWidth > 0),
+        photoText: photoSave.innerText.trim().replace(/\s+/g, ' '),
+        photoLabelInside: labelInside(photoSave, q('#photo-save .button-label')),
+        photoHasIcon: !!q('#photo-save svg'),
+        photoIconStroke: photoIcon ? getComputedStyle(photoIcon).stroke : null,
+        photoColor: photoStyle.color,
+        photoBg: photoStyle.backgroundColor,
+        photoFontSize: photoStyle.fontSize,
+        photoDisabled: photoSave.disabled,
+        modelColor: modelTriggerStyle.color,
+        modelBg: modelTriggerStyle.backgroundColor,
+        modelTitleColor: getComputedStyle(modelTitle).color,
+        modelDoneBg: getComputedStyle(q('#model-done')).backgroundColor,
+        modelNoteColor: getComputedStyle(q('#model-note')).color,
+        drawingStartAriaLabel: drawingStart.getAttribute('aria-label'),
+        drawingStartText: drawingStart.innerText.trim().replace(/\s+/g, ' '),
+        drawingStartLabelInside: labelInside(drawingStart, q('#drawing-start .button-label')),
+        drawingStartHasIcon: !!q('#drawing-start svg'),
+        drawingReturnAriaLabel: drawingReturn.getAttribute('aria-label'),
+        drawingReturnText: drawingReturn.innerText.trim().replace(/\s+/g, ' '),
+        drawingReturnLabelInside: labelInside(drawingReturn, q('#drawing-return .button-label')),
+        drawingReturnHasIcon: !!q('#drawing-return svg'),
+        canvasLabel: canvas.getAttribute('aria-label'),
+        liveStatus: srStatus.textContent.trim(),
+        liveRole: srStatus.getAttribute('role'),
+        liveAriaLive: srStatus.getAttribute('aria-live'),
+        toastText: toast.textContent.trim(),
+        toastAriaHidden: toast.getAttribute('aria-hidden'),
+        saveNoticeText: saveNotice.textContent.trim(),
+        saveNoticeAriaHidden: saveNotice.getAttribute('aria-hidden'),
+        saveFallbackOpen: saveFallback.open === true,
+        saveFallbackRole: saveFallback.getAttribute('role'),
+        saveFallbackLabelledby: saveFallback.getAttribute('aria-labelledby'),
+        saveFallbackTitle: q('#save-fallback-title').textContent.trim(),
+        saveFallbackText: q('#save-fallback-text').textContent.trim(),
+        saveHintHidden: q('#save-fallback-hint').hidden,
+        saveHintText: q('#save-fallback-hint').textContent.trim(),
+        saveFilesText: q('#save-to-files').textContent.trim(),
+        saveFallbackCloseText: q('#save-fallback-close').textContent.trim(),
+        undoColor: undoStyle.color,
+        undoIconStroke: undoIcon ? getComputedStyle(undoIcon).stroke : null,
+        undoBg: undoStyle.backgroundColor,
+        drawingIconStroke: drawingIcon ? getComputedStyle(drawingIcon).stroke : null,
+        returnBg: returnStyle.backgroundColor,
+        returnColor: returnStyle.color,
+        returnIconStroke: returnIcon ? getComputedStyle(returnIcon).stroke : null,
+        undoFontSize: undoStyle.fontSize,
+        drawingFontSize: drawingStartStyle.fontSize,
+        triggerFontSizeComputed: getComputedStyle(trigger).fontSize,
+        returnFontSize: returnStyle.fontSize,
+      },
+      activeElement: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
+      viewport: {
+        w: innerWidth,
+        h: innerHeight,
+        dpr: devicePixelRatio,
+        scrollX,
+        scrollY,
+        scale: visualViewport ? +visualViewport.scale.toFixed(3) : 1,
+        docW: document.documentElement.scrollWidth,
+        docH: document.documentElement.scrollHeight,
+      },
+      buffer: { w: canvas.width, h: canvas.height },
+      context: (() => {
+        const gl = canvas.getContext('webgl2');
+        const attrs = gl ? gl.getContextAttributes() : null;
+        return attrs ? { antialias: attrs.antialias === true, alpha: attrs.alpha === true } : null;
+      })(),
+      focusables: focusable.map((element) => element.id || element.tagName),
+      controlsCount: document.querySelectorAll('button, input, [role="slider"], a, select, textarea').length,
+      visibleControls,
+      overflowing,
+      controlsOutOfViewport,
+      panelScroll: {
+        h: panel.scrollHeight,
+        ch: panel.clientHeight,
+        w: panel.scrollWidth,
+        cw: panel.clientWidth,
+      },
+      modelScroll: {
+        h: modelPanel.scrollHeight,
+        ch: modelPanel.clientHeight,
+        w: modelPanel.scrollWidth,
+        cw: modelPanel.clientWidth,
+      },
+      css: {
+        canvasTouchAction: canvasStyle.touchAction,
+        orbitTouchAction: orbitStyle.touchAction,
+        rangeTouchAction: rangeStyle.touchAction,
+        brightnessTouchAction: brightnessStyle.touchAction,
+        bodyTouchAction: getComputedStyle(document.body).touchAction,
+        panelRadius: getComputedStyle(panel).borderRadius,
+        panelBackground: getComputedStyle(panel).backgroundImage,
+        triggerBg: getComputedStyle(trigger).backgroundColor,
+        triggerColor: getComputedStyle(trigger).color,
+        doneBg: getComputedStyle(q('#light-done')).backgroundColor,
+        doneColor: getComputedStyle(q('#light-done')).color,
+        numberColor: getComputedStyle(q('.light-number')).color,
+        titleColor: getComputedStyle(q('.light-title')).color,
+        labelColor: getComputedStyle(q('.height-label')).color,
+        endsColor: getComputedStyle(q('.height-ends')).color,
+        captionColor: getComputedStyle(q('.orbit-caption')).color,
+        orbitLabelFill: getComputedStyle(q('.orbit-label')).fill,
+        orbitDiscFill: getComputedStyle(q('.orbit-disc')).fill,
+        labelFontSize: getComputedStyle(q('.height-label')).fontSize,
+        hintFontSize: hintStyle.fontSize,
+        triggerFontSize: getComputedStyle(trigger).fontSize,
+        undoFontSizeDeclared: undoStyle.fontSize,
+        undoWeight: undoStyle.fontWeight,
+        undoBgDeclared: undoStyle.backgroundColor,
+        undoBorderRadius: undoStyle.borderRadius,
+        undoCursor: undoStyle.cursor,
+        returnCursor: returnStyle.cursor,
+        toastFontSize: getComputedStyle(toast).fontSize,
+        lightNumberFontSize: getComputedStyle(q('.light-number')).fontSize,
+        lightTitleFontSize: getComputedStyle(q('.light-title')).fontSize,
+        controlLabelColor: getComputedStyle(q('.control-label')).color,
+        brightnessValueColor: getComputedStyle(brightnessValue).color,
+        lightAddColor: getComputedStyle(lightAdd).color,
+      },
+      bodyText: document.body.innerText.replace(/\s+/g, ' ').trim(),
+      viewportMeta: q('meta[name="viewport"]').content,
+    };
+  });
+}
+
+function makeTouch(cdp) {
+  const dispatch = async (type, points) => {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: points.map((point) => ({
+        x: point.x,
+        y: point.y,
+        id: point.id,
+        radiusX: 8,
+        radiusY: 8,
+        force: 1,
+      })),
+    });
+  };
+  return {
+    start: (points) => dispatch('touchStart', points),
+    move: (points) => dispatch('touchMove', points),
+    end: (points = []) => dispatch('touchEnd', points),
+  };
+}
+
+const lerp = (a, b, t) => a + (b - a) * t;
+
+async function newCdp(page) {
+  return page.context().newCDPSession(page);
+}
+
+async function touchDrag(page, from, to, { steps = 12, hold = 14, id = 1 } = {}) {
+  const cdpSession = await newCdp(page);
+  const touch = makeTouch(cdpSession);
+  await touch.start([{ ...from, id }]);
+  for (let i = 1; i <= steps; i += 1) {
+    await wait(hold);
+    const t = i / steps;
+    await touch.move([{ x: lerp(from.x, to.x, t), y: lerp(from.y, to.y, t), id }]);
+  }
+  await wait(hold);
+  await touch.end([]);
+  await cdpSession.detach();
+}
+
+async function touchPinch(page, a0, b0, a1, b1, { steps = 8, hold = 14 } = {}) {
+  const cdpSession = await newCdp(page);
+  const touch = makeTouch(cdpSession);
+  await touch.start([{ ...a0, id: 1 }]);
+  await wait(hold);
+  await touch.start([
+    { ...a0, id: 1 },
+    { ...b0, id: 2 },
+  ]);
+  for (let i = 1; i <= steps; i += 1) {
+    await wait(hold);
+    const t = i / steps;
+    await touch.move([
+      { x: lerp(a0.x, a1.x, t), y: lerp(a0.y, a1.y, t), id: 1 },
+      { x: lerp(b0.x, b1.x, t), y: lerp(b0.y, b1.y, t), id: 2 },
+    ]);
+  }
+  await wait(hold);
+  await touch.end([]);
+  await cdpSession.detach();
+}
+
+/** Два пальца двигаются вместе (без изменения расстояния между ними) — перенос кадра. */
+async function touchTwoDrag(page, a0, b0, a1, b1, { steps = 10, hold = 16 } = {}) {
+  const cdpSession = await newCdp(page);
+  const touch = makeTouch(cdpSession);
+  await touch.start([{ ...a0, id: 11 }]);
+  await wait(hold);
+  await touch.start([
+    { ...a0, id: 11 },
+    { ...b0, id: 12 },
+  ]);
+  await wait(hold);
+  for (let i = 1; i <= steps; i += 1) {
+    await wait(hold);
+    const t = i / steps;
+    await touch.move([
+      { x: lerp(a0.x, a1.x, t), y: lerp(a0.y, a1.y, t), id: 11 },
+      { x: lerp(b0.x, b1.x, t), y: lerp(b0.y, b1.y, t), id: 12 },
+    ]);
+  }
+  await wait(hold);
+  await touch.end([]);
+  await cdpSession.detach();
+}
+
+function assertState(state, expected, tolerance = 0.05, label = 'состояние сцены') {
+  check(state !== null && typeof state === 'object', `${label}: снимок есть в localStorage`, { state });
+  const compare = (actual, wanted, path) => {
+    if (typeof wanted === 'number') {
+      check(near(actual, wanted, tolerance), `${label}: ${path} ≈ ${wanted} (±${tolerance})`, {
+        actual,
+        expected: wanted,
+      });
+      return;
+    }
+    if (wanted !== null && typeof wanted === 'object') {
+      check(actual !== null && typeof actual === 'object', `${label}: ${path} — объект`, { actual, expected: wanted });
+      for (const [key, value] of Object.entries(wanted)) compare(actual[key], value, `${path}.${key}`);
+      return;
+    }
+    check(actual === wanted, `${label}: ${path} = ${wanted}`, { actual, expected: wanted });
+  };
+  for (const [key, value] of Object.entries(expected)) compare(state[key], value, key);
+}
+
+function translateXY(transform) {
+  const match = String(transform).match(/translate\(([-\d.]+)\s+([-\d.]+)\)/);
+  return match ? [Number(match[1]), Number(match[2])] : null;
+}
+
+function serialize(section, data) {
+  record(section, 'result', data);
+  log(section, JSON.stringify(data));
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP-проверки LAN-адреса                                            */
+/* ------------------------------------------------------------------ */
+
+async function checkHttp() {
+  const section = 'HTTP';
+  const index = await fetch(BASE_URL);
+  check(index.status === 200, 'главная страница отвечает 200 по LAN-адресу', { status: index.status });
+  const html = await index.text();
+  check(html.includes('<canvas'), 'HTML содержит canvas сцены');
+  check(html.includes('Проведи пальцем, чтобы повернуть модель'), 'HTML содержит текст подсказки этапа 6');
+    for (const needle of ['Отменить', 'Для рисования', 'Вернуться', 'В Фото', 'Файлы', 'Добавить свет', 'Яркость', 'Цвет', 'Модель', 'Гудон', 'Давид', 'Анатомия женщины', 'Анатомия мужчины', 'Портрет модели', 'женщина с пучком', 'Илья', 'мужской портрет', 'учебный этюд', 'Куб', 'Шар']) {
+    check(html.includes(needle), `HTML этапа 6 содержит «${needle}»`);
+  }
+  check(
+    html.includes('id="undo"') &&
+      html.includes('id="drawing-start"') &&
+      html.includes('id="drawing-return"') &&
+      html.includes('id="photo-save"') &&
+      html.includes('id="model-trigger"') &&
+      html.includes('id="model-panel"') &&
+      html.includes('id="model-done"') &&
+      html.includes('id="save-fallback"'),
+    'в HTML есть кнопки «Отменить», «Для рисования», «Вернуться», «В Фото», «Модель», панель модели и окно запасного сохранения',
+  );
+  check(!html.includes('id="hair-toggle"') && !/Волосы|причёс/i.test(html), 'переключателя «Волосы» и причёски в HTML этапа 6 нет');
+  for (const subject of SUBJECT_IDS) {
+    check(
+      html.includes(`id="model-card-${subject}"`) && html.includes(`data-subject="${subject}"`) && html.includes(`data-thumb="ui/models/${subject}.png"`),
+      `в HTML есть карточка модели «${subject}» с миниатюрой`,
+    );
+  }
+  check(
+    html.includes('id="model-grid"') && html.includes('role="group"') && html.includes('aria-labelledby="model-note"'),
+    'карточки моделей объединены в группу role="group" с подписью',
+  );
+  check(
+    html.includes('id="photo-format"') &&
+      html.includes('id="photo-format-title"') &&
+      html.includes('id="photo-format-note"') &&
+      html.includes('id="photo-format-cancel"') &&
+      html.includes('id="save-to-files"') &&
+      html.includes('id="save-fallback-close"'),
+    'в HTML есть окно выбора формата снимка с заголовком, пояснением и кнопкой «Отмена»',
+  );
+  for (const [ratioId, elementId] of [
+    ['1:1', 'photo-ratio-1-1'],
+    ['4:5', 'photo-ratio-4-5'],
+    ['2:3', 'photo-ratio-2-3'],
+    ['3:4', 'photo-ratio-3-4'],
+    ['16:9', 'photo-ratio-16-9'],
+  ]) {
+    check(
+      html.includes(`id="${elementId}"`) &&
+        html.includes(`data-ratio="${ratioId}"`) &&
+        html.includes(`>${ratioId}<`),
+      `в HTML есть кнопка формата ${ratioId}`,
+    );
+  }
+  check(
+    html.includes('id="light-number"') &&
+      html.includes('id="lamp-select-1"') &&
+      html.includes('id="lamp-toggle-1"') &&
+      html.includes('id="lamp-select-2"') &&
+      html.includes('id="lamp-toggle-2"') &&
+      html.includes('id="lamp-tile-2"') &&
+      html.includes('id="light-add"') &&
+      html.includes('id="light-remove"') &&
+      html.includes('id="orbit-other"'),
+    'в HTML есть список из двух ламп с выключателями, «Добавить свет», удаление второй лампы и вторая точка на схеме',
+  );
+  check(
+    html.includes('id="light-brightness"') &&
+      html.includes('id="light-brightness-value"') &&
+      html.includes('id="light-colors"') &&
+      html.includes('id="color-white"') &&
+      html.includes('id="color-warm"') &&
+      html.includes('id="color-cool"') &&
+      html.includes('for="light-brightness"'),
+    'в HTML есть ползунок яркости с подписью и три кнопки цвета',
+  );
+  check(
+    !/галере|объектив|мимик|взгляд|улыбк|по лумису|венера|рубенс|федотов|мои работы|сохранить сцену|экспорт|софтбокс|лампочк|прожектор|схем[аы] свет/i.test(
+      html.replace(/data-thumb="[^"]*"/g, ''),
+    ),
+    'в HTML нет элементов этапов 7–18',
+  );
+
+  const modelResults = [];
+  let totalHeadTriangles = 0;
+  for (const model of HEAD_MODELS) {
+    const response = await fetch(new URL(model.file, BASE_URL));
+    check(response.status === 200, `модель ${model.file} отдаётся по LAN-адресу`, { status: response.status });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const sha = crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase();
+    check(sha === model.sha256, `SHA-256 ${model.file} совпадает с проверенным файлом`, { sha, expected: model.sha256 });
+    check(bytes.length === model.bytes, `размер ${model.file} — ${model.bytes} байт`, { length: bytes.length });
+    const jsonLen = bytes.readUInt32LE(12);
+    const gltf = JSON.parse(bytes.subarray(20, 20 + jsonLen).toString('utf8'));
+    const prim = gltf.meshes[0].primitives[0];
+    const tris = Math.round(gltf.accessors[prim.indices].count / 3);
+    const verts = gltf.accessors[prim.attributes.POSITION].count;
+    const indexType = gltf.accessors[prim.indices].componentType;
+    totalHeadTriangles += tris;
+    check(tris === model.triangles, `${model.file}: ${model.triangles} треугольников — как заявлено в тесте`, { tris });
+    check(tris >= MIN_HEAD_TRIANGLES, `${model.file}: детализация не ниже порога ${MIN_HEAD_TRIANGLES} треугольников`, { tris, min: MIN_HEAD_TRIANGLES });
+    check(verts === model.vertices, `${model.file}: ${model.vertices} вершин — как заявлено в тесте`, { verts, expected: model.vertices });
+    check(
+      indexType === model.indexType && indexType === (verts > 65535 ? 5125 : 5123),
+      `${model.file}: индексы ${indexType === 5125 ? 'Uint32' : 'Uint16'} соответствуют числу вершин ${verts}`,
+      { indexType, verts },
+    );
+    check(
+      Object.keys(prim.attributes).sort().join(',') === 'NORMAL,POSITION',
+      `${model.file}: в примитиве только POSITION и NORMAL (без UV, тангентов и красок)`,
+      { attributes: Object.keys(prim.attributes) },
+    );
+    check(
+      gltf.meshes.length === 1 &&
+        gltf.meshes[0].primitives.length === 1 &&
+        prim.mode === 4 &&
+        !prim.extensions &&
+        !(gltf.materials && gltf.materials.length) &&
+        !(gltf.textures && gltf.textures.length) &&
+        !(gltf.images && gltf.images.length) &&
+        !(gltf.extensionsRequired && gltf.extensionsRequired.length),
+      `${model.file}: один меш, один примитив TRIANGLES, без Draco, материалов и текстур`,
+      { meshes: gltf.meshes.length, primitives: gltf.meshes[0].primitives.length, materials: gltf.materials?.length ?? 0 },
+    );
+    modelResults.push({ id: model.id, status: response.status, bytes: bytes.length, sha256: sha, triangles: tris, vertices: verts, indexType });
+  }
+  check(
+    totalHeadTriangles === TOTAL_HEAD_TRIANGLES,
+    `суммарная детализация трёх голов не деградировала: ${TOTAL_HEAD_TRIANGLES} треугольников (218 364 + 100 000 + 300 020)`,
+    { totalHeadTriangles, expected: TOTAL_HEAD_TRIANGLES },
+  );
+  for (const thumb of SUBJECT_THUMBS) {
+    const response = await fetch(new URL(thumb, BASE_URL));
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const type = response.headers.get('content-type') || '';
+    check(response.status === 200 && type.includes('image/png') && bytes.length > 2000, `миниатюра ${thumb} отдаётся как PNG`, { status: response.status, bytes: bytes.length, type });
+  }
+  for (const oldFile of REMOVED_MODELS) {
+    const oldModelResponse = await fetch(new URL(oldFile, BASE_URL));
+    const oldModelType = oldModelResponse.headers.get('content-type') || '';
+    check(
+      oldModelResponse.status === 404 || oldModelType.includes('text/html'),
+      `удалённый файл ${oldFile} не отдаётся сборкой (404, только HTML-заглушка)`,
+      { status: oldModelResponse.status, type: oldModelType },
+    );
+  }
+
+  const creditsResponse = await fetch(new URL('CREDITS.md', BASE_URL));
+  check(creditsResponse.status === 200, 'CREDITS.md доступен в собранном сайте', { status: creditsResponse.status });
+  const credits = await creditsResponse.text();
+  for (const needle of [
+    'PRO.Konstantin.',
+    'prokhorenkonstantin',
+    '8e3a1c730a914c9583e930334c78a11a',
+    'Thomas Flynn',
+    'nebulousflynn',
+    'd29af50360624e5e9b1855666475380d',
+    'SMK',
+    'Cleveland Museum of Art',
+    '1926.53',
+    'https://clevelandart.org/art/1926.53',
+    'CC BY 4.0',
+    'CC0',
+    '492342888D7C8EAE1524267D1F2186CD7EBA5C474A729CF4EC30A34AC7426F33',
+    '6F91C4D33DB525C8ECA038C9FC4D516CC703F97166CA929333BA8082C5857784',
+    '25731C815016A4B71A731D52FCBC9ED14AF4FF56B8CF76ACFC6BB2AA42C1275E',
+    'E7DF4EF99C1D1D4BFD3B8DCFA702E526D630DEA96E1DBB454EFFBC5E06E1C72A',
+    'E05A4FE2B9DC7874438EED94CB9EB38C65809A588066B02CCCBD512AA29D3193',
+    '824B22AC3C47F0A433BCE188C6E50CB5A5D2DCCFBFD19F3E1BD0548AF4F2C5EE',
+    'E58FFDE42A5B813829D1D159E9C330D670B2E198C96AD437EF262D7186ECDE8C',
+    '2A665A1CEA8C4A9CA49F2C0FB1D9C02D46F72F10459999005BBA5C9EAA658316',
+    '5C2B5518C44796258FBEC35D10BAB52F0673AA5E2F79C76578243F3FAB1B5891',
+    '1925.161',
+    'https://clevelandart.org/art/1925.161',
+    'Portrait Head of a Woman',
+    'Faustina Minor',
+    '744B508A334BB7A1CD42A80EEA9D483F62F9B84388DF16C21691E6F112869AFD',
+     '598175F8CA909E52C8E5155219AF1C9F5F16D30D4811AC03464966750C9434F5',
+    'Female Head Anatomy', 'leofinearts', '0516c68f0da747beaed75a0d762d0e8c', 'Realistic Male head', 'Ouail', '8935543c732c454c932af6101ae5a190', 'portrait of model 2.0', '3130', '6832a653f9c647aba01f77b5d774e9ba', 'Ilya portrait cap', 'Cinos', '9b4754fed8c94e4ab5ad482841389961',
+    'BE9057C41848A75767959A8D8464C9D8D3F6DDC7DE0A3458B48B54CB09AE14EA', 'AC492BD26191389AE891BDE7F25BFB7FB85AF2D54D9D8D4B75FD73120D5A979B', '5B5C2B1DE0549BDB66C39024D6D2F870D9AE5F8ACBA2204F453AC217B280AF76', '44AC786373D7BBF0B955672990955DFC4DBDD69AEBB5AC1E0E346C40EDCA83CD',
+    'A44334C2F534945A588C903867A001899D8A08BC13D58B258A1B8F5EC0A1102F', '710DC13075CC79393FC68AEC52953D5F5029F353D59329F1C3773667532C1179', '6840AE08DC9D8A705F59EE13361197D6F9C1840F44203E641914F2DAF0F735BF', '54B765318DFDCCEE76E9549B2B3BF56E56D9B0292FF864849055178EF54A6195',
+  ]) {
+    check(credits.includes(needle), `CREDITS.md содержит «${needle}»`);
+  }
+  const data = {
+    url: BASE_URL,
+    indexStatus: index.status,
+    models: modelResults,
+    creditsStatus: creditsResponse.status,
+    creditsBytes: Buffer.byteLength(credits),
+  };
+  serialize(section, data);
+}
+
+/* ------------------------------------------------------------------ */
+/* Общие проверки разметки                                             */
+/* ------------------------------------------------------------------ */
+
+/** Прямоугольники вида {left,top,right,bottom} пересекаются (с запасом pad). */
+function rectsOverlap(a, b, pad = 0) {
+  if (!a || !b) return true;
+  return a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
+}
+
+/** Пересекается ли прямоугольник с рамкой силуэта головы [left, top, right, bottom] в CSS px. */
+function overlapsSilhouette(rect, bbox) {
+  if (!rect || !bbox) return true;
+  return rect.left < bbox[2] && rect.right > bbox[0] && rect.top < bbox[3] && rect.bottom > bbox[1];
+}
+
+/** Области меняющихся элементов управления (с запасом на тени) для diffOutside. */
+function controlExclusions(infos, margin = 70) {
+  const list = [];
+  for (const info of infos) {
+    for (const key of ['undo', 'drawingStart', 'modelTrigger', 'photoSave', 'drawingReturn', 'trigger', 'hint', 'toast', 'saveNotice']) {
+      const r = info.rects[key];
+      if (r && r.width > 0 && r.height > 0) {
+        list.push([r.left - margin, r.top - margin, r.right + margin, r.bottom + margin]);
+      }
+    }
+  }
+  return list;
+}
+
+/** Подождать несколько кадров отрисовки (после изменения состояния сцены). */
+async function waitFrames(page, count = 2) {
+  await page.evaluate(
+    (n) =>
+      new Promise((resolve) => {
+        let left = n;
+        const step = () => {
+          left -= 1;
+          if (left <= 0) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    count,
+  );
+}
+
+function checkShell(info, viewport, layout) {
+  check(info.app.ready === 'true', 'сцена готова (первый кадр отрисован)');
+  check(info.app.layout === layout, `раскладка ${layout} для ${viewport.width}×${viewport.height}`, {
+    actual: info.app.layout,
+  });
+  check(info.hidden.fatal === true && info.visible.fatal === false, 'сообщения об ошибке нет');
+  check(info.visible.loading === false, 'загрузка скрыта после первого кадра');
+  check(info.viewport.scrollX === 0 && info.viewport.scrollY === 0, 'страница не прокручена');
+  check(info.viewport.scale === 1, 'масштаб страницы не изменён');
+  check(info.viewport.docW <= info.viewport.w && info.viewport.docH <= info.viewport.h, 'нет полос прокрутки', info.viewport);
+  check(info.viewportMeta.includes('viewport-fit=cover'), 'viewport-fit=cover включён');
+  check(info.viewportMeta.includes('user-scalable=no'), 'жесты Safari не масштабируют страницу (user-scalable=no)');
+  check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
+  check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
+  check(
+    info.controlsCount === 36,
+    'в разметке ровно 36 элементов управления: пять верхних кнопок (включая «Модель»), панель модели (8 карточек fix4 и «Готово»), список ламп с выключателями, «Добавить свет», удаление второй лампы, два ползунка, три цвета, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
+    { count: info.controlsCount },
+  );
+  const touchBuffer = {
+    w: Math.floor(viewport.width * TOUCH_DPR),
+    h: Math.floor(viewport.height * TOUCH_DPR),
+  };
+  check(
+    info.buffer.w === touchBuffer.w && info.buffer.h === touchBuffer.h,
+    'iPad-профиль: буфер canvas 1.5× CSS-размера (меньше нагрузка на GPU)',
+    { buffer: info.buffer, expected: touchBuffer, viewport },
+  );
+  check(
+    info.context !== null && info.context.antialias === false,
+    'iPad-профиль: MSAA отключён, но холст по-прежнему RGBA/WebGL2',
+    { context: info.context },
+  );
+  check(info.viewport.dpr === DPR, 'devicePixelRatio = 2');
+  check(info.overflowing.length === 0, 'видимые подписи не обрезаны и не выходят за свои кнопки', { overflowing: info.overflowing });
+  check(info.controlsOutOfViewport.length === 0, 'все видимые элементы управления целиком внутри окна', {
+    controlsOutOfViewport: info.controlsOutOfViewport,
+  });
+  check(
+    !/галере|объектив|учеб|мимик|взгляд|улыбк|по лумису|мои работы|сохранить сцену|экспорт|софтбокс|солнце|лампочк|прожектор|схем[аы] свет/i.test(
+      info.bodyText,
+    ),
+    'в тексте страницы нет функций этапов 7–18 (выбор голов, куб и шар — этап 6 — присутствуют)',
+    { text: info.bodyText },
+  );
+}
+
+function checkClosedFresh(info, { rotated = false, canUndo = false } = {}) {
+  check(info.hidden.panel === true && info.visible.panel === false, 'панель света закрыта');
+  check(info.app.panel === 'closed', 'data-panel="closed"');
+  check(info.app.mode === 'normal', 'data-mode="normal"');
+  check(info.visible.trigger === true && info.hidden.trigger === false, 'кнопка «Свет» видна');
+  check(info.attrs.triggerText === 'Свет', 'на кнопке ровно «Свет»', { text: info.attrs.triggerText });
+  check(info.attrs.triggerExpanded === 'false', 'aria-expanded="false" у кнопки');
+  check(info.visible.loading === false, 'загрузка скрыта');
+  check(info.hidden.drawingLayer === true && info.visible.drawingLayer === false, 'слой «Для рисования» скрыт в обычном режиме');
+  check(info.visible.drawingReturn === false, 'кнопка «Вернуться» скрыта в обычном режиме');
+  if (rotated) {
+    check(info.attrs.hintOpacity < 0.05 && info.attrs.hintAriaHidden === 'true', 'подсказка скрыта после первого поворота', {
+      opacity: info.attrs.hintOpacity,
+    });
+  } else {
+    check(info.attrs.hintOpacity > 0.95 && info.attrs.hintAriaHidden === 'false', 'подсказка первого запуска видна', {
+      opacity: info.attrs.hintOpacity,
+    });
+    check(
+      info.attrs.hintText === 'Проведи пальцем, чтобы повернуть модель',
+      'текст подсказки совпадает дословно',
+      { text: info.attrs.hintText },
+    );
+  }
+  check(info.visible.undo === true && info.hidden.undo === false, 'кнопка «Отменить» видна');
+  check(info.visible.drawingStart === true && info.hidden.drawingStart === false, 'кнопка «Для рисования» видна');
+  check(
+    info.attrs.undoDisabled === !canUndo,
+    canUndo ? 'история не пуста: «Отменить» доступна' : 'история пуста: кнопка «Отменить» имеет disabled',
+    { disabled: info.attrs.undoDisabled },
+  );
+  check(info.attrs.undoAriaDisabled === String(!canUndo), 'aria-disabled у «Отменить» совпадает с disabled', {
+    aria: info.attrs.undoAriaDisabled,
+  });
+  check(info.app.canUndo === String(canUndo), 'data-can-undo соответствует состоянию истории', { canUndo: info.app.canUndo });
+  check(
+    info.attrs.undoText === 'Отменить' &&
+      typeof info.attrs.undoAriaLabel === 'string' &&
+      info.attrs.undoAriaLabel.includes('Отменить'),
+    'у «Отменить» понятная видимая подпись и доступное имя',
+    info.attrs.undoAriaLabel,
+  );
+  check(
+    info.attrs.drawingStartText === 'Для рисования' &&
+      typeof info.attrs.drawingStartAriaLabel === 'string' &&
+      info.attrs.drawingStartAriaLabel.includes('Для рисования'),
+    'у «Для рисования» понятная видимая подпись и доступное имя',
+    info.attrs.drawingStartAriaLabel,
+  );
+  check(info.attrs.undoHasIcon && info.attrs.drawingStartHasIcon, 'у новых кнопок есть контурные SVG-иконки');
+  check(info.attrs.undoLabelInside && info.attrs.drawingStartLabelInside, 'подписи новых кнопок целиком внутри кнопок');
+  check(
+    info.visible.photoSave === true && info.hidden.photoSave === false,
+    'кнопка «В Фото» видна в обычном режиме',
+  );
+  check(
+    info.attrs.photoText === 'В Фото' &&
+      typeof info.attrs.photoAriaLabel === 'string' &&
+      info.attrs.photoAriaLabel.includes('Фото'),
+    'кнопка сохранения подписана «В Фото» и понятна VoiceOver',
+    info.attrs.photoAriaLabel,
+  );
+  check(info.attrs.photoHasIcon && info.attrs.photoLabelInside, 'у «В Фото» есть контурная иконка, подпись целиком внутри кнопки');
+  const photoIcon = parseRgb(info.attrs.photoIconStroke);
+  check(
+    photoIcon[0] === 56 && photoIcon[1] === 189 && photoIcon[2] === 248,
+    'иконка «В Фото» использует точечный акцент #38BDF8',
+    { stroke: photoIcon },
+  );
+  const expectedFocusables = [...(canUndo ? ['undo'] : []), 'drawing-start', 'model-trigger', 'photo-save', 'light-trigger'];
+  check(
+    JSON.stringify(info.focusables) === JSON.stringify(expectedFocusables),
+    `при закрытой панели с клавиатуры доступны ровно кнопки: ${expectedFocusables.join(', ')}`,
+    { focusables: info.focusables },
+  );
+  check(
+    JSON.stringify(info.visibleControls) === JSON.stringify(['undo', 'drawing-start', 'model-trigger', 'photo-save', 'light-trigger']),
+    'на экране ровно пять кнопок управления: «Отменить», «Для рисования», «Модель», «В Фото», «Свет»',
+    { visibleControls: info.visibleControls },
+  );
+  check(
+    info.visible.modelTrigger === true &&
+      info.hidden.modelTrigger === false &&
+      info.attrs.modelText === 'Модель' &&
+      typeof info.attrs.modelAriaLabel === 'string' &&
+      info.attrs.modelAriaLabel.includes('Модель'),
+    'кнопка «Модель» видна, подписана «Модель» и понятна VoiceOver',
+    { visible: info.visible.modelTrigger, text: info.attrs.modelText, label: info.attrs.modelAriaLabel },
+  );
+  check(info.attrs.modelExpanded === 'false' && info.attrs.modelControls === 'model-panel', 'у «Модель» aria-expanded="false" и aria-controls="model-panel"');
+  check(info.visible.modelPanel === false && info.hidden.modelPanel === true && info.app.panelKind === 'none', 'панель «Модель» в исходном состоянии скрыта');
+  const mt = info.rects.modelTrigger;
+  check(mt && mt.width >= 44 && mt.height >= 44, 'кнопка «Модель» — крупная зона нажатия (≥ 44×44)', mt);
+  const t = info.rects.trigger;
+  check(t && t.width >= 44 && t.height >= 44, 'кнопка «Свет» — крупная зона нажатия (≥ 44×44)', t);
+  check(t.right <= info.viewport.w - 8 && t.top >= 8, 'кнопка «Свет» в правом верхнем углу с отступом', t);
+  for (const [name, r] of [
+    ['undo', info.rects.undo],
+    ['drawingStart', info.rects.drawingStart],
+    ['modelTrigger', info.rects.modelTrigger],
+    ['photoSave', info.rects.photoSave],
+  ]) {
+    check(r && r.width >= 44 && r.height >= 44, `кнопка «${name}» — крупная зона нажатия (≥ 44×44)`, r);
+    check(r.left >= 8 && r.top >= 8 && r.right <= info.viewport.w - 8, `кнопка «${name}» у верхнего края с отступом`, r);
+  }
+  check(
+    !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+      !rectsOverlap(info.rects.undo, t) &&
+      !rectsOverlap(info.rects.drawingStart, t) &&
+      !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
+      !rectsOverlap(info.rects.photoSave, info.rects.drawingStart) &&
+      !rectsOverlap(info.rects.photoSave, t) &&
+      !rectsOverlap(mt, info.rects.undo) &&
+      !rectsOverlap(mt, info.rects.drawingStart) &&
+      !rectsOverlap(mt, info.rects.photoSave) &&
+      !rectsOverlap(mt, t),
+    'верхние кнопки не перекрывают друг друга',
+    { undo: info.rects.undo, drawingStart: info.rects.drawingStart, modelTrigger: mt, photoSave: info.rects.photoSave, trigger: t },
+  );
+  check(
+    !rectsOverlap(info.rects.topControls, info.rects.hint),
+    'верхние кнопки не перекрывают подсказку',
+    { top: info.rects.topControls, hint: info.rects.hint },
+  );
+  check(
+    info.attrs.liveRole === 'status' && info.attrs.liveAriaLive === 'polite',
+    'есть role="status" aria-live="polite" для озвучки отмены и режима рисования',
+  );
+  // Иконки новых кнопок — тонкий контурный SVG с акцентом #38BDF8 (у disabled «Отменить» — приглушённый).
+  const drawingIcon = parseRgb(info.attrs.drawingIconStroke);
+  check(
+    drawingIcon[0] === 56 && drawingIcon[1] === 189 && drawingIcon[2] === 248,
+    'иконка «Для рисования» использует точечный акцент #38BDF8',
+    { stroke: drawingIcon },
+  );
+  const undoInk = parseRgb(info.attrs.undoColor);
+  const undoIcon = parseRgb(info.attrs.undoIconStroke);
+  if (canUndo) {
+    check(undoInk[0] > 220 && undoInk[1] > 220 && undoInk[2] > 220, 'доступная «Отменить» — светлая подпись на графите', { ink: undoInk });
+    check(
+      undoIcon[0] === 56 && undoIcon[1] === 189 && undoIcon[2] === 248,
+      'у доступной «Отменить» иконка подсвечена акцентом #38BDF8',
+      { stroke: undoIcon },
+    );
+  } else {
+    check(
+      undoInk[0] < 210 && info.css.undoCursor === 'default',
+      'недоступная «Отменить» выглядит приглушённо и не показывает курсор-указатель',
+      { ink: undoInk, cursor: info.css.undoCursor },
+    );
+    check(
+      undoIcon[0] < 180 && undoIcon[1] < 180 && undoIcon[2] < 200,
+      'иконка недоступной «Отменить» приглушена (не акцент)',
+      { stroke: undoIcon },
+    );
+  }
+}
+
+function panelContentChecks(info, expected) {
+  check(info.hidden.panel === false && info.visible.panel === true, 'панель видна');
+  check(info.app.panel === 'open', 'data-panel="open"');
+  check(info.visible.trigger === false && info.hidden.trigger === true, 'кнопка «Свет» скрыта, пока панель открыта');
+  check(info.attrs.triggerExpanded === 'true', 'aria-expanded="true"');
+  check(info.attrs.hintOpacity < 0.05 && info.attrs.hintAriaHidden === 'true', 'подсказка не мешает открытой панели');
+  check(info.visible.undo === true && info.hidden.undo === false, '«Отменить» остаётся видна при открытой панели');
+  check(info.visible.drawingStart === true && info.hidden.drawingStart === false, '«Для рисования» остаётся видна при открытой панели');
+  check(info.visible.photoSave === true && info.hidden.photoSave === false, '«В Фото» остаётся видна при открытой панели');
+  const canUndo = info.attrs.undoDisabled === false;
+  const expectedFocusables = [
+    ...(canUndo ? ['undo'] : []),
+    'drawing-start',
+    'photo-save',
+    'light-done',
+    'orbit',
+    'lamp-select-1',
+    'lamp-toggle-1',
+    'light-add',
+    'light-height',
+    'light-brightness',
+    'color-white',
+    'color-warm',
+    'color-cool',
+  ];
+  check(
+    JSON.stringify(info.focusables) === JSON.stringify(expectedFocusables),
+    'порядок фокуса при открытой панели: «Отменить» (если есть история), «Для рисования», «В Фото», «Готово», схема, лампа 01 и её выключатель, «Добавить свет», высота, яркость, три цвета',
+    { focusables: info.focusables },
+  );
+  check(
+    JSON.stringify(info.visibleControls) ===
+      JSON.stringify(['undo', ...expectedFocusables.filter((id) => id !== 'undo')]),
+    'при открытой панели на экране все элементы этапов 1–4 для одной лампы и только они',
+    { visibleControls: info.visibleControls },
+  );
+  check(info.attrs.panelRole === 'dialog', 'роль панели — dialog');
+  check(info.attrs.panelLabelledby === 'light-title' && info.attrs.panelTitle === 'Свет', 'панель подписана словом «Свет»');
+  check(info.attrs.doneText === 'Готово', 'кнопка закрытия подписана «Готово»');
+  check(info.visible.modelPanel === false && info.hidden.modelPanel === true, 'панель «Модель» скрыта, пока открыта панель «Свет»');
+  check(!('hairVisible' in expected), 'в ожидаемом состоянии этапа 6 нет поля hairVisible');
+  check(info.attrs.orbitRole === 'slider', 'схема света — доступный slider');
+  check(info.attrs.orbitLabel && info.attrs.orbitLabel.includes('Лампа 01 вокруг головы'), 'у схемы есть понятное имя для VoiceOver', {
+    label: info.attrs.orbitLabel,
+  });
+  check(info.attrs.orbitMin === '0' && info.attrs.orbitMax === '359', 'у схемы заданы границы 0…359°');
+  check(info.attrs.heightLabel === 'Высота света', 'ползунок подписан «Высота света»');
+  check(info.attrs.brightnessLabel === 'Яркость', 'ползунок яркости подписан «Яркость»');
+  check(info.attrs.brightnessValue === '100%', 'яркость первой лампы показана как 100%');
+  check(info.attrs.brightnessText === '100%', 'озвучка яркости — 100%');
+  check(near(parseFloat(info.attrs.brightnessFill), 47.368, 0.05), 'заполнение ползунка яркости соответствует 100 из 10…200', { fill: info.attrs.brightnessFill });
+  check(info.attrs.brightnessMin === '10' && info.attrs.brightnessMax === '200' && info.attrs.brightnessStep === '5', 'яркость регулируется в пределах 10…200% с шагом 5%');
+  check(info.attrs.lightNumber === '01' && info.attrs.lampActive === 'primary', 'выбрана первая лампа, крупный номер — 01');
+  check(info.attrs.lamp1State === 'вкл' && info.attrs.lamp1Selected === 'true' && info.attrs.lamp1ToggleChecked === 'true', 'первая лампа включена, выбрана и отмечена для VoiceOver');
+  check(info.attrs.lamp1ToggleRole === 'switch' && info.attrs.lamp1ToggleLabel === 'Лампа 01', 'выключатель первой лампы — доступный switch с именем «Лампа 01»');
+  check(info.hidden.lampTile2 === true && info.visible.lampTile2 === false, 'второй лампы по умолчанию нет — её плитка скрыта');
+  check(info.visible.lightAdd === true && info.hidden.lightAdd === false && info.attrs.lightAddText === 'Добавить свет' && info.attrs.lightAddHasIcon, 'видна кнопка «Добавить свет» с контурным значком');
+  check(info.hidden.lightRemove === true && info.visible.lightRemove === false, 'кнопка удаления второй лампы скрыта, пока второй лампы нет');
+  check(
+    info.attrs.colors.map((c) => `${c.id}:${c.pressed}:${c.label}:${c.checkVisible}`).join('|') ===
+      'white:true:Белый:true|warm:false:Тёплый:false|cool:false:Холодный:false',
+    'три цвета белого: выбран «Белый» с галочкой, остальные без отметки',
+    { colors: info.attrs.colors },
+  );
+  check(info.css.orbitTouchAction === 'none', 'схема не отдаёт касания странице');
+  check(info.css.rangeTouchAction === 'none', 'ползунок не отдаёт касания странице');
+  check(info.css.brightnessTouchAction === 'none', 'ползунок яркости не отдаёт касания странице');
+
+  const p = info.rects.panel;
+  const o = info.rects.orbit;
+  const h = info.rects.height;
+  const b = info.rects.brightness;
+  const d = info.rects.done;
+  check(p.left >= -0.5 && p.top >= -0.5 && p.right <= info.viewport.w + 0.5 && p.bottom <= info.viewport.h + 0.5, 'панель целиком в пределах экрана', p);
+  check(d.height >= 44 && d.width >= 44, 'кнопка «Готово» ≥ 44×44 CSS px', d);
+  const sliderMinWidth = info.app.layout === 'side' ? 130 : 140;
+  check(h.height >= 44 && h.width >= sliderMinWidth, `ползунок высоты — крупная зона (высота ≥ 44, ширина ≥ ${sliderMinWidth})`, h);
+  check(b.height >= 44 && b.width >= sliderMinWidth, `ползунок яркости — крупная зона (высота ≥ 44, ширина ≥ ${sliderMinWidth})`, b);
+  const orbitMin = info.app.layout === 'bottom' && info.app.narrow === 'true' ? 140 : 190;
+  check(o.width >= orbitMin && o.height >= orbitMin, `круговая схема — крупная зона (≥ ${orbitMin}×${orbitMin})`, o);
+  for (const [name, r] of [
+    ['done', d],
+    ['orbit', o],
+    ['height', h],
+    ['brightness', b],
+    ['lightAdd', info.rects.lightAdd],
+    ['lampSelect1', info.rects.lampSelect1],
+    ['lampToggle1', info.rects.lampToggle1],
+    ...info.rects.colorChips.map((r, index) => [`colorChip${index + 1}`, r]),
+  ]) {
+    check(
+      r.left >= p.left - 0.5 && r.right <= p.right + 0.5 && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5,
+      `элемент «${name}» целиком внутри панели`,
+      { r, p },
+    );
+  }
+  for (const [name, r] of [
+    ['лампы 01', info.rects.lampSelect1],
+    ['выключателя лампы 01', info.rects.lampToggle1],
+    ['Добавить свет', info.rects.lightAdd],
+    ...info.rects.colorChips.map((r, index) => [`цвет ${index + 1}`, r]),
+  ]) {
+    check(r.width >= 44 && r.height >= 44, `зона «${name}» не меньше 44×44 CSS px`, r);
+  }
+  for (const [name, r] of [
+    ['undo', info.rects.undo],
+    ['drawingStart', info.rects.drawingStart],
+    ['photoSave', info.rects.photoSave],
+  ]) {
+    check(!rectsOverlap(r, p), `кнопка «${name}» не перекрывает открытую панель света`, { r, p });
+  }
+  check(info.panelScroll.h <= info.panelScroll.ch + 1 && info.panelScroll.w <= info.panelScroll.cw + 1, 'содержимое панели помещается целиком, без обрезания и прокрутки', info.panelScroll);
+  check(info.overflowing.length === 0, 'подписи панели не обрезаны', { overflowing: info.overflowing });
+  check(/gradient/.test(info.css.panelBackground) && parseFloat(info.css.panelRadius) >= 20, 'графитовая панель со скруглениями', {
+    bg: info.css.panelBackground,
+    radius: info.css.panelRadius,
+  });
+  const doneBg = parseRgb(info.css.doneBg);
+  const doneFg = parseRgb(info.css.doneColor);
+  const numberFg = parseRgb(info.css.numberColor);
+  check(doneBg[0] === 56 && doneBg[1] === 189 && doneBg[2] === 248, 'кнопка «Готово» залита акцентом #38BDF8', { bg: doneBg });
+  check(numberFg[0] === 56 && numberFg[1] === 189 && numberFg[2] === 248, 'номер «01» — акцент #38BDF8', { fg: numberFg });
+  const doneContrast = contrastRatio(doneFg, doneBg);
+  check(doneContrast >= 7, 'тёмный текст на голубой кнопке контрастен (≥ 7:1)', { ratio: +doneContrast.toFixed(2) });
+  check(doneFg[0] < 40 && doneFg[1] < 40 && doneFg[2] < 50, 'текст «Готово» тёмный', { fg: doneFg });
+
+  // Остальные подписи на графите: считаем на худшем фоне панели #1c2026 / чуть светлее.
+  const panelBg = [34, 38, 45];
+  const titleContrast = contrastRatio(parseRgb(info.css.titleColor), panelBg);
+  const labelContrast = contrastRatio(parseRgb(info.css.labelColor), panelBg);
+  const controlLabelContrast = contrastRatio(parseRgb(info.css.controlLabelColor), panelBg);
+  const brightnessValueContrast = contrastRatio(parseRgb(info.css.brightnessValueColor), panelBg);
+  const lightAddContrast = contrastRatio(parseRgb(info.css.lightAddColor), panelBg);
+  const endsContrast = contrastRatio(parseRgb(info.css.endsColor), panelBg);
+  const captionContrast = contrastRatio(parseRgb(info.css.captionColor), panelBg);
+  check(titleContrast >= 7, 'заголовок «Свет» контрастен', { ratio: +titleContrast.toFixed(2) });
+  check(labelContrast >= 7, 'подпись «Высота света» контрастна', { ratio: +labelContrast.toFixed(2) });
+  check(controlLabelContrast >= 7, 'подпись «Цвет» контрастна', { ratio: +controlLabelContrast.toFixed(2) });
+  check(brightnessValueContrast >= 4.5, 'значение яркости читаемо (≥ 4.5:1)', { ratio: +brightnessValueContrast.toFixed(2) });
+  check(lightAddContrast >= 7, 'надпись «Добавить свет» контрастна (≥ 7:1)', { ratio: +lightAddContrast.toFixed(2) });
+  check(endsContrast >= 4.5, 'подписи концов ползунка читаемы (≥ 4.5:1)', { ratio: +endsContrast.toFixed(2) });
+  check(captionContrast >= 4.5, 'подпись над схемой читаема (≥ 4.5:1)', { ratio: +captionContrast.toFixed(2) });
+  const orbitLabelContrast = contrastRatio(parseRgb(info.css.orbitLabelFill), parseRgb(info.css.orbitDiscFill));
+  check(orbitLabelContrast >= 4.5, 'подписи «Затылок»/«Лицо» на схеме читаемы', { ratio: +orbitLabelContrast.toFixed(2) });
+  check(parseFloat(info.css.labelFontSize) >= 15, 'шрифт подписи «Высота света» не меньше 15 px');
+  check(parseFloat(info.css.hintFontSize) >= 15, 'шрифт подсказки не меньше 15 px');
+  check(parseFloat(info.css.triggerFontSize) >= 15, 'шрифт кнопки «Свет» не меньше 15 px');
+  const x = Number(info.attrs.lampTransform.match(/translate\(([-\d.]+)\s+([-\d.]+)\)/)?.[1]);
+  const y = Number(info.attrs.lampTransform.match(/translate\(([-\d.]+)\s+([-\d.]+)\)/)?.[2]);
+  check(Number.isFinite(x) && Number.isFinite(y), 'точка-лампа имеет координаты на схеме', { transform: info.attrs.lampTransform });
+  void expected;
+}
+
+/**
+ * При 200% текста панель света выше доступной высоты и прокручивается только
+ * по вертикали. Проверяем, что горизонтальной прокрутки нет, а каждый элемент
+ * управления после прокрутки панели оказывается целиком виден и не меньше 44×44.
+ */
+async function checkLargePanelScroll(page, info, label) {
+  check(info.panelScroll.w <= info.panelScroll.cw + 1, `${label}: горизонтальной прокрутки панели нет`, info.panelScroll);
+  check(info.panelScroll.h > info.panelScroll.ch + 1, `${label}: при 200% панель прокручивается по вертикали, чтобы все элементы были доступны`, info.panelScroll);
+  const selectors = [
+    '#light-done',
+    '#orbit',
+    '#lamp-select-1',
+    '#lamp-toggle-1',
+    '#light-add',
+    '#light-height',
+    '#light-brightness',
+    '#color-white',
+    '#color-warm',
+    '#color-cool',
+  ];
+  for (const selector of selectors) {
+    const result = await page.evaluate((sel) => {
+      const panel = document.getElementById('light-panel');
+      const element = document.querySelector(sel);
+      if (!panel || !element) return null;
+      element.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const pr = panel.getBoundingClientRect();
+      const r = element.getBoundingClientRect();
+      return {
+        selector: sel,
+        left: +r.left.toFixed(2),
+        right: +r.right.toFixed(2),
+        top: +r.top.toFixed(2),
+        bottom: +r.bottom.toFixed(2),
+        width: +r.width.toFixed(2),
+        height: +r.height.toFixed(2),
+        panelLeft: +pr.left.toFixed(2),
+        panelRight: +pr.right.toFixed(2),
+        panelTop: +pr.top.toFixed(2),
+        panelBottom: +pr.bottom.toFixed(2),
+        scrollTop: panel.scrollTop,
+      };
+    }, selector);
+    check(
+      result !== null &&
+        result.left >= result.panelLeft - 0.5 &&
+        result.right <= result.panelRight + 0.5 &&
+        result.top >= result.panelTop - 0.5 &&
+        result.bottom <= result.panelBottom + 0.5,
+      `${label}: «${selector}» целиком виден внутри панели после её прокрутки`,
+      result,
+    );
+    check(
+      result.width >= 44 && result.height >= 44,
+      `${label}: «${selector}» — зона нажатия не меньше 44×44 CSS px`,
+      result,
+    );
+    await wait(40);
+  }
+  await page.evaluate(() => {
+    const panel = document.getElementById('light-panel');
+    if (panel) panel.scrollTop = 0;
+  });
+  await wait(120);
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. Портрет: первый запуск, панель, сохранение                       */
+/* ------------------------------------------------------------------ */
+
+async function sectionPortraitFresh(shared) {
+  const section = '1. Портрет 820×1180';
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, PORTRAIT, 'bottom');
+    checkClosedFresh(info);
+    check(info.app.narrow === 'false', 'портрет 820 — широкая нижняя панель');
+    check(info.activeElement !== 'light-panel', 'фокус не на скрытой панели');
+    check(
+      info.bodyText.includes('Проведи пальцем, чтобы повернуть модель') &&
+        info.bodyText.includes('Свет') &&
+        info.bodyText.includes('Отменить') &&
+        info.bodyText.includes('Для рисования') &&
+        info.bodyText.includes('В Фото'),
+      'на первом экране подсказка и четыре кнопки: «Отменить», «Для рисования», «В Фото», «Свет»',
+      { text: info.bodyText },
+    );
+    check(info.attrs.triggerControls === 'light-panel', 'кнопка «Свет» связана с панелью (aria-controls)');
+
+    // Текущее состояние ещё не записывалось в localStorage (первый запуск без действий).
+    check((await readState(page)) === null, 'до первого действия localStorage пуст');
+
+    const fullInitial = await fullShot(page, 'stage6-01-initial-portrait.png');
+    const sceneInitial = await sceneShot(page, 'stage6-01-initial-portrait-scene.png');
+    shared.portraitInitialFull = fullInitial;
+    shared.portraitInitialScene = sceneInitial;
+
+    const single = await analyzeSingle(sceneInitial, PORTRAIT.width, PORTRAIT.height);
+    const bboxW = single.alpha.bboxCss[2] - single.alpha.bboxCss[0];
+    const bboxH = single.alpha.bboxCss[3] - single.alpha.bboxCss[1];
+    check(single.alpha.count > 100000, 'силуэт головы с шеей занимает большую площадь кадра', single.alpha);
+    check(bboxW >= PORTRAIT.width * 0.3, 'бюст крупный по ширине (≥ 30% ширины экрана)', { bboxW, viewport: PORTRAIT });
+    check(bboxH >= PORTRAIT.height * 0.35, 'голова с шеей крупная по высоте (≥ 35% высоты экрана)', { bboxH, viewport: PORTRAIT });
+    check(single.alpha.coverage > 0.07 && single.alpha.coverage < 0.5, 'доля силуэта в кадре разумна (7–50%)', single.alpha.coverage);
+    const bboxCenter = [(single.alpha.bboxCss[0] + single.alpha.bboxCss[2]) / 2, (single.alpha.bboxCss[1] + single.alpha.bboxCss[3]) / 2];
+    check(
+      Math.abs(bboxCenter[0] - 410) < 25 && Math.abs(bboxCenter[1] - 426) < 35,
+      'композиция центрирована в свободной области над панелью (центр рамки силуэта)',
+      { bboxCenter, centroid: single.alpha.centroidCss, bbox: single.alpha.bboxCss },
+    );
+    check(single.interior.p95 - single.interior.p05 >= 80, 'в первом кадре есть выраженный светотеневой диапазон', single.interior);
+    check(single.interior.sd >= 25, 'светотень объёмная (СКО яркости ≥ 25)', single.interior);
+    check(
+      single.interior.p95 <= 235,
+      'светлая сторона не пересвечена (p95 ≤ 235), черты лица сохраняют рельеф',
+      single.interior,
+    );
+    check(
+      single.interior.p05 >= 18,
+      'тени не проваливаются в чёрное (p05 ≥ 18): в теневой стороне видна форма',
+      single.interior,
+    );
+    check(single.interior.bandLeftMean - single.interior.bandRightMean >= 15, 'свет слева: левая часть головы освещена сильнее правой', {
+      left: single.interior.bandLeftMean,
+      right: single.interior.bandRightMean,
+    });
+    const hintRect = info.rects.hint;
+    const silhouette = single.alpha.bboxCss;
+    check(hintRect.top > silhouette[3], 'подсказка не перекрывает голову', { hintRect, silhouette });
+    check(hintRect.bottom < PORTRAIT.height - 320, 'подсказка находится выше зарезервированного места панели', hintRect);
+    // Этап 2: новые кнопки не наезжают на голову и на подсказку, между ними и макушкой есть воздух.
+    check(
+      !overlapsSilhouette(info.rects.undo, silhouette) &&
+        !overlapsSilhouette(info.rects.drawingStart, silhouette) &&
+        !overlapsSilhouette(info.rects.photoSave, silhouette) &&
+        !overlapsSilhouette(info.rects.trigger, silhouette),
+      'портрет: «Отменить», «Для рисования» и «Свет» не перекрывают голову',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger, silhouette },
+    );
+    check(
+      hintRect.top - Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom) >= 8 &&
+        !rectsOverlap(info.rects.undo, hintRect) &&
+        !rectsOverlap(info.rects.drawingStart, hintRect),
+      'портрет: верхние кнопки не перекрывают подсказку и отделены от неё',
+      { hint: hintRect, undo: info.rects.undo, drawingStart: info.rects.drawingStart },
+    );
+    const topGap =
+      silhouette[1] -
+      Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom);
+    check(topGap >= 20, 'портрет: между верхними кнопками и макушкой остаётся воздух ≥ 20 px', { topGap: round(topGap) });
+
+    serialize(section, {
+      initial: { silhouette: single.alpha, interior: single.interior, bboxCssWidth: round(bboxW), bboxCssHeight: round(bboxH) },
+      hintRect,
+      triggerRect: info.rects.trigger,
+    });
+
+    /* --- Открытие панели --- */
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const open = await domInfo(page);
+    panelContentChecks(open, DEFAULT_STATE);
+    check(open.activeElement === 'light-panel', 'фокус перенесён на панель для VoiceOver', { active: open.activeElement });
+    check(open.attrs.orbitNow === '322', 'схема показывает исходный азимут 322°', { now: open.attrs.orbitNow });
+    check(open.attrs.orbitText === 'спереди слева, выше головы', 'озвучка схемы описывает исходное положение света', {
+      text: open.attrs.orbitText,
+    });
+    check(open.attrs.heightValue === '70', 'ползунок высоты стоит на 70%', { value: open.attrs.heightValue });
+    check(open.attrs.heightText === 'выше головы', 'озвучка высоты — «выше головы»', { text: open.attrs.heightText });
+    check(open.attrs.heightFill === '70%', 'акцентная часть ползунка заполнена на 70%', { fill: open.attrs.heightFill });
+
+    const expectedLamp = [
+      120 + Math.sin((322 * Math.PI) / 180) * 78,
+      120 + Math.cos((322 * Math.PI) / 180) * 78,
+    ];
+    const lampXY = open.attrs.lampTransform.match(/translate\(([-\d.]+)\s+([-\d.]+)\)/).slice(1, 3).map(Number);
+    assertNear(lampXY[0], expectedLamp[0], 0.05, 'точка-лампа на схеме в позиции азимута 322° (x)');
+    assertNear(lampXY[1], expectedLamp[1], 0.05, 'точка-лампа на схеме в позиции азимута 322° (y)');
+
+    const sceneOpen = await sceneShot(page, 'stage6-02-panel-portrait-scene.png');
+    const openDiff = await diffShots(sceneInitial, sceneOpen);
+    check(openDiff.diffPixels === 0 && openDiff.maxDiff === 0, 'открытие панели не меняет ни одного пикселя 3D-кадра', openDiff);
+    const fullOpen = await fullShot(page, 'stage6-02-panel-portrait.png');
+
+    const panelRect = open.rects.panel;
+    const gap = panelRect.top - silhouette[3];
+    check(gap >= 20, 'открытая панель не перекрывает голову: зазор до низа силуэта ≥ 20 px', { gap: +gap.toFixed(1), panelRect, silhouette });
+    check(panelRect.height === 292, 'высота нижней панели 292 px', panelRect);
+    check(Math.abs(panelRect.left - 26) < 1 && Math.abs(panelRect.right - 794) < 1, 'панель по центру, шириной до 768 px', panelRect);
+    check(Math.abs(PORTRAIT.height - panelRect.bottom - 12) < 0.6, 'отступ панели от нижнего края 12 px', panelRect);
+
+    // Вне элементов интерфейса кадры страницы совпадают.
+    // Исключаем панель и скрываемые кнопки вместе с их мягкими тенями (box-shadow).
+    const exclusions = [
+      [panelRect.left - 130, panelRect.top - 130, panelRect.right + 130, panelRect.bottom + 130],
+      [info.rects.trigger.left - 60, info.rects.trigger.top - 60, info.rects.trigger.right + 60, info.rects.trigger.bottom + 60],
+      [info.rects.modelTrigger.left - 70, info.rects.modelTrigger.top - 70, info.rects.modelTrigger.right + 70, info.rects.modelTrigger.bottom + 70],
+      [info.rects.photoSave.left - 70, info.rects.photoSave.top - 70, info.rects.photoSave.right + 70, info.rects.photoSave.bottom + 70],
+      [open.rects.photoSave.left - 70, open.rects.photoSave.top - 70, open.rects.photoSave.right + 70, open.rects.photoSave.bottom + 70],
+      [hintRect.left - 60, hintRect.top - 60, hintRect.right + 60, hintRect.bottom + 60],
+    ];
+    const outside = await diffOutside(fullInitial, fullOpen, PORTRAIT.width, PORTRAIT.height, exclusions);
+    // Сам 3D-кадр (sceneDiff выше) — ровно 0 отличий. В полном снимке страницы вне UI
+    // Chromium может перерисовать градиент фона с единичными отличиями ±1 уровня (дизеринг).
+    check(
+      outside.outsideMaxDiff <= 1,
+      'вне UI кадры «до» и «после» открытия панели совпадают (3D-кадр — ровно 0; вне UI — не больше ±1 уровня дизеринга)',
+      { outsideDiff: outside.outsideDiff, outsideMaxDiff: outside.outsideMaxDiff, outsidePixels: outside.outsidePixels },
+    );
+
+    // Состояние не изменилось от открытия панели.
+    const afterOpenState = await readStateAfterSave(page, 240);
+    check(afterOpenState === null, 'открытие панели не создаёт запись состояния');
+
+    record(section, 'panel', {
+      rect: panelRect,
+      orbit: open.rects.orbit,
+      slider: open.rects.height,
+      done: open.rects.done,
+      gapToSilhouette: round(gap),
+      sceneShotDiff: openDiff,
+      outsideUiDiff: { outsideDiff: outside.outsideDiff, outsideMaxDiff: outside.outsideMaxDiff },
+    });
+
+    /* --- Закрытие «Готово» --- */
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(340);
+    const closed = await domInfo(page);
+    checkClosedFresh(closed);
+    check(closed.activeElement === 'light-trigger', 'после «Готово» фокус возвращается на кнопку «Свет»', {
+      active: closed.activeElement,
+    });
+    const sceneClosed = await sceneShot(page);
+    const closeDiff = await diffShots(sceneInitial, sceneClosed);
+    check(closeDiff.diffPixels === 0, 'закрытие панели не меняет 3D-кадр', closeDiff);
+    const closedState = await readStateAfterSave(page, 240);
+    check(closedState === null, 'открытие и закрытие панели не записывают сцену');
+
+    /* --- Закрытие клавишей Escape --- */
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(260);
+    check((await domInfo(page)).activeElement === 'light-panel', 'панель снова в фокусе после открытия');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(340);
+    const escaped = await domInfo(page);
+    checkClosedFresh(escaped);
+    check(escaped.activeElement === 'light-trigger', 'Escape закрывает панель и возвращает фокус на «Свет»');
+
+    /* --- Открытая панель не сохраняется между запусками --- */
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(260);
+    await reloadScene(page);
+    const reloaded = await domInfo(page);
+    checkClosedFresh(reloaded);
+    checkShell(reloaded, PORTRAIT, 'bottom');
+    const reloadedScene = await sceneShot(page);
+    const reloadDiff = await diffShots(sceneInitial, reloadedScene);
+    check(reloadDiff.diffPixels === 0, 'после перезагрузки с открытой панелью сцена и кадр те же, панель закрыта', reloadDiff);
+    const stored = await readState(page);
+    check(stored !== null && !('panel' in stored) && !('panelOpen' in stored), 'в сохранении нет состояния панели', stored);
+    assertState(stored, DEFAULT_STATE, 0.001, 'состояние после перезагрузки без действий');
+    serialize(section, {
+      ...metrics.sections[section].result,
+      reopenedClosed: { activeElement: escaped.activeElement, hintOpacity: escaped.attrs.hintOpacity },
+      reload: { panelHidden: reloaded.hidden.panel, sceneDiff: reloadDiff.diffPixels, storedKeys: Object.keys(stored).sort() },
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Альбомный экран 1180×820: панель справа                          */
+/* ------------------------------------------------------------------ */
+
+async function sectionLandscapeFresh(shared) {
+  const section = '2. Альбом 1180×820';
+  await withSession({ viewport: LANDSCAPE }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, LANDSCAPE, 'side');
+    checkClosedFresh(info);
+    check(info.app.narrow === 'false', 'широкий альбомный экран');
+    const hint = info.rects.hint;
+    const freeCenter = (LANDSCAPE.width - 368) / 2;
+    assertNear(hint.left + hint.width / 2, freeCenter, 2, 'подсказка центрирована в свободной области слева от будущей панели');
+    check(hint.bottom <= LANDSCAPE.height - 8 && hint.top > 700, 'подсказка внизу свободной области', hint);
+
+    const fullInitial = await fullShot(page, 'stage6-03-initial-landscape.png');
+    const sceneInitial = await sceneShot(page, 'stage6-03-initial-landscape-scene.png');
+    shared.landscapeInitialScene = sceneInitial;
+    const single = await analyzeSingle(sceneInitial, LANDSCAPE.width, LANDSCAPE.height);
+    const bbox = single.alpha.bboxCss;
+    check(bbox[2] - bbox[0] >= LANDSCAPE.width * 0.2, 'бюст крупный в альбомном кадре (≥ 20% ширины)', bbox);
+    check(bbox[3] - bbox[1] >= LANDSCAPE.height * 0.45, 'голова с шеей крупная в альбомном кадре (≥ 45% высоты)', bbox);
+    check(bbox[2] < LANDSCAPE.width - 368 - 8, 'силуэт целиком в свободной области слева', bbox);
+      check(single.interior.bandLeftMean - single.interior.bandRightMean >= 7, 'свет слева читается и в альбомном кадре: освещённая половина остаётся ярче', single.interior);
+    check(
+      !overlapsSilhouette(info.rects.undo, bbox) &&
+        !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.photoSave, bbox) &&
+        !overlapsSilhouette(info.rects.trigger, bbox),
+      'альбом: «Отменить», «Для рисования» и «Свет» не перекрывают голову',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger, bbox },
+    );
+    const topGapLand =
+      bbox[1] -
+      Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom);
+    check(topGapLand >= 20, 'альбом: между верхними кнопками и макушкой остаётся воздух ≥ 20 px', { topGap: round(topGapLand) });
+    check(!rectsOverlap(info.rects.undo, hint) && !rectsOverlap(info.rects.drawingStart, hint), 'альбом: кнопки не перекрывают подсказку');
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const open = await domInfo(page);
+    panelContentChecks(open, DEFAULT_STATE);
+    const panelRect = open.rects.panel;
+    check(
+      Math.abs(panelRect.right - (LANDSCAPE.width - 14)) < 0.7 && Math.abs(panelRect.top - (info.rects.topControls.bottom + 10)) < 0.7,
+      'панель прижата к правому краю и начинается под верхними кнопками',
+      { panelRect, topControls: info.rects.topControls },
+    );
+    check(Math.abs(panelRect.width - 332) < 0.7, 'ширина боковой панели 332 px', panelRect);
+    check(panelRect.height < LANDSCAPE.height - 28, 'панель целиком помещается по высоте без прокрутки', panelRect);
+    check(
+      open.rects.orbit.width >= 240 &&
+        open.rects.height.width >= 130 &&
+        open.rects.brightness.width >= 130,
+      'схема и оба ползунка в боковой панели крупные и помещаются в два столбца',
+      {
+      orbit: open.rects.orbit,
+      height: open.rects.height,
+        brightness: open.rects.brightness,
+      },
+    );
+    const sceneOpen = await sceneShot(page, 'stage6-04-panel-landscape-scene.png');
+    const sceneDiff = await diffShots(sceneInitial, sceneOpen);
+    check(sceneDiff.diffPixels === 0, 'открытие боковой панели не меняет 3D-кадр', sceneDiff);
+    const fullOpen = await fullShot(page, 'stage6-04-panel-landscape.png');
+
+    const gap = panelRect.left - bbox[2];
+    check(gap >= 20, 'открытая боковая панель не перекрывает голову (зазор ≥ 20 px)', { gap: +gap.toFixed(1), panelRect, bbox });
+    check(bbox[0] > 8, 'слева силуэт не упирается в край', bbox);
+
+    // Исключаем панель и скрываемые кнопки вместе с их мягкими тенями (box-shadow).
+    const exclusions = [
+      [panelRect.left - 130, panelRect.top - 130, panelRect.right + 130, panelRect.bottom + 130],
+      [info.rects.trigger.left - 60, info.rects.trigger.top - 60, info.rects.trigger.right + 60, info.rects.trigger.bottom + 60],
+      [info.rects.modelTrigger.left - 70, info.rects.modelTrigger.top - 70, info.rects.modelTrigger.right + 70, info.rects.modelTrigger.bottom + 70],
+      [info.rects.photoSave.left - 70, info.rects.photoSave.top - 70, info.rects.photoSave.right + 70, info.rects.photoSave.bottom + 70],
+      [open.rects.photoSave.left - 70, open.rects.photoSave.top - 70, open.rects.photoSave.right + 70, open.rects.photoSave.bottom + 70],
+      [hint.left - 60, hint.top - 60, hint.right + 60, hint.bottom + 60],
+    ];
+    const outside = await diffOutside(fullInitial, fullOpen, LANDSCAPE.width, LANDSCAPE.height, exclusions);
+    check(
+      outside.outsideMaxDiff <= 1,
+      'в альбомном окне вне UI кадры совпадают до открытия панели (3D-кадр — ровно 0; вне UI — не больше ±1 уровня дизеринга)',
+      { outsideDiff: outside.outsideDiff, outsideMaxDiff: outside.outsideMaxDiff, outsidePixels: outside.outsidePixels },
+    );
+
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(340);
+    const closed = await domInfo(page);
+    checkClosedFresh(closed);
+    check(closed.activeElement === 'light-trigger', 'фокус вернулся на «Свет»');
+    const closedScene = await sceneShot(page);
+    check((await diffShots(sceneInitial, closedScene)).diffPixels === 0, 'закрытие панели не меняет кадр');
+
+    serialize(section, {
+      initial: { silhouette: single.alpha, interior: single.interior },
+      panel: {
+        rect: panelRect,
+        orbit: open.rects.orbit,
+        slider: open.rects.height,
+        gapToSilhouette: round(gap),
+        sceneDiff: sceneDiff.diffPixels,
+        outsideUiDiff: { outsideDiff: outside.outsideDiff, outsideMaxDiff: outside.outsideMaxDiff },
+      },
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 3. Жесты: первый поворот, подсказка, перезагрузка, pinch, колесо     */
+/* ------------------------------------------------------------------ */
+
+async function sectionGestures(shared) {
+  const section = '3. Жесты и сохранение';
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const initialInfo = await domInfo(page);
+    checkClosedFresh(initialInfo);
+    const initialScene = await sceneShot(page);
+    const initialSingle = await analyzeSingle(initialScene, PORTRAIT.width, PORTRAIT.height);
+
+    /* --- Поворот одним пальцем через CDP --- */
+    await touchDrag(page, { x: 410, y: 440 }, { x: 550, y: 470 }, { steps: 12, hold: 14 });
+    const rotatedState = await readStateAfterSave(page, 360);
+    const expectedYaw = 26 + 140 * 0.32;
+    const expectedPitch = -3 + 30 * 0.3;
+    assertState(
+      rotatedState,
+      {
+        version: 4,
+        yaw: expectedYaw,
+        pitch: expectedPitch,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        azimuth: 322,
+        elevation: 36,
+        primaryLight: DEFAULT_STATE.primaryLight,
+        secondLight: null,
+        hasRotated: true,
+      },
+      0.6,
+      'после поворота пальцем',
+    );
+    const rotatedInfo = await domInfo(page);
+    check(rotatedInfo.attrs.hintOpacity < 0.05 && rotatedInfo.attrs.hintAriaHidden === 'true', 'после первого поворота подсказка исчезла', {
+      opacity: rotatedInfo.attrs.hintOpacity,
+    });
+    check(rotatedInfo.rects.trigger && rotatedInfo.visible.trigger, 'кнопка «Свет» осталась на месте');
+    const rotatedScene = await sceneShot(page);
+    const rotatedFull = await fullShot(page, 'stage6-09-rotated.png');
+    const rotSingle = await analyzeSingle(rotatedScene, PORTRAIT.width, PORTRAIT.height);
+    const rotCompare = await compareScenes(initialScene, rotatedScene, PORTRAIT.width, PORTRAIT.height);
+    check(!rotCompare.alpha.identical && rotCompare.alpha.iou < 0.98, 'поворот изменил силуэт головы', rotCompare.alpha);
+    check(rotCompare.interior.changedFraction > 0.2, 'поворот изменил освещённость и форму на изображении', rotCompare.interior);
+    check(rotSingle.alpha.bboxCss[2] - rotSingle.alpha.bboxCss[0] !== initialSingle.alpha.bboxCss[2] - initialSingle.alpha.bboxCss[0], 'рамка силуэта изменилась после поворота');
+
+    record(section, 'firstTurn', {
+      expectedYaw: round(expectedYaw),
+      expectedPitch: round(expectedPitch),
+      actual: rotatedState,
+      hintOpacity: rotatedInfo.attrs.hintOpacity,
+      silhouetteXor: rotCompare.alpha.xor,
+      changedFraction: rotCompare.interior.changedFraction,
+    });
+
+    /* --- Перезагрузка: сцена и отсутствие подсказки сохраняются --- */
+    await reloadScene(page);
+    const reloadedInfo = await domInfo(page);
+    checkClosedFresh(reloadedInfo, { rotated: true });
+    check(reloadedInfo.app.layout === 'bottom', 'после перезагрузки раскладка та же');
+    const reloadedState = await readState(page);
+    assertState(reloadedState, rotatedState, 0.001, 'состояние после перезагрузки');
+    const reloadedScene = await sceneShot(page);
+    const reloadDiff = await diffShots(rotatedScene, reloadedScene);
+    check(reloadDiff.diffPixels === 0 && reloadDiff.maxDiff === 0, 'после перезапуска кадр повёрнутой головы совпадает попиксельно', reloadDiff);
+    await fullShot(page, 'stage6-10-restored.png');
+    log(section, `после перезагрузки yaw=${round(reloadedState.yaw)}, pitch=${round(reloadedState.pitch)}, подсказка скрыта, кадр совпал (${reloadDiff.diffPixels} отличий)`);
+
+    /* --- Pinch: масштаб без вращения --- */
+    const beforePinchState = await readState(page);
+    const beforePinchScene = reloadedScene;
+    const beforePinchSingle = await analyzeSingle(beforePinchScene, PORTRAIT.width, PORTRAIT.height);
+    await touchPinch(page, { x: 330, y: 426 }, { x: 490, y: 426 }, { x: 295, y: 426 }, { x: 525, y: 426 }, {
+      steps: 10,
+      hold: 14,
+    });
+    const afterPinchState = await readStateAfterSave(page, 360);
+    const pinchSingle = await analyzeSingle(await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    const expectedZoom = 1 * (230 / 160);
+    assertState(
+      afterPinchState,
+      {
+        yaw: beforePinchState.yaw,
+        pitch: beforePinchState.pitch,
+        zoom: expectedZoom,
+        panX: 0,
+        panY: 0,
+        azimuth: beforePinchState.azimuth,
+        elevation: beforePinchState.elevation,
+        hasRotated: true,
+      },
+      0.03,
+      'после разведения пальцев',
+    );
+    check(afterPinchState.hasRotated === true && beforePinchState.hasRotated === true, 'флаг поворота сохраняется при pinch');
+    check(pinchSingle.alpha.areaCss > beforePinchSingle.alpha.areaCss * 1.25, 'pinch увеличил голову на экране (> 25% площади)', {
+      before: beforePinchSingle.alpha.areaCss,
+      after: pinchSingle.alpha.areaCss,
+    });
+    const centerShift = Math.hypot(
+      pinchSingle.alpha.centroidCss[0] - beforePinchSingle.alpha.centroidCss[0],
+      pinchSingle.alpha.centroidCss[1] - beforePinchSingle.alpha.centroidCss[1],
+    );
+    // Центроид силуэта слегка смещается из-за перспективы (ближние части растут сильнее)
+    // и возможного касания края кадра, но камера продолжает смотреть в ту же точку кадра.
+    check(centerShift < 40, 'при масштабировании силуэт остаётся около центра кадра (сдвиг центроида < 40 px)', {
+      centerShift: round(centerShift),
+    });
+    const zoomedFull = await fullShot(page, 'stage6-11-zoomed.png');
+
+    /* --- Границы масштаба: сильно свести и развести пальцы --- */
+    await touchPinch(page, { x: 290, y: 426 }, { x: 530, y: 426 }, { x: 390, y: 426 }, { x: 430, y: 426 }, {
+      steps: 8,
+      hold: 12,
+    });
+    const minState = await readStateAfterSave(page, 360);
+    assertNear(minState.zoom, 0.55, 0.001, 'сильное сведение пальцев упирается в нижнюю границу масштаба 0.55');
+    assertNear(minState.yaw, beforePinchState.yaw, 0.01, 'pinch внутрь не повернул голову');
+    assertNear(minState.pitch, beforePinchState.pitch, 0.01, 'pinch внутрь не наклонил голову');
+    const minScene = await sceneShot(page);
+
+    await touchPinch(page, { x: 390, y: 426 }, { x: 430, y: 426 }, { x: 240, y: 426 }, { x: 580, y: 426 }, {
+      steps: 10,
+      hold: 12,
+    });
+    const maxState = await readStateAfterSave(page, 360);
+    assertNear(maxState.zoom, 1.9, 0.001, 'сильное разведение пальцев упирается в верхнюю границу масштаба 1.9');
+    assertNear(maxState.yaw, beforePinchState.yaw, 0.01, 'pinch наружу не повернул голову');
+    assertNear(maxState.pitch, beforePinchState.pitch, 0.01, 'pinch наружу не наклонил голову');
+    const maxScene = await sceneShot(page);
+    const minSingle = await analyzeSingle(minScene, PORTRAIT.width, PORTRAIT.height);
+    const maxSingle = await analyzeSingle(maxScene, PORTRAIT.width, PORTRAIT.height);
+    check(minSingle.alpha.areaCss < beforePinchSingle.alpha.areaCss * 0.75, 'масштаб 0.55 заметно уменьшает голову', {
+      minArea: minSingle.alpha.areaCss,
+      base: beforePinchSingle.alpha.areaCss,
+    });
+    check(maxSingle.alpha.areaCss > beforePinchSingle.alpha.areaCss * 2, 'масштаб 1.9 заметно увеличивает голову', {
+      maxArea: maxSingle.alpha.areaCss,
+      base: beforePinchSingle.alpha.areaCss,
+    });
+
+    await reloadScene(page);
+    const persistedZoomState = await readState(page);
+    assertState(persistedZoomState, maxState, 0.001, 'масштаб и поза сохраняются после перезагрузки');
+    const afterZoomReloadScene = await sceneShot(page);
+    const zoomReloadDiff = await diffShots(maxScene, afterZoomReloadScene);
+    check(zoomReloadDiff.diffPixels === 0, 'кадр в масштабе 1.9 восстанавливается после перезагрузки попиксельно', zoomReloadDiff);
+    const zoomReloadInfo = await domInfo(page);
+    checkClosedFresh(zoomReloadInfo, { rotated: true });
+
+    record(section, 'pinch', {
+      zoomAfterPinchOut: afterPinchState.zoom,
+      expectedZoom,
+      yawUnchanged: afterPinchState.yaw,
+      pitchUnchanged: afterPinchState.pitch,
+      areaBefore: beforePinchSingle.alpha.areaCss,
+      areaAfter: pinchSingle.alpha.areaCss,
+      zoomMin: minState.zoom,
+      zoomMax: maxState.zoom,
+      minArea: minSingle.alpha.areaCss,
+      maxArea: maxSingle.alpha.areaCss,
+      persistedZoom: persistedZoomState.zoom,
+      zoomReloadDiff: zoomReloadDiff.diffPixels,
+      zoomedShotBytes: zoomedFull.length,
+    });
+  });
+
+  /* --- Колесо мыши: свежая сессия, подсказка должна остаться --- */
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const info0 = await domInfo(page);
+    checkClosedFresh(info0);
+    const scene0 = await sceneShot(page);
+    const single0 = await analyzeSingle(scene0, PORTRAIT.width, PORTRAIT.height);
+    await page.evaluate(() => {
+      window.__lastWheel = null;
+      window.addEventListener(
+        'wheel',
+        (event) => {
+          window.__lastWheel = { deltaY: event.deltaY, deltaMode: event.deltaMode };
+        },
+        { capture: true, passive: true },
+      );
+    });
+    await page.mouse.move(410, 440);
+    await page.mouse.wheel(0, -300);
+    const wheelEvent = await page.evaluate(() => window.__lastWheel);
+    check(wheelEvent !== null && wheelEvent.deltaY < 0, 'событие колеса дошло до страницы', wheelEvent);
+    // Playwright/Chromium при DPR=2 может уменьшить deltaY события в CSS-пикселях — считаем по факту.
+    const wheelPx =
+      wheelEvent.deltaMode === 1 ? wheelEvent.deltaY * 16 : wheelEvent.deltaMode === 2 ? wheelEvent.deltaY * 100 : wheelEvent.deltaY;
+    const expectedWheelZoom = Math.exp(-Math.max(-600, Math.min(600, wheelPx)) * 0.0014);
+    const wheelState = await readStateAfterSave(page, 340);
+    assertState(
+      wheelState,
+      {
+        version: 4,
+        yaw: 26,
+        pitch: -3,
+        zoom: expectedWheelZoom,
+        panX: 0,
+        panY: 0,
+        azimuth: 322,
+        elevation: 36,
+        primaryLight: DEFAULT_STATE.primaryLight,
+        secondLight: null,
+        hasRotated: false,
+      },
+      0.025,
+      'после колеса мыши',
+    );
+    const infoWheel = await domInfo(page);
+    check(infoWheel.attrs.hintOpacity > 0.95 && infoWheel.attrs.hintAriaHidden === 'false', 'колесо мыши не считается поворотом: подсказка остаётся');
+    check(infoWheel.viewport.scrollY === 0 && infoWheel.viewport.scale === 1, 'колесо над сценой не прокручивает и не масштабирует страницу', infoWheel.viewport);
+    const wheelScene = await sceneShot(page);
+    const wheelSingle = await analyzeSingle(wheelScene, PORTRAIT.width, PORTRAIT.height);
+    check(wheelSingle.alpha.areaCss > single0.alpha.areaCss * 1.3, 'колесо вверх приближает голову (> 30% площади)', {
+      before: single0.alpha.areaCss,
+      after: wheelSingle.alpha.areaCss,
+    });
+    const wheelCmp = await compareScenes(scene0, wheelScene, PORTRAIT.width, PORTRAIT.height);
+    assertNear(wheelState.yaw, 26, 0.001, 'колесо не меняет yaw');
+    check(wheelCmp.alpha.iou < 0.97, 'колесо меняет масштаб силуэта');
+
+    for (let i = 0; i < 4; i += 1) {
+      await page.mouse.wheel(0, 400);
+      await page.waitForTimeout(40);
+    }
+    const wheelOutState = await readStateAfterSave(page, 340);
+    assertNear(wheelOutState.zoom, 0.55, 0.001, 'колесо вниз упирается в нижнюю границу масштаба 0.55');
+    assertNear(wheelOutState.yaw, 26, 0.001, 'колесо не поворачивает голову');
+    assertNear(wheelOutState.pitch, -3, 0.001, 'колесо не наклоняет голову');
+    check(wheelOutState.hasRotated === false, 'колесо не выставляет флаг первого поворота');
+    check((await domInfo(page)).attrs.hintOpacity > 0.95, 'подсказка всё ещё видна после масштабирования колесом');
+
+    serialize(section, {
+      wheel: {
+        eventDeltaY: wheelEvent.deltaY,
+        eventDeltaMode: wheelEvent.deltaMode,
+        zoomIn: wheelState.zoom,
+        expectedIn: round(expectedWheelZoom, 4),
+        zoomOutClamped: wheelOutState.zoom,
+        areaBefore: single0.alpha.areaCss,
+        areaAfterWheelIn: wheelSingle.alpha.areaCss,
+        hintKept: true,
+      },
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 4. Свет на анфас: тени носа, брови, подбородок; рамка неизменна      */
+/* ------------------------------------------------------------------ */
+
+function frontState(light) {
+  return {
+    version: 4,
+    yaw: 0,
+    pitch: 0,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    primaryLight: { ...DEFAULT_STATE.primaryLight },
+    secondLight: null,
+    subject: 'houdon',
+    hasRotated: true,
+    ...light,
+  };
+}
+
+async function captureFrontState(viewport, state, files, { openPanelAndCheck = false } = {}) {
+  let result = null;
+  await withSession({ viewport, seed: state }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, viewport, viewport.width > viewport.height ? 'side' : 'bottom');
+    checkClosedFresh(info, { rotated: true });
+    const stored = await readState(page);
+    assertState(stored, state, 0.001, `загруженное состояние ${files.name}`);
+
+    const scene = await sceneShot(page, files.scene);
+    const single = await analyzeSingle(scene, viewport.width, viewport.height);
+    const full = await fullShot(page, files.full);
+
+    let panelResult = null;
+    if (openPanelAndCheck) {
+      await page.locator('#light-trigger').tap();
+      await page.waitForSelector('#app[data-panel="open"]');
+      await page.waitForTimeout(380);
+      const open = await domInfo(page);
+      panelContentChecks(open, state);
+      const sceneOpen = await sceneShot(page);
+      const sceneDiff = await diffShots(scene, sceneOpen);
+      check(sceneDiff.diffPixels === 0, `открытие панели на анфас (${files.name}) не меняет 3D-кадр`, sceneDiff);
+      const panelShot = await fullShot(page, files.panel);
+      const panel = open.rects.panel;
+      const bbox = single.alpha.bboxCss;
+      const verticalGap = panel.top - bbox[3];
+      const horizontalGap = panel.left - bbox[2];
+      if (open.app.layout === 'side') {
+        check(horizontalGap >= 16, `анфас ${viewport.width}×${viewport.height}: боковая панель не перекрывает голову (зазор ≥ 16 px)`, {
+          horizontalGap,
+          panel,
+          bbox,
+        });
+        check(bbox[0] > 8 && bbox[3] < viewport.height - 8, 'анфас целиком в свободной области', bbox);
+      } else {
+        check(verticalGap >= 16, `анфас ${viewport.width}×${viewport.height}: нижняя панель не перекрывает голову (зазор ≥ 16 px)`, {
+          verticalGap,
+          panel,
+          bbox,
+        });
+        check(bbox[2] < viewport.width - 8 && bbox[0] > 8, 'анфас по ширине помещается на экране', bbox);
+      }
+      check(panelShot.length > 10000, 'кадр с открытой панелью на анфас сохранён');
+      await page.locator('#light-done').tap();
+      await page.waitForSelector('#app[data-panel="closed"]');
+      await page.waitForTimeout(250);
+      panelResult = {
+        panel: { width: panel.width, height: panel.height, left: panel.left, top: panel.top },
+        horizontalGap: round(horizontalGap),
+        verticalGap: round(verticalGap),
+        sceneDiff: sceneDiff.diffPixels,
+        artifact: files.panel,
+      };
+    }
+    result = { scene, full, single, info, panelResult };
+  });
+  return result;
+}
+
+async function sectionFrontLighting(shared) {
+  const section = '4. Свет на анфас (820×1180)';
+  const states = {
+    left: frontState({ azimuth: 315, elevation: 22 }),
+    right: frontState({ azimuth: 45, elevation: 22 }),
+    high: frontState({ azimuth: 0, elevation: 68 }),
+    low: frontState({ azimuth: 0, elevation: -42 }),
+    mid: frontState({ azimuth: 0, elevation: 15 }),
+  };
+  const files = {
+    left: { name: 'front-left', full: 'stage6-05-front-left.png', scene: 'stage6-05-front-left-scene.png' },
+    right: { name: 'front-right', full: 'stage6-06-front-right.png', scene: 'stage6-06-front-right-scene.png' },
+    high: { name: 'front-high', full: 'stage6-07-front-high.png', scene: 'stage6-07-front-high-scene.png' },
+    low: { name: 'front-low', full: 'stage6-08-front-low.png', scene: 'stage6-08-front-low-scene.png' },
+    mid: { name: 'front-mid', full: null, scene: null, panel: 'stage6-panel-front-temp.png' },
+  };
+
+  const shots = {};
+  for (const key of ['left', 'right', 'high', 'low', 'mid']) {
+    const captured = await captureFrontState(PORTRAIT, states[key], files[key], {
+      openPanelAndCheck: key === 'mid',
+    });
+    shots[key] = captured;
+    if (key === 'mid') {
+      // Переименовываем кадр с панелью на анфас в понятное имя.
+      const src = path.join(OUT, files[key].panel);
+      if (fs.existsSync(src)) {
+        const next = path.join(OUT, 'stage6-panel-front-portrait.png');
+        fs.renameSync(src, next);
+        delete metrics.artifacts[files[key].panel];
+        captured.panelResult.artifact = 'stage6-panel-front-portrait.png';
+        metrics.artifacts['stage6-panel-front-portrait.png'] = fs.statSync(next).size;
+      }
+    }
+  }
+
+  const left = shots.left;
+  const right = shots.right;
+  const high = shots.high;
+  const low = shots.low;
+  const mid = shots.mid;
+
+  // Все кадры — одна и та же поза и камера: альфа-канал силуэта обязан совпасть.
+  const pairs = [
+    ['left', left.scene, 'right', right.scene],
+    ['left', left.scene, 'high', high.scene],
+    ['high', high.scene, 'low', low.scene],
+    ['high', high.scene, 'mid', mid.scene],
+  ];
+  for (const [nameA, a, nameB, b] of pairs) {
+    const cmp = await compareScenes(a, b, PORTRAIT.width, PORTRAIT.height);
+    check(cmp.alpha.identical && cmp.alpha.xor === 0, `силуэт и камера не меняются: ${nameA} vs ${nameB}`, cmp.alpha);
+    check(cmp.alpha.iou === 1, `IoU силуэтов ${nameA}/${nameB} = 1`, { iou: cmp.alpha.iou });
+  }
+  for (const key of ['left', 'right', 'high', 'low', 'mid']) {
+    const st = await analyzeSingle(shots[key].scene, PORTRAIT.width, PORTRAIT.height);
+    shots[key].analysis = st;
+    check(st.alpha.count > 100000, `кадр ${key}: голова с шеей на месте`);
+  }
+
+  const cmpLR = await compareScenes(left.scene, right.scene, PORTRAIT.width, PORTRAIT.height);
+  const cmpHL = await compareScenes(high.scene, low.scene, PORTRAIT.width, PORTRAIT.height);
+  const cmpHM = await compareScenes(high.scene, mid.scene, PORTRAIT.width, PORTRAIT.height);
+  const cmpLM = await compareScenes(left.scene, mid.scene, PORTRAIT.width, PORTRAIT.height);
+
+  // --- Тень носа переходит на другую сторону ---
+  const lLeftBox = left.analysis.regions.noseShadowLeft.mean;
+  const lRightBox = left.analysis.regions.noseShadowRight.mean;
+  const rLeftBox = right.analysis.regions.noseShadowLeft.mean;
+  const rRightBox = right.analysis.regions.noseShadowRight.mean;
+  check(lLeftBox - lRightBox > 60, 'свет слева: левая щека у носа яркая, правая — в тени от носа (разница > 60)', {
+    lLeftBox,
+    lRightBox,
+  });
+  check(rRightBox - rLeftBox > 60, 'свет справа: правая щека у носа яркая, левая — в тени от носа (разница > 60)', {
+    rRightBox,
+    rLeftBox,
+  });
+  check(cmpLR.regions.noseShadowLeft.delta < -60, 'перенос света слева направо затемняет левую зону у носа (< −60)', cmpLR.regions.noseShadowLeft);
+  check(cmpLR.regions.noseShadowRight.delta > 60, 'перенос света слева направо освещает правую зону у носа (> 60)', cmpLR.regions.noseShadowRight);
+  check(cmpLR.regions.noseShadowLeft.changedFraction > 0.6, 'в зоне тени слева изменилось большинство пикселей', cmpLR.regions.noseShadowLeft);
+  check(cmpLR.regions.noseShadowRight.changedFraction > 0.6, 'в зоне тени справа изменилось большинство пикселей', cmpLR.regions.noseShadowRight);
+  check(cmpLR.interior.changedFraction > 0.35, 'перенос света меняет значительную часть изображения головы', cmpLR.interior);
+
+  // --- Подъём света: тени под бровями и подбородком ---
+  const highEyeL = high.analysis.regions.underBrowLeft.mean;
+  const highEyeR = high.analysis.regions.underBrowRight.mean;
+  const lowEyeL = low.analysis.regions.underBrowLeft.mean;
+  const lowEyeR = low.analysis.regions.underBrowRight.mean;
+  const midEyeL = mid.analysis.regions.underBrowLeft.mean;
+  const midEyeR = mid.analysis.regions.underBrowRight.mean;
+  check(lowEyeL - highEyeL > 30, 'верхний свет (68°) затемняет зону под левой бровью сильнее нижнего (−42°) (> 30)', {
+    high: highEyeL,
+    low: lowEyeL,
+  });
+  check(lowEyeR - highEyeR > 20, 'верхний свет затемняет зону под правой бровью сильнее нижнего (> 20)', {
+    high: highEyeR,
+    low: lowEyeR,
+  });
+  check(midEyeL - highEyeL > 30, 'подъём света с 15° до 68° усиливает тень под левой бровью (> 30)', {
+    high: highEyeL,
+    mid: midEyeL,
+  });
+  check(midEyeR - highEyeR > 20, 'подъём света с 15° до 68° усиливает тень под правой бровью (> 20)', {
+    high: highEyeR,
+    mid: midEyeR,
+  });
+  const highChin = high.analysis.regions.underChinNeck.mean;
+  const lowChin = low.analysis.regions.underChinNeck.mean;
+  const midChin = mid.analysis.regions.underChinNeck.mean;
+  check(lowChin - highChin > 70, 'верхний свет отбрасывает тень под подбородок на шею сильнее нижнего (> 70)', {
+    high: highChin,
+    low: lowChin,
+  });
+  check(midChin - highChin > 15, 'подъём света с 15° до 68° усиливает тень под подбородком (> 15)', {
+    high: highChin,
+    mid: midChin,
+  });
+  check(cmpHL.interior.changedFraction > 0.4, 'верхний и нижний свет сильно различаются по всему лицу', cmpHL.interior);
+  check(cmpHM.interior.changedFraction > 0.2, 'подъём света меняет заметную часть изображения', cmpHM.interior);
+
+  serialize(section, {
+    states: Object.fromEntries(
+      Object.entries(states).map(([key, value]) => [key, value]),
+    ),
+    silhouettes: Object.fromEntries(
+      ['left', 'right', 'high', 'low', 'mid'].map((key) => [key, shots[key].analysis.alpha]),
+    ),
+    leftRight: {
+      regions: cmpLR.regions,
+      interior: cmpLR.interior,
+      leftBoxInLeftLight: lLeftBox,
+      rightBoxInLeftLight: lRightBox,
+      leftBoxInRightLight: rLeftBox,
+      rightBoxInRightLight: rRightBox,
+    },
+    highLowMid: {
+      high: {
+        underBrowLeft: highEyeL,
+        underBrowRight: highEyeR,
+        underChinNeck: highChin,
+        upperNeck: high.analysis.regions.upperNeck.mean,
+      },
+      low: {
+        underBrowLeft: lowEyeL,
+        underBrowRight: lowEyeR,
+        underChinNeck: lowChin,
+        upperNeck: low.analysis.regions.upperNeck.mean,
+      },
+      mid: {
+        underBrowLeft: midEyeL,
+        underBrowRight: midEyeR,
+        underChinNeck: midChin,
+        upperNeck: mid.analysis.regions.upperNeck.mean,
+      },
+      highVsLow: { interior: cmpHL.interior, underChin: cmpHL.regions.underChinNeck },
+      highVsMid: { interior: cmpHM.interior, underBrowLeft: cmpHM.regions.underBrowLeft, underBrowRight: cmpHM.regions.underBrowRight, underChin: cmpHM.regions.underChinNeck },
+      leftVsMid: { interior: cmpLM.interior },
+    },
+    panelFrontPortrait: mid.panelResult,
+  });
+
+  /* --- Анфас в альбомном окне с открытой боковой панелью --- */
+  const land = await captureFrontState(
+    LANDSCAPE,
+    states.left,
+    { name: 'front-left-landscape', full: 'stage6-05-front-left-landscape.png', scene: null, panel: 'stage6-panel-front-landscape.png' },
+    { openPanelAndCheck: true },
+  );
+  serialize(section, {
+    ...metrics.sections[section].result,
+    landscapeFront: {
+      silhouette: land.single.alpha,
+      panelFront: land.panelResult,
+    },
+  });
+  shared.frontShots = shots;
+}
+
+/* ------------------------------------------------------------------ */
+/* 5. Управление светом в панели: схема, высота, 360°, сохранение        */
+/* ------------------------------------------------------------------ */
+
+async function orbitPoint(page, azimuthDeg, radiusFactor = 78 / 240) {
+  const rect = (await domInfo(page)).rects.orbit;
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const radius = rect.width * radiusFactor;
+  return {
+    x: cx + Math.sin((azimuthDeg * Math.PI) / 180) * radius,
+    y: cy + Math.cos((azimuthDeg * Math.PI) / 180) * radius,
+    cx,
+    cy,
+    radius,
+  };
+}
+
+function expectedLampTransform(azimuthDeg) {
+  const az = (azimuthDeg * Math.PI) / 180;
+  return {
+    x: 120 + Math.sin(az) * 78,
+    y: 120 + Math.cos(az) * 78,
+  };
+}
+
+async function sectionLightControls(shared) {
+  const section = '5. Управление светом';
+  const seed = frontState({ azimuth: 322, elevation: 36 });
+  await withSession({ viewport: LANDSCAPE, seed }, async ({ page }) => {
+    const baseInfo = await domInfo(page);
+    checkShell(baseInfo, LANDSCAPE, 'side');
+    checkClosedFresh(baseInfo, { rotated: true });
+    const baseScene = await sceneShot(page);
+    const baseSingle = await analyzeSingle(baseScene, LANDSCAPE.width, LANDSCAPE.height);
+    const baseState = await readState(page);
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const open = await domInfo(page);
+    panelContentChecks(open, seed);
+    check(open.activeElement === 'light-panel', 'фокус на панели после открытия');
+
+    /* --- Ведение лампы пальцем по кругу: из 322° в 45° --- */
+    const cdpSession = await newCdp(page);
+    const touch = makeTouch(cdpSession);
+    const start = await orbitPoint(page, 322);
+    const end = await orbitPoint(page, 45);
+    await touch.start([{ x: start.x, y: start.y, id: 1 }]);
+    const sampled = [];
+    for (let i = 1; i <= 16; i += 1) {
+      await wait(18);
+      const az = 322 + ((45 - 322 + 360) % 360) * (i / 16); // 322 → 360 → 45
+      const p = await orbitPoint(page, az % 360);
+      await touch.move([{ x: p.x, y: p.y, id: 1 }]);
+      await page.waitForTimeout(22);
+      const now = Number(await page.locator('#orbit').getAttribute('aria-valuenow'));
+      sampled.push(now);
+    }
+    await wait(20);
+    await touch.end([]);
+    const afterDragState = await readStateAfterSave(page, 360);
+    assertNear(afterDragState.azimuth, 45, 1.5, 'ведение точки по кругу выставило азимут ≈ 45°');
+    assertState(
+      afterDragState,
+      { yaw: 0, pitch: 0, zoom: 1, elevation: 36, hasRotated: true },
+      0.001,
+      'ведение света не меняет позу, масштаб и высоту',
+    );
+    check(sampled.includes(0) || sampled.some((value, i) => i > 0 && sampled[i - 1] > 300 && value < 60), 'по пути 322°→45° азимут перешёл через 360°→0°', {
+      sampled,
+    });
+    check(sampled.every((value) => Number.isInteger(value) && value >= 0 && value <= 359), 'все промежуточные значения азимута в диапазоне 0…359', sampled);
+    const infoAfterDrag = await domInfo(page);
+    check(Number(infoAfterDrag.attrs.orbitNow) === Math.floor(afterDragState.azimuth), 'aria-valuenow обновился до фактического азимута', {
+      now: infoAfterDrag.attrs.orbitNow,
+      azimuth: afterDragState.azimuth,
+    });
+    check(infoAfterDrag.attrs.orbitText === 'спереди справа, выше головы', 'озвучка схемы стала «спереди справа, выше головы»', {
+      text: infoAfterDrag.attrs.orbitText,
+    });
+    const lampAfterDrag = expectedLampTransform(afterDragState.azimuth);
+    const lampXY = infoAfterDrag.attrs.lampTransform.match(/translate\(([-\d.]+)\s+([-\d.]+)\)/).slice(1, 3).map(Number);
+    assertNear(lampXY[0], lampAfterDrag.x, 0.1, 'точка-лампа на схеме справа (x при 45°)');
+    assertNear(lampXY[1], lampAfterDrag.y, 0.1, 'точка-лампа на схеме спереди справа (y при 45°)');
+
+    const sceneAfterDrag = await sceneShot(page);
+    const dragCmp = await compareScenes(baseScene, sceneAfterDrag, LANDSCAPE.width, LANDSCAPE.height);
+    check(dragCmp.alpha.identical && dragCmp.alpha.xor === 0, 'при движении света ракурс и кадр не меняются (силуэт совпал попиксельно)', dragCmp.alpha);
+    check(dragCmp.interior.changedFraction > 0.3, 'движение света реально меняет рендер (освещённость)', dragCmp.interior);
+    const fullAfterDrag = await fullShot(page, 'stage6-panel-light-right.png');
+
+    /* --- Полный оборот на 360° одной рукой --- */
+    // Ждёт, пока доставленный pointermove обновит aria-valuenow около ожидаемого угла
+    // (CDP-события и кадры страницы асинхронны, поэтому просто читать сразу нельзя).
+    const waitOrbitNear = async (expected) => {
+      await page
+        .waitForFunction(
+          (exp) => {
+            const element = document.querySelector('#orbit');
+            if (!element) return false;
+            const now = Number(element.getAttribute('aria-valuenow'));
+            if (!Number.isFinite(now)) return false;
+            const delta = (now - exp + 360) % 360;
+            return delta <= 4 || delta >= 356;
+          },
+          expected,
+          { timeout: 600 },
+        )
+        .catch(() => {});
+      await page.waitForTimeout(16);
+      return Number(await page.locator('#orbit').getAttribute('aria-valuenow'));
+    };
+    const fullStart = await orbitPoint(page, 350);
+    await touch.start([{ x: fullStart.x, y: fullStart.y, id: 1 }]);
+    const circleSamples = [await waitOrbitNear(350)];
+    for (let step = 1; step <= 36; step += 1) {
+      await wait(16);
+      const expectedAzimuth = (350 + step * 10) % 360;
+      const p = await orbitPoint(page, expectedAzimuth);
+      await touch.move([{ x: p.x, y: p.y, id: 1 }]);
+      circleSamples.push(await waitOrbitNear(expectedAzimuth));
+    }
+    await wait(20);
+    await touch.end([]);
+    await cdpSession.detach();
+    const afterCircleState = await readStateAfterSave(page, 360);
+    assertNear(afterCircleState.azimuth, 350, 1.2, 'полный оборот на 360° возвращает лампу в исходный азимут 350°');
+    check(circleSamples.length === 37, 'замеры полного оборота: 37 точек', { length: circleSamples.length });
+    const normalizedSteps = [];
+    for (let i = 1; i < circleSamples.length; i += 1) {
+      normalizedSteps.push((circleSamples[i] - circleSamples[i - 1] + 360) % 360);
+    }
+    const monotone = normalizedSteps.every((delta) => delta >= 7 && delta <= 13);
+    check(monotone, 'на полном обороте азимут растёт на ≈10° за шаг и проходит через 0°', { samples: circleSamples, normalizedSteps });
+    check(circleSamples.some((value, i) => i > 0 && circleSamples[i - 1] > 300 && value < 40), 'полный оборот включает переход 359°→0°', {
+      samples: circleSamples,
+    });
+    assertNear(afterCircleState.yaw, 0, 0.001, 'полный оборот света не трогает голову');
+    assertNear(afterCircleState.pitch, 0, 0.001, 'полный оборот света не наклоняет голову');
+    const sceneAfterCircle = await sceneShot(page);
+    const circleCmp = await compareScenes(baseScene, sceneAfterCircle, LANDSCAPE.width, LANDSCAPE.height);
+    check(circleCmp.alpha.xor === 0, 'полный оборот света не сдвигает камеру');
+    assertNear(afterCircleState.azimuth, 350, 1.2, 'после круга азимут 350°');
+    const startAt350 = await orbitPoint(page, 350);
+    void startAt350;
+
+    /* --- Клавиатура на схеме --- */
+    await page.locator('#orbit').focus();
+    check((await domInfo(page)).activeElement === 'orbit', 'схема получает фокус с клавиатуры');
+    const keyStart = afterCircleState.azimuth;
+    await page.locator('#orbit').press('ArrowLeft');
+    await page.waitForTimeout(40);
+    let keyNow = Number(await page.locator('#orbit').getAttribute('aria-valuenow'));
+    const stateAfterLeft = await readStateAfterSave(page, 300);
+    assertNear(stateAfterLeft.azimuth, (keyStart - 5 + 360) % 360, 0.2, 'ArrowLeft уменьшает азимут на 5°');
+    await page.locator('#orbit').press('Shift+ArrowRight');
+    await page.waitForTimeout(40);
+    const stateAfterRight = await readStateAfterSave(page, 300);
+    assertNear(stateAfterRight.azimuth, (stateAfterLeft.azimuth + 15) % 360, 0.2, 'Shift+ArrowRight увеличивает азимут на 15°');
+    keyNow = Number(await page.locator('#orbit').getAttribute('aria-valuenow'));
+    check(keyNow === Math.floor(stateAfterRight.azimuth), 'aria-valuenow согласован с состоянием после клавиатуры', {
+      keyNow,
+      azimuth: stateAfterRight.azimuth,
+    });
+    await page.locator('#orbit').press('ArrowUp');
+    await page.waitForTimeout(40);
+    const stateAfterUp = await readStateAfterSave(page, 280);
+    assertNear(stateAfterUp.azimuth, (stateAfterRight.azimuth + 5) % 360, 0.2, 'ArrowUp увеличивает азимут на 5°');
+    check(stateAfterUp.yaw === 0 && stateAfterUp.pitch === 0 && stateAfterUp.zoom === 1, 'стрелки схемы не меняют голову и масштаб');
+    check((await domInfo(page)).viewport.scrollY === 0, 'стрелки не прокручивают страницу');
+    const ariaText = await page.locator('#orbit').getAttribute('aria-valuetext');
+    check(typeof ariaText === 'string' && ariaText.length > 4 && ariaText.includes('спереди'), 'aria-valuetext обновляется по-русски', { ariaText });
+
+    /* --- Ползунок высоты: Home/End/стрелка и касание --- */
+    await page.locator('#light-height').focus();
+    check((await domInfo(page)).activeElement === 'light-height', 'ползунок получает фокус');
+    await page.locator('#light-height').press('Home');
+    const lowState = await readStateAfterSave(page, 320);
+    assertNear(lowState.elevation, -55, 0.001, 'Home опускает свет к нижней границе (−55°)');
+    const lowInfo = await domInfo(page);
+    check(
+      lowInfo.attrs.heightText === 'низко, свет снизу' && lowInfo.attrs.heightValue === '0' && lowInfo.attrs.heightFill === '0%',
+      'ползунок и озвучка на нижней границе',
+      lowInfo.attrs,
+    );
+    const lowScene = await sceneShot(page, 'stage6-panel-light-low-scene.png');
+    const lowCmp = await compareScenes(sceneAfterCircle, lowScene, LANDSCAPE.width, LANDSCAPE.height);
+    check(lowCmp.alpha.xor === 0, 'опускание света не меняет кадр/ракурс', lowCmp.alpha);
+    check(lowCmp.interior.changedFraction > 0.2, 'опускание света меняет рендер', lowCmp.interior);
+
+    await page.locator('#light-height').press('End');
+    const highState = await readStateAfterSave(page, 320);
+    assertNear(highState.elevation, 75, 0.001, 'End поднимает свет к верхней границе (75°)');
+    const highInfo = await domInfo(page);
+    check(
+      highInfo.attrs.heightText === 'высоко, сверху' && highInfo.attrs.heightValue === '100' && highInfo.attrs.heightFill === '100%',
+      'ползунок и озвучка на верхней границе',
+      highInfo.attrs,
+    );
+    const highScene = await sceneShot(page, 'stage6-panel-light-high-scene.png');
+    const highLowCmp = await compareScenes(lowScene, highScene, LANDSCAPE.width, LANDSCAPE.height);
+    check(highLowCmp.alpha.xor === 0, 'подъём света не меняет кадр/ракурс', highLowCmp.alpha);
+    check(highLowCmp.interior.changedFraction > 0.3, 'подъём света заметно меняет рендер', highLowCmp.interior);
+
+    await page.locator('#light-height').press('ArrowLeft');
+    const stepState = await readStateAfterSave(page, 300);
+    const expectedStep = -55 + 0.99 * 130;
+    assertNear(stepState.elevation, expectedStep, 0.05, 'ArrowLeft уменьшает высоту на один шаг (1.3°)');
+    check((await domInfo(page)).attrs.heightValue === '99', 'значение ползунка 99 после ArrowLeft');
+
+    const sliderRect = (await domInfo(page)).rects.height;
+    await page.touchscreen.tap(sliderRect.left + sliderRect.width * 0.25, sliderRect.top + sliderRect.height / 2);
+    await page.waitForTimeout(60);
+    const afterTapInfo = await domInfo(page);
+    const tapValue = Number(afterTapInfo.attrs.heightValue);
+    const tapState = await readStateAfterSave(page, 330);
+    check(tapValue >= 12 && tapValue <= 34, 'касание по трети ползунка ставит значение около 25%', { tapValue });
+    assertNear(tapState.elevation, -55 + (tapValue / 100) * 130, 0.03, 'касание ползунка меняет высоту света в состоянии');
+    assertNear(tapState.azimuth, stepState.azimuth, 0.001, 'ползунок не меняет азимут');
+    check(tapState.yaw === 0 && tapState.pitch === 0 && tapState.zoom === 1, 'ползунок не меняет позу и масштаб');
+    check(afterTapInfo.attrs.heightFill === `${tapValue}%`, 'заливка ползунка соответствует значению', {
+      fill: afterTapInfo.attrs.heightFill,
+      value: tapValue,
+    });
+    const sceneAfterTap = await sceneShot(page);
+    const tapCmp = await compareScenes(highScene, sceneAfterTap, LANDSCAPE.width, LANDSCAPE.height);
+    check(tapCmp.interior.changedFraction > 0.2 && tapCmp.alpha.xor === 0, 'касание ползунка меняет свет, но не кадр', {
+      interior: tapCmp.interior,
+      alpha: tapCmp.alpha.xor,
+    });
+
+    async function assertLampMatchesState(state, label) {
+      const current = await domInfo(page);
+      const exp = expectedLampTransform(state.azimuth);
+      const xy = current.attrs.lampTransform.match(/translate\(([-\d.]+)\s+([-\d.]+)\)/).slice(1, 3).map(Number);
+      assertNear(xy[0], exp.x, 0.15, `${label}: точка-лампа на схеме по x соответствует азимуту ${round(state.azimuth)}`);
+      assertNear(xy[1], exp.y, 0.15, `${label}: точка-лампа на схеме по y соответствует азимуту ${round(state.azimuth)}`);
+      check(Number(current.attrs.orbitNow) === Math.floor(state.azimuth), `${label}: aria-valuenow соответствует азимуту`, {
+        now: current.attrs.orbitNow,
+        azimuth: state.azimuth,
+      });
+      check(current.attrs.heightValue === String(Math.round(((state.elevation + 55) / 130) * 100)), `${label}: ползунок соответствует высоте`, {
+        value: current.attrs.heightValue,
+        elevation: state.elevation,
+      });
+    }
+    await assertLampMatchesState(tapState, 'после касания ползунка');
+
+    /* --- Перезагрузка: панель закрыта, сцена и свет восстановлены --- */
+    const beforeReloadScene = sceneAfterTap;
+    const beforeReloadState = tapState;
+    await reloadScene(page);
+    const infoReload = await domInfo(page);
+    checkShell(infoReload, LANDSCAPE, 'side');
+    checkClosedFresh(infoReload, { rotated: true });
+    const stateReload = await readState(page);
+    assertState(stateReload, beforeReloadState, 0.001, 'после перезагрузки сохранились поза, масштаб, азимут и высота');
+    const sceneReload = await sceneShot(page);
+    const reloadDiff = await diffShots(beforeReloadScene, sceneReload);
+    check(reloadDiff.diffPixels === 0 && reloadDiff.maxDiff === 0, 'после перезагрузки рендер света совпадает попиксельно', reloadDiff);
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(340);
+    const reopened = await domInfo(page);
+    panelContentChecks(reopened, stateReload);
+    await assertLampMatchesState(stateReload, 'после перезагрузки');
+    check(Math.floor(stateReload.azimuth) === Number(reopened.attrs.orbitNow), 'после перезагрузки схема показывает сохранённый азимут');
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+
+    serialize(section, {
+      orbitDrag: {
+        startAzimuth: 322,
+        endAzimuth: afterDragState.azimuth,
+        sampledDuringDrag: sampled,
+        heightUnchanged: afterDragState.elevation,
+        poseUnchanged: { yaw: afterDragState.yaw, pitch: afterDragState.pitch, zoom: afterDragState.zoom },
+        sceneChangedFraction: dragCmp.interior.changedFraction,
+        silhouetteXor: dragCmp.alpha.xor,
+        screenshot: 'stage6-panel-light-right.png',
+        screenshotBytes: fullAfterDrag.length,
+      },
+      fullCircle: {
+        samples: circleSamples,
+        normalizedSteps,
+        endAzimuth: afterCircleState.azimuth,
+        silhouetteXor: circleCmp.alpha.xor,
+      },
+      keyboardOrbit: {
+        afterLeft: stateAfterLeft.azimuth,
+        afterShiftRight: stateAfterRight.azimuth,
+        afterUp: stateAfterUp.azimuth,
+        ariaText,
+      },
+      height: {
+        low: { elevation: lowState.elevation, value: lowInfo.attrs.heightValue, text: lowInfo.attrs.heightText, sceneBytes: lowScene.length },
+        high: { elevation: highState.elevation, value: highInfo.attrs.heightValue, text: highInfo.attrs.heightText, sceneBytes: highScene.length },
+        afterArrowLeft: stepState.elevation,
+        afterTap: { value: tapValue, elevation: tapState.elevation },
+        lowVsCircle: lowCmp.interior,
+        highVsLow: highLowCmp.interior,
+        highVsTap: tapCmp.interior,
+        silhouetteXor: { low: lowCmp.alpha.xor, high: highLowCmp.alpha.xor, tap: tapCmp.alpha.xor },
+      },
+      reload: {
+        azimuth: stateReload.azimuth,
+        elevation: stateReload.elevation,
+        yaw: stateReload.yaw,
+        pitch: stateReload.pitch,
+        zoom: stateReload.zoom,
+        sceneDiffPixels: reloadDiff.diffPixels,
+        panelClosedAfterReload: infoReload.hidden.panel,
+        hintOpacity: infoReload.attrs.hintOpacity,
+      },
+    });
+    void baseSingle;
+    void baseState;
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 6. Повреждённое и недоступное хранилище                              */
+/* ------------------------------------------------------------------ */
+
+async function sectionStorageRobustness(shared) {
+  const section = '6. Хранилище: сбои и восстановление';
+
+  // Битый JSON.
+  await withSession({ viewport: PORTRAIT, seed: '{это не json' }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, PORTRAIT, 'bottom');
+    checkClosedFresh(info);
+    const scene = await sceneShot(page);
+    const cmp = await diffShots(shared.portraitInitialScene, scene);
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'при битом JSON показывается исходная сцена (совпадает с первым запуском)', cmp);
+    const stateBefore = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(stateBefore === '{это не json', 'до действия битые данные не перезаписаны');
+    await touchDrag(page, { x: 410, y: 440 }, { x: 480, y: 440 }, { steps: 7, hold: 14 });
+    const healed = await readStateAfterSave(page, 360);
+    assertState(
+      healed,
+      {
+        version: 4,
+        yaw: 26 + 70 * 0.32,
+        pitch: -3,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        azimuth: 322,
+        elevation: 36,
+        primaryLight: DEFAULT_STATE.primaryLight,
+        secondLight: null,
+        hasRotated: true,
+      },
+      0.5,
+      'после поворота поверх битых данных',
+    );
+    await reloadScene(page);
+    checkClosedFresh(await domInfo(page), { rotated: true });
+    const restored = await readState(page);
+    assertState(restored, healed, 0.001, 'после перезагрузки сохранённая сцена читается');
+    serialize(section, { corruptJson: { recoveredSceneMatchesDefault: true, healedState: healed } });
+  });
+
+  // Валидный JSON с недопустимыми значениями.
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      seed: { ...DEFAULT_STATE, yaw: 10, pitch: 99, zoom: 5, azimuth: -20, elevation: 200, hasRotated: 'да' },
+    },
+    async ({ page }) => {
+      const info = await domInfo(page);
+      checkShell(info, PORTRAIT, 'bottom');
+      checkClosedFresh(info);
+      const scene = await sceneShot(page);
+      const cmp = await diffShots(shared.portraitInitialScene, scene);
+      check(cmp.diffPixels === 0, 'снимок с выходом за границы отвергается и заменяется исходной сценой', cmp);
+      await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
+      const healed = await readStateAfterSave(page, 360);
+      assertState(
+        healed,
+        {
+          version: 4,
+          yaw: 26 + 40 * 0.32,
+          pitch: -3,
+          zoom: 1,
+          panX: 0,
+          panY: 0,
+          azimuth: 322,
+          elevation: 36,
+          primaryLight: DEFAULT_STATE.primaryLight,
+          secondLight: null,
+          hasRotated: true,
+        },
+        0.5,
+        'после действия сохраняется корректный снимок',
+      );
+      serialize(section, { outOfRange: { recoveredSceneMatchesDefault: true, healedState: healed } });
+    },
+  );
+
+  // Старый снимок версии 1 (один источник): сцена художника сохраняется и переводится в версию 4 (обрубовка по Гудону).
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      seed: { version: 1, yaw: 26, pitch: -3, zoom: 1, azimuth: 322, elevation: 36, hasRotated: true },
+    },
+    async ({ page }) => {
+      const info = await domInfo(page);
+      checkShell(info, PORTRAIT, 'bottom');
+      checkClosedFresh(info, { rotated: true });
+      const scene = await sceneShot(page);
+      const cmp = await diffShots(shared.portraitInitialScene, scene);
+      check(cmp.diffPixels === 0, 'старый снимок версии 1 открывается с прежним светом и кадром', cmp);
+      const before = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      check(JSON.parse(before).version === 1, 'до первого действия старый снимок в хранилище не переписан');
+      await page.locator('#light-trigger').tap();
+      await page.waitForSelector('#app[data-panel="open"]');
+      await page.waitForTimeout(300);
+      const panel = await domInfo(page);
+      check(panel.attrs.lightNumber === '01' && panel.attrs.lamp1State === 'вкл' && panel.attrs.lamp1Selected === 'true', 'старый снимок открывается с одной включённой первой лампой');
+      await page.locator('#light-add').tap();
+      await page.waitForTimeout(360);
+      const migrated = await readState(page);
+      check(migrated.version === 4 && migrated.secondLight !== null, 'после первого действия старый снимок сохраняется уже в версии 4 со второй лампой');
+      check(migrated.subject === 'houdon' && !('hairVisible' in migrated), 'старый снимок версии 1 мигрирует в v4: модель — обрубовка по Гудону, полей волос нет');
+      check(migrated.azimuth === 322 && migrated.elevation === 36 && JSON.stringify(migrated.primaryLight) === JSON.stringify(DEFAULT_STATE.primaryLight), 'при переводе старого снимка свет первой лампы не изменился');
+      serialize(section, { legacyV1: { sceneMatches: true, versionAfterAction: migrated.version, migratedSecond: migrated.secondLight } });
+    },
+  );
+
+  // Хранилище недоступно: getItem/setItem бросают исключения.
+  await withSession({ viewport: PORTRAIT, breakStorage: true }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, PORTRAIT, 'bottom');
+    checkClosedFresh(info);
+    const scene = await sceneShot(page);
+    const cmp = await diffShots(shared.portraitInitialScene, scene);
+    check(cmp.diffPixels === 0, 'при недоступном localStorage сцена всё равно рисуется с исходными параметрами', cmp);
+    await touchDrag(page, { x: 410, y: 440 }, { x: 480, y: 460 }, { steps: 8, hold: 14 });
+    await page.waitForTimeout(360);
+    const after = await domInfo(page);
+    check(after.attrs.hintOpacity < 0.05 && after.attrs.hintAriaHidden === 'true', 'поворот работает и подсказка исчезает без localStorage');
+    const changed = await compareScenes(scene, await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    check(changed.interior.changedFraction > 0.2, 'без localStorage голова реально поворачивается на экране', changed.interior);
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(300);
+    check((await domInfo(page)).visible.panel, 'панель света открывается без localStorage');
+    await page.locator('#light-height').focus();
+    await page.locator('#light-height').press('Home');
+    await page.waitForTimeout(200);
+    const el = await domInfo(page);
+    check(el.attrs.heightValue === '0' && el.attrs.heightText === 'низко, свет снизу', 'ползунок работает без localStorage', el.attrs);
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    serialize(section, { storageUnavailable: { sceneDrawn: true, hintDismissed: true, changedFraction: changed.interior.changedFraction, panelWorks: true } });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 7. Отмена последнего изменения (этап 2)                              */
+/* ------------------------------------------------------------------ */
+
+const AZIMUTH_NAMES = [
+  'спереди',
+  'спереди справа',
+  'справа',
+  'сзади справа',
+  'сзади',
+  'сзади слева',
+  'слева',
+  'спереди слева',
+];
+
+function describeAzimuthText(degrees) {
+  const wrapped = ((degrees % 360) + 360) % 360;
+  return AZIMUTH_NAMES[Math.round(wrapped / 45) % 8];
+}
+
+function describeElevationText(degrees) {
+  if (degrees <= -25) return 'низко, свет снизу';
+  if (degrees < 15) return 'на уровне лица';
+  if (degrees < 50) return 'выше головы';
+  return 'высоко, сверху';
+}
+
+function describeLightText(azimuthDeg, elevationDeg) {
+  return `${describeAzimuthText(azimuthDeg)}, ${describeElevationText(elevationDeg)}`;
+}
+
+/** Один синхронный снимок DOM + localStorage сразу после нажатия (без ожиданий). */
+async function syncSnapshot(page) {
+  return page.evaluate((key) => {
+    const raw = localStorage.getItem(key);
+    const orbit = document.getElementById('orbit');
+    const range = document.getElementById('light-height');
+    const undo = document.getElementById('undo');
+    const app = document.getElementById('app');
+    const toast = document.getElementById('toast');
+    return {
+      raw,
+      state: raw === null ? null : JSON.parse(raw),
+      undoDisabled: undo.disabled,
+      undoAriaDisabled: undo.getAttribute('aria-disabled'),
+      canUndoData: app.dataset.canUndo,
+      mode: app.dataset.mode,
+      panel: app.dataset.panel,
+      panelHidden: document.getElementById('light-panel').hidden,
+      orbitNow: orbit.getAttribute('aria-valuenow'),
+      orbitText: orbit.getAttribute('aria-valuetext'),
+      lamp: document.getElementById('orbit-lamp').getAttribute('transform'),
+      heightValue: range.value,
+      heightText: range.getAttribute('aria-valuetext'),
+      heightFill: range.style.getPropertyValue('--fill'),
+      toastHidden: toast.hidden,
+      toastText: toast.textContent.trim(),
+      liveStatus: document.getElementById('sr-status').textContent.trim(),
+      hintAriaHidden: document.getElementById('hint').getAttribute('aria-hidden'),
+      focus: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
+    };
+  }, KEY);
+}
+
+/**
+ * Ждёт, пока плашка «Изменение отменено» станет видимой: её появление —
+ * анимация 0,16 с, а сама плашка скрывается через UNDO_TOAST_MS = 1800 мс.
+ * Проверки плашки должны сниматься сразу после отмены, до тяжёлых снимков
+ * кадра (полный скриншот + пиксельный дифф на SwiftShader занимают > 1 с).
+ */
+async function waitToastShown(page) {
+  await page.waitForFunction(
+    () => {
+      const toast = document.getElementById('toast');
+      if (!toast || toast.hidden) return false;
+      const style = getComputedStyle(toast);
+      const rect = toast.getBoundingClientRect();
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        Number(style.opacity) >= 0.99 &&
+        rect.width > 0 &&
+        rect.height > 0
+      );
+    },
+    null,
+    { timeout: 1500 },
+  );
+}
+
+/**
+ * Возврат из «Для рисования» касанием «Вернуться». В полном прогоне идёт много
+ * тяжёлых SwiftShader-контекстов, и один синтетический тап под нагрузкой может
+ * не дойти до обработчика. Поэтому ждём конкретное состояние с запасом по
+ * времени, а если режим не сменился — возвращаемся другим путём пользователя:
+ * Enter на сфокусированной «Вернуться» или Escape (оба вызывают exitDrawingMode).
+ */
+async function returnFromDrawing(page) {
+  const modeOf = () => page.evaluate(() => document.getElementById('app').dataset.mode);
+  await page.locator('#drawing-return').tap();
+  try {
+    await page.waitForSelector('#app[data-mode="normal"]', { timeout: 5000 });
+    return;
+  } catch {
+    // Тап не дал перехода — пробуем клавиатуру.
+  }
+  if ((await modeOf()) === 'drawing') {
+    await page.locator('#drawing-return').focus();
+    await page.keyboard.press('Enter');
+    try {
+      await page.waitForSelector('#app[data-mode="normal"]', { timeout: 5000 });
+      return;
+    } catch {
+      // Enter тоже не помог — остаётся Escape.
+    }
+  }
+  if ((await modeOf()) === 'drawing') await page.keyboard.press('Escape');
+  await page.waitForSelector('#app[data-mode="normal"]', { timeout: 60000 });
+}
+
+/** Проверяет, что точка лампы, aria схемы и ползунок синхронны состоянию. */
+function checkPanelSync(snap, expected, label) {
+  const exp = expectedLampTransform(expected.azimuth);
+  const match = String(snap.lamp).match(/translate\(([-\d.]+)\s+([-\d.]+)\)/);
+  check(!!match, `${label}: у точки-лампы есть координаты`, { lamp: snap.lamp });
+  const xy = match.slice(1, 3).map(Number);
+  assertNear(xy[0], exp.x, 0.12, `${label}: точка-лампа по x соответствует азимуту ${round(expected.azimuth)}°`);
+  assertNear(xy[1], exp.y, 0.12, `${label}: точка-лампа по y соответствует азимуту ${round(expected.azimuth)}°`);
+  check(Number(snap.orbitNow) === Math.floor(expected.azimuth), `${label}: aria-valuenow схемы = ${Math.floor(expected.azimuth)}`, {
+    now: snap.orbitNow,
+  });
+  check(snap.orbitText === describeLightText(expected.azimuth, expected.elevation), `${label}: aria-valuetext схемы обновлён`, {
+    text: snap.orbitText,
+    expected: describeLightText(expected.azimuth, expected.elevation),
+  });
+  const expectedValue = Math.round(((expected.elevation + 55) / 130) * 100);
+  check(snap.heightValue === String(expectedValue), `${label}: ползунок высоты = ${expectedValue}`, {
+    value: snap.heightValue,
+    elevation: expected.elevation,
+  });
+  check(snap.heightFill === `${expectedValue}%`, `${label}: заливка ползунка = ${expectedValue}%`, { fill: snap.heightFill });
+  check(snap.heightText === describeElevationText(expected.elevation), `${label}: aria-valuetext ползунка обновлён`, {
+    text: snap.heightText,
+  });
+}
+
+async function sectionUndo(shared) {
+  const section = '7. Отмена последнего изменения';
+
+  /* --- A. Портрет: шаги клавиатуры на схеме, только последний, обратная связь --- */
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const info0 = await domInfo(page);
+    checkClosedFresh(info0);
+    const scene0 = await sceneShot(page);
+    check((await readState(page)) === null, 'отмена: до действий localStorage пуст');
+    check(
+      info0.attrs.undoDisabled === true && info0.attrs.undoAriaDisabled === 'true' && info0.attrs.undoAriaLabel.includes('Отменить'),
+      'история пуста: «Отменить» disabled, aria-disabled="true", имя «Отменить последнее изменение»',
+    );
+    check(info0.attrs.liveRole === 'status' && info0.attrs.liveStatus === '', 'live-регион для озвучки пуст до первого сообщения');
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await waitPanelOpaque(page);
+    const open0 = await domInfo(page);
+    panelContentChecks(open0, DEFAULT_STATE);
+    check(open0.attrs.undoDisabled === true, 'открытие панели не создаёт шаг истории: «Отменить» всё ещё disabled');
+
+    await page.locator('#orbit').focus();
+    check((await domInfo(page)).activeElement === 'orbit', 'схема света в фокусе');
+
+    // Шаг 1: ArrowRight → азимут 327°.
+    await page.locator('#orbit').press('ArrowRight');
+    await page.waitForTimeout(60);
+    const st1 = await readStateAfterSave(page, 280);
+    assertNear(st1.azimuth, 327, 0.01, 'ArrowRight: азимут 322°→327°');
+    const info1 = await domInfo(page);
+    check(info1.attrs.undoDisabled === false && info1.attrs.undoAriaDisabled === 'false' && info1.app.canUndo === 'true', 'после первого изменения «Отменить» стала доступна (disabled снят, aria обновлена)');
+    check(
+      parseRgb(info1.attrs.undoIconStroke).join(',') === '56,189,248',
+      'у доступной «Отменить» контурная иконка подсвечена акцентом #38BDF8',
+      { stroke: info1.attrs.undoIconStroke },
+    );
+    const scene1 = await sceneShot(page);
+
+    // Шаг 2: Shift+ArrowRight → азимут 342°.
+    await page.locator('#orbit').press('Shift+ArrowRight');
+    const st2 = await readStateAfterSave(page, 280);
+    assertNear(st2.azimuth, 342, 0.01, 'Shift+ArrowRight: азимут 327°→342°');
+    check((await domInfo(page)).attrs.undoDisabled === false, 'после второго шага «Отменить» по-прежнему доступна');
+
+    // Отмена №1 — снимается только последний шаг (342°→327°).
+    await page.locator('#undo').tap();
+    let snap = await syncSnapshot(page);
+    assertNear(snap.state.azimuth, 327, 0.01, 'первая отмена СРАЗУ (без ожидания сохранения) вернула азимут 327°');
+    check(snap.undoDisabled === false && snap.undoAriaDisabled === 'false' && snap.canUndoData === 'true', 'после первой отмены в истории ещё есть шаг: кнопка доступна');
+    check(snap.panel === 'open' && snap.panelHidden === false, 'отмена при открытой панели не закрывает панель');
+    checkPanelSync(snap, snap.state, 'после первой отмены');
+    // Синхронный снимок сразу после тапа (до любых ожиданий и скриншотов): плашка уже включена.
+    check(
+      snap.toastHidden === false && snap.toastText === 'Изменение отменено',
+      'сразу после отмены (синхронный снимок, до любых ожиданий) плашка включена с текстом «Изменение отменено»',
+      { hidden: snap.toastHidden, text: snap.toastText },
+    );
+    // Плашку и озвучку снимаем до тяжёлых снимков кадра: плашка живёт 1,8 с,
+    // а скриншот с пиксельным диффом может занять больше секунды.
+    await waitToastShown(page);
+    const afterUndo1 = await domInfo(page);
+    check(afterUndo1.visible.toast === true && afterUndo1.attrs.toastText === 'Изменение отменено', 'после отмены показана неназойливая плашка «Изменение отменено»', { text: afterUndo1.attrs.toastText });
+    check(afterUndo1.attrs.liveStatus === 'Изменение отменено', 'VoiceOver получает «Изменение отменено» через role="status"', { live: afterUndo1.attrs.liveStatus });
+    check(afterUndo1.attrs.toastAriaHidden === 'true', 'визуальная плашка скрыта от VoiceOver (не дублирует озвучку)');
+    check(afterUndo1.activeElement !== 'undo' || afterUndo1.attrs.undoDisabled === false, 'фокус не потерян на отключённой кнопке после отмены', { active: afterUndo1.activeElement });
+    check(afterUndo1.visible.panel && afterUndo1.activeElement !== null, 'после отмены фокус остаётся на видимом элементе', { active: afterUndo1.activeElement });
+    await waitFrames(page, 2);
+    const cmp1 = await diffShots(scene1, await sceneShot(page));
+    check(cmp1.diffPixels === 0 && cmp1.maxDiff === 0, 'после первой отмены 3D-кадр совпал с кадром после первого шага (0 отличий)', cmp1);
+
+    // Отмена №2 — возврат к исходной сцене; история пуста → кнопка снова disabled.
+    await page.locator('#undo').tap();
+    snap = await syncSnapshot(page);
+    check(
+      snap.state.azimuth === DEFAULT_STATE.azimuth && snap.undoDisabled === true && snap.undoAriaDisabled === 'true' && snap.canUndoData === 'false',
+      'вторая отмена синхронно вернула 322°, снова сделала «Отменить» disabled + aria-disabled="true"',
+    );
+    checkPanelSync(snap, DEFAULT_STATE, 'после второй отмены');
+    check(snap.focus !== 'undo', 'после последней отмены фокус не остаётся на отключённой кнопке «Отменить»', { focus: snap.focus });
+    await page.waitForTimeout(80);
+    snap = await syncSnapshot(page);
+    check(snap.liveStatus === 'Изменение отменено', 'после второй отмены озвучка снова срабатывает (текст переустановлен)', { live: snap.liveStatus });
+    await waitFrames(page, 2);
+    const cmp2 = await diffShots(scene0, await sceneShot(page));
+    check(cmp2.diffPixels === 0 && cmp2.maxDiff === 0, 'после отмены всех шагов 3D-кадр совпал с исходным (0 отличий)', cmp2);
+    assertState(snap.state, DEFAULT_STATE, 0.001, 'localStorage после двух отмен');
+    check(snap.state.hasRotated === false && snap.state.yaw === 26 && snap.state.zoom === 1, 'отмена света не тронула позу, масштаб и подсказку');
+
+    // Ctrl+Z при пустой истории — без эффекта; панель по-прежнему открыта.
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(80);
+    snap = await syncSnapshot(page);
+    assertNear(snap.state.azimuth, 322, 0.001, 'Ctrl+Z при пустой истории ничего не меняет');
+    check(snap.undoDisabled === true && snap.panel === 'open', 'Ctrl+Z при пустой истории не включает кнопку и не закрывает панель');
+
+    // Плашка исчезает сама.
+    await page.waitForTimeout(1900);
+    const late = await domInfo(page);
+    check(late.visible.toast === false && late.hidden.toast === true, 'плашка «Изменение отменено» исчезает сама через ~1.8 с', { toast: late.rects.toast });
+
+    // Закрытие панели после отмен ничего не меняет и не добавляет шагов.
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(320);
+    const closed = await domInfo(page);
+    checkClosedFresh(closed, { rotated: false, canUndo: false });
+    check(closed.activeElement === 'light-trigger', 'после «Готово» фокус на «Свет»');
+    const cmpClosed = await diffShots(scene0, await sceneShot(page));
+    check(cmpClosed.diffPixels === 0, 'открытие/закрытие панели вокруг отмен не изменили 3D-кадр', cmpClosed);
+
+    record(section, 'keyboard', {
+      step1: st1.azimuth,
+      step2: st2.azimuth,
+      afterUndo1: snap.state.azimuth,
+      undo1SceneDiff: cmp1.diffPixels,
+      undo2SceneDiff: cmp2.diffPixels,
+      liveStatus: afterUndo1.attrs.liveStatus,
+      toastText: afterUndo1.attrs.toastText,
+      finalState: snap.state,
+    });
+  });
+
+  /* --- B. Альбом: жест лампы и перетаскивание ползунка — по одному шагу; Ctrl+Z/⌘Z --- */
+  const seed = frontState({ azimuth: 322, elevation: 36 });
+  await withSession({ viewport: LANDSCAPE, seed }, async ({ page }) => {
+    const info0 = await domInfo(page);
+    checkShell(info0, LANDSCAPE, 'side');
+    checkClosedFresh(info0, { rotated: true, canUndo: false });
+    const sceneBase = await sceneShot(page);
+    const baseSingle = await analyzeSingle(sceneBase, LANDSCAPE.width, LANDSCAPE.height);
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await waitPanelOpaque(page);
+    const open0 = await domInfo(page);
+    panelContentChecks(open0, seed);
+
+    // --- Ведение лампы по кругу 322° → 45° одним жестом ---
+    const cdpSession = await newCdp(page);
+    const touch = makeTouch(cdpSession);
+    const start = await orbitPoint(page, 322);
+    await touch.start([{ x: start.x, y: start.y, id: 1 }]);
+    for (let i = 1; i <= 14; i += 1) {
+      await wait(16);
+      const az = 322 + (((45 - 322 + 360) % 360) * i) / 14;
+      const p = await orbitPoint(page, az % 360);
+      await touch.move([{ x: p.x, y: p.y, id: 1 }]);
+    }
+    await wait(16);
+    await touch.end([]);
+    await cdpSession.detach();
+    const afterOrbit = await readStateAfterSave(page, 320);
+    assertNear(afterOrbit.azimuth, 45, 1.5, 'ведение лампы по кругу выставило азимут ≈45°');
+    await page.waitForTimeout(60);
+    const doneOrbit = await domInfo(page);
+    check(doneOrbit.attrs.undoDisabled === false && doneOrbit.attrs.undoAriaDisabled === 'false', 'после ведения лампы «Отменить» доступна');
+    check(parseRgb(doneOrbit.attrs.undoIconStroke).join(',') === '56,189,248', 'у доступной «Отменить» иконка — акцент #38BDF8');
+    await waitFrames(page, 2);
+    const sceneOrbit = await sceneShot(page);
+    check((await diffShots(sceneBase, sceneOrbit)).diffPixels > 0, 'ведение лампы действительно изменило рендер');
+
+    // Отмена одним нажатием — весь жест лампы один шаг.
+    await page.locator('#undo').tap();
+    let snap = await syncSnapshot(page);
+    assertNear(snap.state.azimuth, 322, 0.001, 'одна отмена вернула азимут 322° (весь жест лампы — один шаг)');
+    check(snap.undoDisabled === true && snap.undoAriaDisabled === 'true' && snap.canUndoData === 'false', 'после отмены жеста лампы история пуста: «Отменить» disabled + aria');
+    check(snap.panel === 'open', 'панель осталась открыта после отмены');
+    checkPanelSync(snap, seed, 'отмена жеста лампы');
+    check(
+      snap.toastHidden === false && snap.toastText === 'Изменение отменено',
+      'в альбоме сразу после отмены (синхронный снимок, до любых ожиданий) плашка включена с текстом «Изменение отменено»',
+      { hidden: snap.toastHidden, text: snap.toastText },
+    );
+    // Сначала снимаем плашку (она живёт 1,8 с), и только потом делаем тяжёлые снимки кадра.
+    await waitToastShown(page);
+    const toastInfo = await domInfo(page);
+    check(toastInfo.visible.toast === true && toastInfo.attrs.toastText === 'Изменение отменено', 'в альбоме после отмены видна плашка «Изменение отменено»');
+    check(!overlapsSilhouette(toastInfo.rects.toast, baseSingle.alpha.bboxCss), 'плашка отмены не перекрывает голову в альбоме', { toast: toastInfo.rects.toast, silhouette: baseSingle.alpha.bboxCss });
+    await waitFrames(page, 2);
+    const cmpOrbitUndo = await diffShots(sceneBase, await sceneShot(page));
+    check(cmpOrbitUndo.diffPixels === 0 && cmpOrbitUndo.maxDiff === 0, 'отмена ведения лампы вернула 3D-кадр к исходному (0 отличий)', cmpOrbitUndo);
+
+    // --- Ползунок высоты: перетаскивание пальцем из 70% в 30% ---
+    await page.evaluate(() => {
+      window.__heightInputs = 0;
+      const range = document.getElementById('light-height');
+      range.addEventListener('input', () => {
+        window.__heightInputs += 1;
+      });
+    });
+    const slider = (await domInfo(page)).rects.height;
+    const sliderY = slider.top + slider.height / 2;
+    await touchDrag(
+      page,
+      { x: slider.left + slider.width * 0.7, y: sliderY },
+      { x: slider.left + slider.width * 0.3, y: sliderY },
+      { steps: 12, hold: 16 },
+    );
+    const inputsCount = await page.evaluate(() => window.__heightInputs);
+    check(inputsCount >= 3, 'перетаскивание ползунка высоты породило несколько input-событий', { inputsCount });
+    await page.waitForTimeout(100);
+    const afterHeight = await readStateAfterSave(page, 300);
+    check(afterHeight.elevation !== seed.elevation && afterHeight.elevation < 20, 'перетаскивание ползунка изменило высоту света в сторону низа', {
+      before: seed.elevation,
+      after: afterHeight.elevation,
+    });
+    assertNear(afterHeight.azimuth, 322, 0.001, 'ползунок не изменил азимут');
+    check(afterHeight.yaw === 0 && afterHeight.pitch === 0 && afterHeight.zoom === 1, 'ползунок не изменил позу и масштаб');
+    await waitFrames(page, 2);
+    const sceneHeight = await sceneShot(page);
+    check((await diffShots(sceneBase, sceneHeight)).diffPixels > 0, 'перетаскивание ползунка реально изменило рендер');
+    check((await domInfo(page)).attrs.undoDisabled === false, 'после перетаскивания ползунка «Отменить» доступна');
+
+    await page.locator('#undo').tap();
+    snap = await syncSnapshot(page);
+    assertNear(snap.state.elevation, 36, 0.001, 'одна отмена вернула высоту 36° (весь жест ползунка — один шаг)');
+    check(snap.undoDisabled === true && snap.undoAriaDisabled === 'true', 'после отмены высоты история пуста: «Отменить» disabled');
+    checkPanelSync(snap, seed, 'отмена перетаскивания ползунка');
+    await waitFrames(page, 2);
+    const cmpHeightUndo = await diffShots(sceneBase, await sceneShot(page));
+    check(cmpHeightUndo.diffPixels === 0 && cmpHeightUndo.maxDiff === 0, 'отмена высоты вернула 3D-кадр к исходному (0 отличий)', cmpHeightUndo);
+
+    // --- Ctrl+Z / ⌘Z: игнорируется в поле ввода, Shift+Ctrl+Z (Redo) не отменяет, вне поля — отменяет ---
+    await page.locator('#orbit').focus();
+    await page.locator('#orbit').press('ArrowRight');
+    await page.waitForTimeout(60);
+    const afterKey = await readStateAfterSave(page, 260);
+    assertNear(afterKey.azimuth, 327, 0.01, 'ArrowRight на схеме: 322°→327°');
+    check((await domInfo(page)).attrs.undoDisabled === false, 'клавиатурный шаг схемы доступен для отмены');
+
+    await page.locator('#light-height').focus();
+    check((await domInfo(page)).activeElement === 'light-height', 'ползунок в фокусе перед Ctrl+Z');
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(80);
+    let mid = await readState(page);
+    assertNear(mid.azimuth, 327, 0.001, 'Ctrl+Z внутри поля ввода игнорируется (азимут остался 327°)');
+    check((await domInfo(page)).attrs.undoDisabled === false, 'игнорированный Ctrl+Z не изменил историю');
+
+    await page.locator('#orbit').focus();
+    await page.keyboard.press('Control+Shift+z');
+    await page.waitForTimeout(60);
+    mid = await readState(page);
+    assertNear(mid.azimuth, 327, 0.001, 'Ctrl+Shift+Z (Redo) ничего не делает — Redo не добавлен');
+    check((await domInfo(page)).attrs.undoDisabled === false, 'после Ctrl+Shift+Z шаг истории на месте');
+
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(60);
+    snap = await syncSnapshot(page);
+    assertNear(snap.state.azimuth, 322, 0.001, 'Ctrl+Z вне поля ввода синхронно отменил шаг клавиатуры (327°→322°)');
+    check(snap.undoDisabled === true, 'после Ctrl+Z история пуста');
+
+    await page.locator('#orbit').press('ArrowLeft');
+    await page.waitForTimeout(60);
+    const afterLeft = await readStateAfterSave(page, 260);
+    assertNear(afterLeft.azimuth, 317, 0.01, 'ArrowLeft: 322°→317°');
+    await page.locator('#orbit').focus();
+    await page.keyboard.press('Meta+z');
+    await page.waitForTimeout(60);
+    snap = await syncSnapshot(page);
+    assertNear(snap.state.azimuth, 322, 0.001, 'Meta+Z (⌘Z) синхронно отменил шаг (317°→322°)');
+    check(snap.undoDisabled === true, 'после ⌘Z история пуста');
+
+    // Активация «Отменить» с клавиатуры (Enter): после последнего шага фокус переходит на следующую кнопку.
+    await page.locator('#orbit').focus();
+    await page.locator('#orbit').press('ArrowRight');
+    await page.waitForTimeout(60);
+    const beforeKbUndo = await readStateAfterSave(page, 260);
+    assertNear(beforeKbUndo.azimuth, 327, 0.01, 'ArrowRight: 322°→327° (перед отменой с клавиатуры)');
+    await page.locator('#undo').focus();
+    check((await domInfo(page)).activeElement === 'undo', '«Отменить» получает фокус с клавиатуры');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(60);
+    snap = await syncSnapshot(page);
+    assertNear(snap.state.azimuth, 322, 0.001, 'Enter на «Отменить» синхронно отменил шаг (327°→322°)');
+    check(snap.undoDisabled === true && snap.focus === 'drawing-start', 'после последней отмены с клавиатуры фокус переведён с отключённой «Отменить» на «Для рисования»', { focus: snap.focus });
+
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(200);
+
+    record(section, 'panelGestures', {
+      orbitEndAzimuth: afterOrbit.azimuth,
+      orbitUndoDiffPixels: cmpOrbitUndo.diffPixels,
+      heightInputs: inputsCount,
+      heightBefore: seed.elevation,
+      heightAfter: afterHeight.elevation,
+      heightUndoDiffPixels: cmpHeightUndo.diffPixels,
+      toastRect: toastInfo.rects.toast,
+      keyboardUndo: true,
+      metaUndo: true,
+    });
+  });
+
+  /* --- C. Колесо: серия = один шаг, закрывается перед другим действием; reload очищает историю --- */
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const info0 = await domInfo(page);
+    checkClosedFresh(info0);
+    const scene0 = await sceneShot(page);
+    // Четыре wheel-события подряд за 35 мс каждое (синтетические, чтобы не зависеть от скорости
+    // headless-браузера): именно такая серия должна стать одним шагом истории.
+    await page.evaluate(() => {
+      window.__wheelTimestamps = [];
+      const canvas = document.getElementById('scene');
+      const fire = (index) => {
+        window.__wheelTimestamps.push(performance.now());
+        canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -60, deltaMode: 0, bubbles: true, cancelable: true }));
+        if (index < 3) setTimeout(() => fire(index + 1), 35);
+      };
+      fire(0);
+    });
+    await page.waitForTimeout(35 * 3 + 420); // пауза больше WHEEL_GROUP_MS закрывает серию
+    const wheelGap = await page.evaluate(() => {
+      const list = window.__wheelTimestamps;
+      return list.length === 4 ? Math.max(...list.slice(1).map((value, i) => value - list[i])) : null;
+    });
+    check(wheelGap !== null && wheelGap < 300, 'четыре wheel-события уложились в окно группировки (< 300 мс)', { wheelGap });
+    const afterWheel = await readStateAfterSave(page, 60);
+    check(afterWheel !== null && afterWheel.zoom > 1.3, 'серия из четырёх wheel-событий приблизила голову', { zoom: afterWheel && afterWheel.zoom });
+    const infoWheel = await domInfo(page);
+    check(infoWheel.attrs.undoDisabled === false, 'после серии колеса «Отменить» доступна');
+    check(infoWheel.attrs.hintOpacity > 0.95, 'колесо не считается первым поворотом: подсказка осталась видна');
+    const wheelState = { ...afterWheel };
+
+    await page.locator('#undo').tap();
+    let snap = await syncSnapshot(page);
+    check(
+      snap.state.zoom === 1 && snap.undoDisabled === true && snap.undoAriaDisabled === 'true' && snap.canUndoData === 'false',
+      'одна отмена вернула масштаб 1 и опустошила историю: вся серия колеса — один шаг',
+      { zoom: snap.state.zoom, disabled: snap.undoDisabled },
+    );
+    check(snap.state.yaw === 26 && snap.state.pitch === -3 && snap.state.azimuth === 322 && snap.state.elevation === 36, 'отмена колеса не тронула другие параметры');
+    await waitFrames(page, 2);
+    let cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'отмена серии колеса вернула 3D-кадр к исходному (0 отличий)', cmp);
+
+    // Серия колеса должна быть закрыта перед следующим (клавиатурным) действием, а не слиться с ним.
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(280);
+    // Колесо и следующий шаг клавиатуры — в одном задании JS, без паузы между ними:
+    // серия колеса обязана закрыться перед дискретным шагом, а не слиться с ним.
+    const t0 = await page.evaluate(() => {
+      const canvas = document.getElementById('scene');
+      const orbit = document.getElementById('orbit');
+      orbit.focus();
+      const before = performance.now();
+      canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -90, deltaMode: 0, bubbles: true, cancelable: true }));
+      orbit.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      return before;
+    });
+    void t0;
+    await page.waitForTimeout(480);
+    const combo = await readStateAfterSave(page, 60);
+    check(combo.zoom > 1.05 && Math.abs(combo.azimuth - 327) < 0.01, 'колесо и стрелка схемы оба применились к сцене', {
+      zoom: combo.zoom,
+      azimuth: combo.azimuth,
+    });
+    await page.locator('#undo').tap();
+    snap = await syncSnapshot(page);
+    check(
+      Math.abs(snap.state.azimuth - 322) < 0.01 && Math.abs(snap.state.zoom - combo.zoom) < 0.0001,
+      'первая отмена сняла только шаг клавиатуры (азимут 322°, масштаб колеса сохранён)',
+      { azimuth: snap.state.azimuth, zoom: snap.state.zoom, comboZoom: combo.zoom },
+    );
+    check(snap.undoDisabled === false, 'после первой отмены остался шаг колеса — кнопка доступна');
+    checkPanelSync(snap, snap.state, 'после отмены шага клавиатуры (колесо сохранено)');
+    await page.locator('#undo').tap();
+    snap = await syncSnapshot(page);
+    check(snap.state.zoom === 1 && snap.state.azimuth === 322 && snap.undoDisabled === true, 'вторая отмена вернула масштаб колеса (zoom 1), история пуста');
+
+    // Reload: сцена сохраняется, история в памяти пуста → Undo снова disabled, Ctrl+Z ничего не делает.
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(220);
+    await page.mouse.move(410, 440);
+    await page.mouse.wheel(0, -110);
+    await page.waitForTimeout(420);
+    const beforeReload = await readStateAfterSave(page, 60);
+    check(beforeReload.zoom > 1.05, 'перед перезагрузкой масштаб изменён колесом', { zoom: beforeReload.zoom });
+    await waitFrames(page, 2);
+    const sceneBeforeReload = await sceneShot(page);
+    await reloadScene(page);
+    const afterReloadInfo = await domInfo(page);
+    check(afterReloadInfo.app.mode === 'normal', 'после перезагрузки — обычный режим');
+    check(
+      afterReloadInfo.attrs.undoDisabled === true && afterReloadInfo.attrs.undoAriaDisabled === 'true' && afterReloadInfo.app.canUndo === 'false',
+      'после перезагрузки история пуста: «Отменить» снова disabled',
+    );
+    const afterReloadState = await readState(page);
+    assertState(afterReloadState, beforeReload, 0.001, 'после перезагрузки сохранённая сцена с масштабом на месте');
+    const cmpReload = await diffShots(sceneBeforeReload, await sceneShot(page));
+    check(cmpReload.diffPixels === 0 && cmpReload.maxDiff === 0, 'после перезагрузки кадр совпал попиксельно', cmpReload);
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(80);
+    const afterCtrl = await readState(page);
+    assertState(afterCtrl, beforeReload, 0.001, 'Ctrl+Z после перезагрузки ничего не отменяет (истории нет)');
+    const afterReloadDom = await domInfo(page);
+    check(afterReloadDom.attrs.undoDisabled === true, 'после перезагрузки и Ctrl+Z кнопка остаётся disabled');
+    checkClosedFresh(afterReloadDom, { rotated: false, canUndo: false });
+
+    record(section, 'wheel', {
+      zoomAfterSeries: wheelState.zoom,
+      seriesUndoDiffPixels: cmp.diffPixels,
+      comboZoom: combo.zoom,
+      afterReloadDisabled: afterReloadInfo.attrs.undoDisabled,
+      reloadDiffPixels: cmpReload.diffPixels,
+    });
+  });
+
+  serialize(section, {
+    ...metrics.sections[section].keyboard,
+    panelGestures: metrics.sections[section].panelGestures,
+    wheel: metrics.sections[section].wheel,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 8. Режим «Для рисования» (этап 2)                                   */
+/* ------------------------------------------------------------------ */
+
+/** Проверки режима «Для рисования»: на экране только «Вернуться», всё остальное скрыто. */
+function checkDrawingUi(info, viewport, label = '', expectFocus = true) {
+  check(info.app.mode === 'drawing', `${label}data-mode="drawing"`);
+  check(
+    info.visibleControls.length === 1 && info.visibleControls[0] === 'drawing-return',
+    `${label}в режиме рисования виден ровно один элемент управления — «Вернуться»`,
+    { visibleControls: info.visibleControls },
+  );
+  check(info.visible.undo === false && info.hidden.undo === true, `${label}«Отменить» скрыта`);
+  check(info.visible.drawingStart === false && info.hidden.drawingStart === true, `${label}«Для рисования» скрыта`);
+  check(info.visible.photoSave === false && info.hidden.photoSave === true, `${label}«В Фото» скрыта`);
+  check(info.visible.trigger === false && info.hidden.trigger === true, `${label}«Свет» скрыта`);
+  check(info.hidden.topControls === true && info.visible.topControls === false, `${label}верхняя группа кнопок скрыта`);
+  check(info.visible.panel === false && info.hidden.panel === true, `${label}панель света скрыта`);
+  check(info.visible.hint === false && info.attrs.hintAriaHidden === 'true', `${label}подсказка скрыта`);
+  check(info.hidden.drawingLayer === false && info.visible.drawingLayer === true, `${label}слой рисования виден`);
+  check(
+    info.visible.drawingReturn === true && info.visible.loading === false && info.visible.fatal === false,
+    `${label}видна только кнопка «Вернуться» (без загрузки и ошибок)`,
+  );
+  check(
+    info.attrs.drawingReturnText === 'Вернуться' &&
+      typeof info.attrs.drawingReturnAriaLabel === 'string' &&
+      info.attrs.drawingReturnAriaLabel.includes('Вернуться'),
+    `${label}кнопка «Вернуться» подписана и имеет aria-label`,
+    info.attrs.drawingReturnAriaLabel,
+  );
+  check(info.attrs.drawingReturnHasIcon && info.attrs.drawingReturnLabelInside, `${label}у «Вернуться» есть контурная иконка, подпись целиком внутри`);
+  check(
+    info.attrs.canvasLabel.includes('заблокирован') && info.attrs.canvasLabel.includes('Вернуться'),
+    `${label}из подписи сцены VoiceOver узнаёт, что кадр заблокирован и как вернуться`,
+    { label: info.attrs.canvasLabel },
+  );
+  check(
+    info.attrs.liveStatus.includes('Режим для рисования') && info.attrs.liveStatus.includes('заблокирован'),
+    `${label}объявление режима озвучивается через role="status"`,
+    { live: info.attrs.liveStatus },
+  );
+  const ret = info.rects.drawingReturn;
+  check(ret && ret.width >= 44 && ret.height >= 44, `${label}«Вернуться» — крупная зона нажатия (≥ 44×44)`, ret);
+  check(
+    ret.left >= 8 && ret.top >= 8 && ret.right <= viewport.width - 8 && ret.bottom <= viewport.height - 8,
+    `${label}«Вернуться» у края экрана с отступом и целиком видна`,
+    ret,
+  );
+  check(
+    info.focusables.length === 1 && info.focusables[0] === 'drawing-return',
+    `${label}единственный доступный с клавиатуры элемент — «Вернуться»`,
+    { focusables: info.focusables },
+  );
+  if (expectFocus) {
+    check(info.activeElement === 'drawing-return', `${label}фокус на «Вернуться»`, { active: info.activeElement });
+  } else {
+    check(
+      info.activeElement === 'drawing-return' || info.activeElement === 'BODY',
+      `${label}фокус не попал на скрытый элемент управления`,
+      { active: info.activeElement },
+    );
+  }
+  check(
+    info.viewport.scrollX === 0 && info.viewport.scrollY === 0 && info.viewport.scale === 1,
+    `${label}страница не прокручена и не масштабирована`,
+    info.viewport,
+  );
+  check(
+    info.overflowing.length === 0 && info.controlsOutOfViewport.length === 0,
+    `${label}подпись «Вернуться» не обрезана, кнопка внутри окна`,
+    { overflowing: info.overflowing },
+  );
+  const bg = parseRgb(info.attrs.returnBg);
+  const fg = parseRgb(info.attrs.returnColor);
+  check(bg[0] === 56 && bg[1] === 189 && bg[2] === 248, `${label}«Вернуться» залита акцентом #38BDF8`, { bg });
+  check(fg[0] < 40 && fg[1] < 40 && fg[2] < 50, `${label}текст «Вернуться» тёмный`, { fg });
+  check(contrastRatio(fg, bg) >= 7, `${label}контраст текста «Вернуться» ≥ 7:1`, { ratio: +contrastRatio(fg, bg).toFixed(2) });
+  check(
+    parseRgb(info.attrs.returnIconStroke).join(',') === fg.join(','),
+    `${label}иконка «Вернуться» цвета текста (контрастна на голубой кнопке)`,
+    { stroke: info.attrs.returnIconStroke },
+  );
+  // В обычном режиме поверх кадра нет других подписей: только «Вернуться» и текст live-региона для VoiceOver.
+  const visibleText = info.attrs.liveStatus ? info.bodyText.replace(info.attrs.liveStatus, '').trim() : info.bodyText;
+  check(visibleText === 'Вернуться', `${label}видимый текст в режиме рисования — только «Вернуться»`, { text: visibleText });
+}
+
+async function sectionDrawingMode(shared) {
+  const section = '8. Режим «Для рисования»';
+
+  /* --- A. Портрет: Tab/Enter/Space, блокировка drag/pinch/wheel/клавиш, повторный вход, reload --- */
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const info0 = await domInfo(page);
+    checkClosedFresh(info0);
+    const scene0 = await sceneShot(page);
+    const full0 = await fullShot(page);
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(raw0 === null, 'до входа в «Для рисования» localStorage пуст');
+
+    // Клавиатурный доступ: Tab → «Для рисования» (disabled «Отменить» пропущена), Enter → вход, Space → выход.
+    await page.keyboard.press('Tab');
+    let kbInfo = await domInfo(page);
+    check(kbInfo.activeElement === 'drawing-start', 'Tab с клавиатуры попадает на «Для рисования» (disabled «Отменить» пропущена)', { active: kbInfo.activeElement });
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(140);
+    checkDrawingUi(await domInfo(page), PORTRAIT, 'клавиатурный вход: ');
+    let cmpScene = await diffShots(scene0, await sceneShot(page));
+    check(cmpScene.diffPixels === 0 && cmpScene.maxDiff === 0, 'вход с клавиатуры (Enter): 3D-кадр не изменился ни на пиксель', cmpScene);
+    await page.keyboard.press('Space');
+    await page.waitForSelector('#app[data-mode="normal"]');
+    await page.waitForTimeout(200);
+    let outInfo = await domInfo(page);
+    checkClosedFresh(outInfo, { rotated: false, canUndo: false });
+    check(outInfo.activeElement === 'drawing-start', 'после выхода по Space фокус возвращается на «Для рисования»', { active: outInfo.activeElement });
+    cmpScene = await diffShots(scene0, await sceneShot(page));
+    check(cmpScene.diffPixels === 0, 'выход с клавиатуры (Space): кадр тот же', cmpScene);
+
+    // Вход касанием из обычного режима (панель закрыта, подсказка видна).
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(160);
+    const drawInfo = await domInfo(page);
+    checkDrawingUi(drawInfo, PORTRAIT, '');
+    const drawingFull = await fullShot(page, 'stage6-05-drawing-portrait.png');
+    let cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'вход в «Для рисования»: 3D-кадр попиксельно тот же, что до входа', cmp);
+    const outside = await diffOutside(full0, drawingFull, PORTRAIT.width, PORTRAIT.height, controlExclusions([info0, drawInfo]));
+    // Сам 3D-кадр (canvas) выше сверен попиксельно с 0 отличий. В полном снимке страницы
+    // Chromium иногда перерисовывает градиент фона с разницей ±1 уровень на дизеринге —
+    // это не изменение кадра, поэтому здесь допускается только такой шум композитинга.
+    check(
+      outside.outsideMaxDiff <= 1,
+      'вход в «Для рисования»: вне элементов управления кадр страницы тот же (отличия не больше ±1 уровня дизеринга, 3D-кадр — ровно 0)',
+      outside,
+    );
+    const rawDrawing = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(rawDrawing === raw0, 'вход в «Для рисования» не создаёт и не меняет сохранение сцены');
+
+    // Попытки управлять сценой внутри режима: drag, pinch, колесо, клавиатура — всё игнорируется.
+    await touchDrag(page, { x: 410, y: 440 }, { x: 570, y: 480 }, { steps: 12, hold: 14 });
+    await page.waitForTimeout(140);
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'drag пальцем в «Для рисования» не меняет кадр (0 отличий)', cmp);
+    await touchPinch(page, { x: 332, y: 520 }, { x: 492, y: 520 }, { x: 250, y: 500 }, { x: 570, y: 550 }, { steps: 10, hold: 14 });
+    await page.waitForTimeout(140);
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'pinch в «Для рисования» не меняет масштаб и кадр (0 отличий)', cmp);
+    await page.mouse.move(410, 440);
+    await page.mouse.wheel(0, -500);
+    await page.waitForTimeout(360);
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'колесо в «Для рисования» не меняет кадр (0 отличий)', cmp);
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Control+z', 'Meta+z']) {
+      await page.keyboard.press(key);
+    }
+    await page.waitForTimeout(140);
+    const afterKeys = await domInfo(page);
+    checkDrawingUi(afterKeys, PORTRAIT, 'после попыток ввода: ', false);
+    // Tab в режиме рисования может уйти из документа, но не попадает на скрытые элементы;
+    // первый же Tab с тела страницы возвращает фокус на единственную доступную кнопку.
+    if (afterKeys.activeElement === 'BODY') await page.keyboard.press('Tab');
+    const afterTab = await domInfo(page);
+    check(
+      afterTab.activeElement === 'drawing-return' || afterTab.activeElement === 'BODY',
+      'Tab в режиме рисования не попадает на скрытые элементы управления',
+      { active: afterTab.activeElement },
+    );
+    if (afterTab.activeElement === 'BODY') {
+      await page.keyboard.press('Tab');
+      check((await domInfo(page)).activeElement === 'drawing-return', 'Tab с тела страницы попадает на единственную кнопку «Вернуться»');
+    }
+    await page.touchscreen.tap(410, 900);
+    await page.waitForTimeout(100);
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'после drag/pinch/колеса/клавиш/касаний кадр в «Для рисования» тот же (0 отличий)', cmp);
+    const afterAttempts = await domInfo(page);
+    check(afterAttempts.app.mode === 'drawing' && afterAttempts.visibleControls.join(',') === 'drawing-return', 'режим рисования не прервался от случайных касаний и клавиш');
+    check(afterAttempts.attrs.undoDisabled === true, 'история не пополнялась: «Отменить» так и осталась disabled');
+    const rawAfterAttempts = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(rawAfterAttempts === raw0 && (await readState(page)) === null, 'попытки ввода в «Для рисования» не записали состояние в localStorage');
+    check(afterAttempts.viewport.scrollX === 0 && afterAttempts.viewport.scrollY === 0, 'колесо и касания не прокрутили страницу в режиме рисования');
+
+    // Возврат касанием: интерфейс и подсказка на месте, кадр и состояние — как до входа.
+    await page.locator('#drawing-return').tap();
+    // Полный прогон идёт через десятки SwiftShader-контекстов: под нагрузкой
+    // возврат из «Для рисования» может занять больше стандартных 30 с.
+    await page.waitForSelector('#app[data-mode="normal"]', { timeout: 60000 });
+    await page.waitForTimeout(300);
+    outInfo = await domInfo(page);
+    checkClosedFresh(outInfo, { rotated: false, canUndo: false });
+    check(outInfo.activeElement === 'drawing-start', 'после «Вернуться» фокус на «Для рисования»', { active: outInfo.activeElement });
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'после возврата 3D-кадр попиксельно совпал с кадром до входа', cmp);
+    const fullBack = await fullShot(page);
+    const fullCmpBack = await diffShots(full0, fullBack);
+    const fullBackOutside = await diffOutside(full0, fullBack, PORTRAIT.width, PORTRAIT.height, controlExclusions([info0, outInfo]));
+    check(
+      fullBackOutside.outsideMaxDiff <= 1,
+      'после возврата вне элементов управления (кадр, фон, лицо) экран совпал с исходным (отличия не больше ±1 уровня дизеринга, 3D-кадр — ровно 0)',
+      { outside: fullBackOutside, fullDiffPixels: fullCmpBack.diffPixels, fullMaxDiff: fullCmpBack.maxDiff },
+    );
+    check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0, 'вход и выход не записали ничего в localStorage (до первого реального действия)');
+    check(outInfo.attrs.canvasLabel === info0.attrs.canvasLabel, 'после возврата подпись сцены для VoiceOver восстановлена');
+
+    // Управление снова работает: поворот меняет сцену и включает «Отменить».
+    await touchDrag(page, { x: 410, y: 440 }, { x: 540, y: 470 }, { steps: 12, hold: 14 });
+    const rotated = await readStateAfterSave(page, 360);
+    check(rotated !== null && rotated.yaw > DEFAULT_STATE.yaw + 20, 'после возврата поворот головы снова работает', { rotated });
+    // Даём CSS-переходу цвета кнопки «Отменить» (0.16 с) завершиться, затем читаем стили.
+    await page.waitForTimeout(260);
+    const infoRot = await domInfo(page);
+    check(infoRot.attrs.hintOpacity < 0.05 && infoRot.attrs.hintAriaHidden === 'true', 'после первого поворота подсказка исчезла');
+    checkClosedFresh(infoRot, { rotated: true, canUndo: true });
+    await waitFrames(page, 2);
+    const sceneRot = await sceneShot(page);
+    const rawRot = await page.evaluate((key) => localStorage.getItem(key), KEY);
+
+    // Повторный вход — история и состояние не трогаются; выход по Escape.
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(150);
+    const inInfo2 = await domInfo(page);
+    checkDrawingUi(inInfo2, PORTRAIT, 'повторный вход: ');
+    check(inInfo2.attrs.undoDisabled === false, 'повторный вход: скрытая «Отменить» помнит, что история не пуста');
+    cmp = await diffShots(sceneRot, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'повторный вход: кадр повёрнутой головы не изменился (0 отличий)', cmp);
+    // Внутри режима Ctrl+Z и колесо игнорируются, хотя история не пуста.
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Meta+z');
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(250);
+    cmp = await diffShots(sceneRot, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'повторный вход: Ctrl+Z/⌘Z и колесо игнорируются, кадр не изменился', cmp);
+    check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawRot, 'повторный вход: состояние в localStorage не изменилось');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#app[data-mode="normal"]');
+    await page.waitForTimeout(280);
+    outInfo = await domInfo(page);
+    check(outInfo.visibleControls.join(',') === 'undo,drawing-start,model-trigger,photo-save,light-trigger', 'Escape возвращает верхние кнопки (без открытия панели)', { controls: outInfo.visibleControls });
+    check(outInfo.activeElement === 'drawing-start', 'после выхода по Escape фокус на «Для рисования»');
+    check(outInfo.attrs.undoDisabled === false && outInfo.attrs.undoAriaDisabled === 'false', 'Escape-выход сохранил историю: «Отменить» доступна');
+    check(outInfo.attrs.hintOpacity < 0.05, 'подсказка не вернулась (первый поворот уже был)');
+    cmp = await diffShots(sceneRot, await sceneShot(page));
+    check(cmp.diffPixels === 0, 'после выхода по Escape кадр тот же (0 отличий)', cmp);
+
+    // Отмена единственного шага (поворота) возвращает сцену, но не подсказку.
+    await page.locator('#undo').tap();
+    const snapUndo = await syncSnapshot(page);
+    assertState(snapUndo.state, { yaw: 26, pitch: -3, zoom: 1, azimuth: 322, elevation: 36, hasRotated: true }, 0.001, 'отмена поворота вернула исходные значения, hasRotated=true');
+    check(snapUndo.undoDisabled === true && snapUndo.undoAriaDisabled === 'true', 'после отмены поворота история пуста');
+    check(snapUndo.hintAriaHidden === 'true', 'подсказка первого поворота не возвращается после отмены');
+    await waitFrames(page, 2);
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'отмена поворота вернула 3D-кадр к исходному (0 отличий)', cmp);
+
+    // Reload посреди режима «Для рисования» → обычный режим, история пуста, сцена сохранена.
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(140);
+    await reloadScene(page);
+    const reloadInfo = await domInfo(page);
+    check(reloadInfo.app.mode === 'normal' && reloadInfo.hidden.drawingLayer === true && reloadInfo.visible.drawingReturn === false, 'после перезагрузки в режиме рисования приложение открылось в обычном режиме');
+    checkClosedFresh(reloadInfo, { rotated: true, canUndo: false });
+    check(reloadInfo.attrs.undoDisabled === true, 'после перезагрузки история пуста: «Отменить» disabled');
+    check(reloadInfo.attrs.hintOpacity < 0.05, 'после перезагрузки подсказка скрыта (поворот уже был)');
+    assertState(await readState(page), { yaw: 26, pitch: -3, zoom: 1, azimuth: 322, elevation: 36, hasRotated: true }, 0.001, 'после перезагрузки сохранённая сцена на месте');
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0, 'после перезагрузки кадр совпал с исходным', cmp);
+
+    record(section, 'portrait', {
+      keyboardEntry: true,
+      enteredByTap: true,
+      drawingShotBytes: drawingFull.length,
+      outsideUiDiff: { outsideDiff: outside.outsideDiff, outsideMaxDiff: outside.outsideMaxDiff },
+      fullBackDiff: fullCmpBack.diffPixels,
+      rotatedAfterExit: { yaw: rotated.yaw, pitch: rotated.pitch },
+      undoAfterEscape: snapUndo.state,
+      reloadMode: reloadInfo.app.mode,
+    });
+  });
+
+  /* --- B. Вход при открытой панели: панель возвращается, история не меняется; reload посреди режима --- */
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const info0 = await domInfo(page);
+    checkClosedFresh(info0);
+    const scene0 = await sceneShot(page);
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(300);
+    await page.locator('#light-height').focus();
+    await page.locator('#light-height').press('ArrowLeft');
+    await page.waitForTimeout(60);
+    const stateBefore = await readStateAfterSave(page, 300);
+    check(stateBefore.elevation < 36, 'перед входом: шаг клавиатуры изменил высоту света', { elevation: stateBefore.elevation });
+    await waitFrames(page, 2);
+    const sceneBefore = await sceneShot(page);
+    const rawBefore = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const openInfo = await domInfo(page);
+    panelContentChecks(openInfo, stateBefore);
+    check(openInfo.attrs.undoDisabled === false, 'перед входом в режим рисования есть один шаг истории');
+
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(160);
+    const inInfo = await domInfo(page);
+    checkDrawingUi(inInfo, PORTRAIT, 'вход при открытой панели: ');
+    check(inInfo.hidden.panel === true && inInfo.visible.panel === false, 'панель света закрыта при входе в режим рисования');
+    check(inInfo.attrs.undoDisabled === false, 'скрытая «Отменить» помнит, что история не пуста');
+    await waitFrames(page, 2);
+    let cmp = await diffShots(sceneBefore, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'вход в «Для рисования» при открытой панели не изменил кадр (0 отличий)', cmp);
+    check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawBefore, 'вход в «Для рисования» не записал и не изменил localStorage');
+    const shotDrawingOpen = await fullShot(page, 'stage6-15-drawing-from-panel.png');
+
+    await touchDrag(page, { x: 410, y: 440 }, { x: 540, y: 480 }, { steps: 8, hold: 14 });
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(150);
+    check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawBefore, 'drag и Ctrl+Z в режиме рисования не изменили сохранённое состояние');
+    cmp = await diffShots(sceneBefore, await sceneShot(page));
+    check(cmp.diffPixels === 0, 'после попыток ввода кадр в режиме рисования тот же (0 отличий)');
+
+    await returnFromDrawing(page);
+    await page.waitForTimeout(320);
+    const backInfo = await domInfo(page);
+    check(backInfo.app.panel === 'open' && backInfo.visible.panel === true && backInfo.hidden.panel === false, 'после «Вернуться» открытая до входа панель снова открыта');
+    check(backInfo.visible.trigger === false && backInfo.hidden.trigger === true, 'пока панель снова открыта, «Свет» скрыта как обычно');
+    check(backInfo.attrs.undoDisabled === false && backInfo.attrs.undoAriaDisabled === 'false', 'история не потерялась: «Отменить» по-прежнему доступна');
+    check(backInfo.activeElement === 'light-panel', 'после возврата фокус на восстановленной панели', { active: backInfo.activeElement });
+    check(backInfo.visible.undo && backInfo.visible.drawingStart, 'кнопки «Отменить» и «Для рисования» снова на экране вместе с панелью');
+    assertState(await readStateAfterSave(page, 60), stateBefore, 0.001, 'после возврата состояние сцены и света прежнее');
+    checkPanelSync(await syncSnapshot(page), stateBefore, 'после возврата из «Для рисования»');
+    await waitFrames(page, 2);
+    cmp = await diffShots(sceneBefore, await sceneShot(page));
+    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'после возврата 3D-кадр попиксельно совпал с кадром до входа', cmp);
+
+    // Одна отмена убирает ровно тот шаг, что был сделан до входа (режим не добавил шагов).
+    await page.locator('#undo').tap();
+    const snap = await syncSnapshot(page);
+    check(snap.state.elevation === 36 && snap.undoDisabled === true && snap.undoAriaDisabled === 'true', 'одна отмена после возврата вернула высоту 36° и опустошила историю — режим не добавил лишних шагов');
+    checkPanelSync(snap, DEFAULT_STATE, 'отмена шага, сделанного до входа');
+    check(snap.focus !== 'undo', 'фокус не остаётся на отключённой «Отменить» после отмены', { focus: snap.focus });
+    await waitFrames(page, 2);
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0, 'отмена вернула исходный 3D-кадр', cmp);
+
+    // Reload посреди режима «Для рисования» (панель была открыта) → обычный режим, панель закрыта.
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(140);
+    await reloadScene(page);
+    const reloadInfo = await domInfo(page);
+    check(reloadInfo.app.mode === 'normal' && reloadInfo.app.panel === 'closed' && reloadInfo.hidden.panel === true, 'после перезагрузки в режиме рисования — обычный режим с закрытой панелью');
+    checkClosedFresh(reloadInfo, { rotated: false, canUndo: false });
+    check(reloadInfo.attrs.undoDisabled === true, 'после перезагрузки история пуста');
+    assertState(await readState(page), DEFAULT_STATE, 0.001, 'после перезагрузки сохранена исходная сцена');
+    cmp = await diffShots(scene0, await sceneShot(page));
+    check(cmp.diffPixels === 0, 'после перезагрузки кадр исходный', cmp);
+
+    record(section, 'panelRestore', {
+      elevationBefore: stateBefore.elevation,
+      drawingFromPanelBytes: shotDrawingOpen.length,
+      panelRestored: backInfo.visible.panel,
+      activeAfterReturn: backInfo.activeElement,
+      undoAfterReturnDisabled: snap.undoDisabled,
+      reloadMode: reloadInfo.app.mode,
+    });
+  });
+
+  serialize(section, {
+    ...metrics.sections[section].portrait,
+    panelRestore: metrics.sections[section].panelRestore,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 9. Узкое окно 540×900 (этап 2)                                       */
+/* ------------------------------------------------------------------ */
+
+async function sectionNarrow(shared) {
+  const section = '9. Узкое окно 540×900';
+  await withSession({ viewport: NARROW }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, NARROW, 'bottom');
+    check(info.app.narrow === 'true', 'узкое окно включает компактную нижнюю раскладку (data-narrow="true")');
+    checkClosedFresh(info);
+    const scene = await sceneShot(page);
+    const single = await analyzeSingle(scene, NARROW.width, NARROW.height);
+    const bbox = single.alpha.bboxCss;
+    check(
+      !overlapsSilhouette(info.rects.undo, bbox) &&
+        !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.photoSave, bbox) &&
+        !overlapsSilhouette(info.rects.trigger, bbox),
+      '540×900: «Отменить», «Для рисования» и «Свет» не перекрывают голову',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger, bbox },
+    );
+    check(
+      !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.undo, info.rects.trigger) &&
+        !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.trigger),
+      '540×900: кнопки не перекрывают друг друга',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger },
+    );
+    const topGap =
+      bbox[1] -
+      Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom);
+    check(topGap >= 8, '540×900: между верхними кнопками и макушкой остаётся зазор', { topGap: round(topGap), bbox });
+    check(info.rects.undo.right <= info.viewport.w - 8 && info.rects.drawingStart.right <= info.viewport.w - 8, '540×900: кнопки помещаются по ширине');
+    check(!rectsOverlap(info.rects.hint, info.rects.undo) && !rectsOverlap(info.rects.hint, info.rects.drawingStart), '540×900: подсказка не перекрывает кнопки');
+    check(info.rects.hint.top > bbox[3], '540×900: подсказка ниже головы и не перекрывает её', { hint: info.rects.hint, bbox });
+    check(info.rects.hint.left >= 8 && info.rects.hint.right <= NARROW.width - 8, '540×900: подсказка целиком на экране', info.rects.hint);
+    const fullClosed = await fullShot(page, 'stage6-07-narrow-closed.png');
+
+    // Открытая панель в узком окне.
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(360);
+    const open = await domInfo(page);
+    check(open.app.panel === 'open' && open.visible.panel === true && open.visible.trigger === false, '540×900: панель открыта, «Свет» скрыта');
+    check(open.visible.undo && open.visible.drawingStart && open.hidden.trigger === true, '540×900: «Отменить» и «Для рисования» остаются видны при открытой панели');
+    const panelRect = open.rects.panel;
+    check(
+      panelRect.left >= -0.5 && panelRect.right <= NARROW.width + 0.5 && panelRect.bottom <= NARROW.height + 0.5 && panelRect.top >= 0,
+      '540×900: панель целиком в пределах экрана',
+      panelRect,
+    );
+    check(
+      !rectsOverlap(open.rects.undo, panelRect) &&
+        !rectsOverlap(open.rects.drawingStart, panelRect) &&
+        !rectsOverlap(open.rects.photoSave, panelRect) &&
+        !rectsOverlap(open.rects.trigger, panelRect),
+      '540×900: кнопки не перекрывают открытую панель',
+    );
+    check(panelRect.top - bbox[3] >= 16, '540×900: открытая панель не перекрывает голову (зазор ≥ 16 px)', { gap: round(panelRect.top - bbox[3]), panelRect, bbox });
+    for (const [name, r] of [
+      ['done', open.rects.done],
+      ['orbit', open.rects.orbit],
+      ['height', open.rects.height],
+      ['brightness', open.rects.brightness],
+      ['lampSelect1', open.rects.lampSelect1],
+      ['lampToggle1', open.rects.lampToggle1],
+      ['lightAdd', open.rects.lightAdd],
+      ...open.rects.colorChips.map((r, index) => [`цвет ${index + 1}`, r]),
+    ]) {
+      check(
+        r.left >= panelRect.left - 0.5 && r.right <= panelRect.right + 0.5 && r.top >= panelRect.top - 0.5 && r.bottom <= panelRect.bottom + 0.5,
+        `540×900: «${name}» целиком внутри панели`,
+        { r, panelRect },
+      );
+      check(r.width >= 44 && r.height >= 44, `540×900: «${name}» — зона нажатия не меньше 44×44`, r);
+    }
+    check(
+      open.rects.orbit.width >= 140 &&
+        open.rects.height.width >= 140 &&
+        open.rects.brightness.width >= 140,
+      '540×900: схема и оба ползунка достаточно крупные и помещаются рядом',
+      { orbit: open.rects.orbit, height: open.rects.height, brightness: open.rects.brightness },
+    );
+    check(open.panelScroll.h <= open.panelScroll.ch + 1 && open.panelScroll.w <= open.panelScroll.cw + 1, '540×900: содержимое панели не обрезано (без прокрутки)', open.panelScroll);
+    check(open.overflowing.length === 0, '540×900: подписи не обрезаны', { overflowing: open.overflowing });
+    check(open.attrs.hintOpacity < 0.05 && open.attrs.hintAriaHidden === 'true', '540×900: подсказка скрыта при открытой панели');
+    check(
+      JSON.stringify(open.focusables) ===
+        JSON.stringify([
+          'drawing-start',
+          'photo-save',
+          'light-done',
+          'orbit',
+          'lamp-select-1',
+          'lamp-toggle-1',
+          'light-add',
+          'light-height',
+          'light-brightness',
+          'color-white',
+          'color-warm',
+          'color-cool',
+        ]),
+      '540×900: порядок фокуса в открытой панели — кнопки, «Готово», схема, лампа 01 и выключатель, «Добавить свет», высота, яркость, три цвета',
+      { focusables: open.focusables },
+    );
+    const sceneOpen = await sceneShot(page);
+    const sceneDiff = await diffShots(scene, sceneOpen);
+    check(sceneDiff.diffPixels === 0 && sceneDiff.maxDiff === 0, '540×900: открытие панели не меняет 3D-кадр (0 отличий)', sceneDiff);
+    const fullOpen = await fullShot(page, 'stage6-08-narrow-panel.png');
+    const outside = await diffOutside(fullClosed, fullOpen, NARROW.width, NARROW.height, [
+      ...controlExclusions([info, open]),
+      [panelRect.left - 130, panelRect.top - 130, panelRect.right + 130, panelRect.bottom + 130],
+    ]);
+    check(
+      outside.outsideMaxDiff <= 1,
+      '540×900: вне UI кадры до и после открытия панели совпадают (3D-кадр — ровно 0; вне UI — не больше ±1 уровня дизеринга)',
+      outside,
+    );
+
+    // Управление в узком окне работает: меняем высоту клавиатурой и отменяем.
+    await page.locator('#light-height').focus();
+    await page.locator('#light-height').press('ArrowLeft');
+    await page.waitForTimeout(60);
+    const changed = await readStateAfterSave(page, 300);
+    check(changed.elevation < 36, '540×900: ползунок высоты работает в узком окне', { elevation: changed.elevation });
+    check((await domInfo(page)).attrs.undoDisabled === false, '540×900: после изменения «Отменить» доступна');
+    await page.locator('#undo').tap();
+    const snap = await syncSnapshot(page);
+    check(snap.state.elevation === 36 && snap.undoDisabled === true && snap.panel === 'open', '540×900: отмена синхронно вернула высоту и оставила панель открытой');
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(300);
+    const closedAgain = await domInfo(page);
+    checkClosedFresh(closedAgain, { rotated: false, canUndo: false });
+
+    // «Для рисования» в узком окне: только «Вернуться», кадр тот же.
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(160);
+    checkDrawingUi(await domInfo(page), NARROW, '540×900: ');
+    const drawingNarrow = await fullShot(page, 'stage6-06-drawing-narrow.png');
+    const cmpDraw = await diffShots(scene, await sceneShot(page));
+    check(cmpDraw.diffPixels === 0 && cmpDraw.maxDiff === 0, '540×900: вход в «Для рисования» не меняет 3D-кадр (0 отличий)', cmpDraw);
+    await touchDrag(page, { x: 270, y: 300 }, { x: 420, y: 330 }, { steps: 10, hold: 14 });
+    await page.waitForTimeout(120);
+    const cmpBlocked = await diffShots(scene, await sceneShot(page));
+    check(cmpBlocked.diffPixels === 0, '540×900: drag в «Для рисования» не меняет кадр', cmpBlocked);
+    const rawNarrow = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(JSON.parse(rawNarrow).yaw === 26 && JSON.parse(rawNarrow).zoom === 1, '540×900: состояние не изменилось от drag в режиме рисования');
+    await returnFromDrawing(page);
+    await page.waitForTimeout(300);
+    const back = await domInfo(page);
+    checkClosedFresh(back, { rotated: false, canUndo: false });
+    const cmpBack = await diffShots(scene, await sceneShot(page));
+    check(cmpBack.diffPixels === 0, '540×900: после «Вернуться» кадр тот же', cmpBack);
+
+    record(section, 'result', {
+      silhouetteBBox: bbox,
+      topGap: round(topGap),
+      panel: panelRect,
+      panelGap: round(panelRect.top - bbox[3]),
+      orbit: open.rects.orbit,
+      slider: open.rects.height,
+      panelScroll: open.panelScroll,
+      sceneDiffOnOpen: sceneDiff.diffPixels,
+      outsideUiDiff: { outsideDiff: outside.outsideDiff, outsideMaxDiff: outside.outsideMaxDiff },
+      artifacts: { closed: 'stage6-07-narrow-closed.png', panel: 'stage6-08-narrow-panel.png', drawing: 'stage6-06-drawing-narrow.png' },
+      drawingShotBytes: drawingNarrow.length,
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 10. Увеличенный текст 200% (этап 2)                                  */
+/* ------------------------------------------------------------------ */
+
+/** Увеличивает базовый размер шрифта в 2 раза (аналог настройки «Размер шрифта 200%» в браузере). */
+async function applyLargeText(page) {
+  await page.addStyleTag({ content: 'html{font-size:32px !important}' });
+  await page.waitForFunction(() => document.getElementById('app').dataset.textScale === 'large', null, { timeout: 4000 });
+  await page.waitForTimeout(380);
+}
+
+async function sectionTextScale(shared) {
+  const section = '10. Увеличенный текст 200%';
+
+  /* --- Портрет 820×1180: кнопки одной строкой, текст вдвое крупнее, панель перестраивается --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const infoDefault = await domInfo(page);
+    checkClosedFresh(infoDefault, { rotated: true, canUndo: false });
+    const sceneDefault = await sceneShot(page);
+    const singleDefault = await analyzeSingle(sceneDefault, PORTRAIT.width, PORTRAIT.height);
+
+    await applyLargeText(page);
+    const info = await domInfo(page);
+    checkShell(info, PORTRAIT, 'bottom');
+    checkClosedFresh(info, { rotated: true, canUndo: false });
+    check(info.app.textScale === 'large', 'портрет 200%: приложение распознало крупный текст (data-text-scale="large")');
+    for (const [name, value, expected] of [
+      ['«Отменить»', info.attrs.undoFontSize, 34],
+      ['«Для рисования»', info.attrs.drawingFontSize, 34],
+      ['«Свет»', info.css.triggerFontSize, 34],
+      ['подпись ползунка', info.css.labelFontSize, 30],
+      ['заголовок «Свет»', info.css.lightTitleFontSize, 42],
+      ['номер «01»', info.css.lightNumberFontSize, 60],
+      ['подсказка (скрыта)', info.css.hintFontSize, 34],
+    ]) {
+      assertNear(parseFloat(value), expected, 0.6, `портрет 200%: кегль «${name}» увеличен вдвое (${expected}px)`);
+    }
+    check(info.rects.undo.width > infoDefault.rects.undo.width * 1.25, 'портрет 200%: кнопка «Отменить» выросла вместе с текстом', { before: infoDefault.rects.undo.width, after: info.rects.undo.width });
+    check(info.rects.drawingStart.width > infoDefault.rects.drawingStart.width * 1.25, 'портрет 200%: кнопка «Для рисования» выросла вместе с текстом', { before: infoDefault.rects.drawingStart.width, after: info.rects.drawingStart.width });
+    check(info.overflowing.length === 0 && info.controlsOutOfViewport.length === 0, 'портрет 200%: подписи не обрезаны, кнопки внутри экрана', { overflowing: info.overflowing });
+    check(info.rects.drawingStart.top === info.rects.undo.top, 'портрет 200%: «Отменить» и «Для рисования» остаются в одной строке слева', { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger });
+    for (const [name, r] of [['undo', info.rects.undo], ['drawingStart', info.rects.drawingStart], ['trigger', info.rects.trigger]]) {
+      check(r.height >= 44 && r.width >= 44, `портрет 200%: кнопка «${name}» остаётся крупной зоной ≥44×44`, r);
+      check(r.right <= PORTRAIT.width - 8, `портрет 200%: кнопка «${name}» внутри правого края`, r);
+    }
+    check(
+      !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
+        !rectsOverlap(info.rects.undo, info.rects.trigger) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.trigger),
+      'портрет 200%: кнопки не перекрывают друг друга',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger },
+    );
+    const sceneLarge = await sceneShot(page);
+    const cmpFrame = await diffShots(sceneDefault, sceneLarge);
+    const single = await analyzeSingle(sceneLarge, PORTRAIT.width, PORTRAIT.height);
+    const bbox = single.alpha.bboxCss;
+    // С пятой кнопкой «Модель» шапка при 200% текста переносится в несколько рядов:
+    // «Свет», «В Фото» и «Модель» встают столбцом справа. Кадр получает верхний
+    // резерв (computeTopReserve) и силуэт опускается вниз — прежний инвариант
+    // «0 отличий» при 200% больше не действует, но кнопки не перекрывают голову.
+    check(
+      info.rects.photoSave.top > info.rects.undo.top + 10 && info.rects.modelTrigger.top > info.rects.photoSave.top + 10,
+      'портрет 200%: с пятой кнопкой шапка переносится в несколько рядов («Свет», «В Фото», «Модель» — столбцом справа)',
+      { undo: info.rects.undo, trigger: info.rects.trigger, photo: info.rects.photoSave, model: info.rects.modelTrigger },
+    );
+    check(
+      bbox[1] > singleDefault.alpha.bboxCss[1] + 20,
+      'портрет 200%: из-за переноса кнопок кадр получает верхний резерв и силуэт опускается вниз (больше чем на 20 px)',
+      { before: singleDefault.alpha.bboxCss, after: bbox },
+    );
+    check(
+      cmpFrame.diffPixels > 100000,
+      'портрет 200%: кадр с верхним резервом отличается от кадра до увеличения текста (не 0 отличий)',
+      { diffPixels: cmpFrame.diffPixels, maxDiff: cmpFrame.maxDiff },
+    );
+    check(
+      !overlapsSilhouette(info.rects.undo, bbox) &&
+        !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.photoSave, bbox) &&
+        !overlapsSilhouette(info.rects.trigger, bbox),
+      'портрет 200%: увеличенные кнопки не перекрывают голову',
+      { bbox },
+    );
+    check(
+      bbox[1] -
+        Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom) >=
+        12,
+      'портрет 200%: между кнопками и макушкой остаётся зазор ≥ 12 px',
+      { bbox, photo: info.rects.photoSave },
+    );
+    const fullLarge = await fullShot(page, 'stage6-09-text-200.png');
+
+    // Открытая панель при 200% тексте: перестраивается, ничего не обрезано и не перекрывает голову.
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const open = await domInfo(page);
+    check(open.visible.panel === true && open.visible.undo === true && open.visible.drawingStart === true, 'портрет 200%: панель открыта, кнопки «Отменить» и «Для рисования» видны');
+    const p = open.rects.panel;
+    check(p.left >= -0.5 && p.right <= PORTRAIT.width + 0.5 && p.bottom <= PORTRAIT.height + 0.5 && p.top >= 0, 'портрет 200%: панель целиком в пределах экрана', p);
+    check(open.panelScroll.w <= open.panelScroll.cw + 1, 'портрет 200%: горизонтальной прокрутки панели нет', open.panelScroll);
+    check(open.panelScroll.h > open.panelScroll.ch + 1, 'портрет 200%: при крупном тексте панель прокручивается по вертикали', open.panelScroll);
+    check(open.overflowing.length === 0, 'портрет 200%: ни одна подпись панели не обрезана', { overflowing: open.overflowing });
+    for (const [name, r] of [['done', open.rects.done], ['orbit', open.rects.orbit], ['height', open.rects.height]]) {
+      check(r.left >= p.left - 0.5 && r.right <= p.right + 0.5, `портрет 200%: «${name}» помещается по ширине панели`, { r, p });
+      check(r.width >= 44 && r.height >= 44, `портрет 200%: «${name}» — зона нажатия ≥ 44×44`, r);
+    }
+    check(
+      !rectsOverlap(open.rects.undo, p) &&
+        !rectsOverlap(open.rects.drawingStart, p) &&
+        !rectsOverlap(open.rects.photoSave, p),
+      'портрет 200%: кнопки не перекрывают открытую панель',
+    );
+    check(p.top - bbox[3] >= 16, 'портрет 200%: открытая панель не перекрывает голову (зазор ≥ 16 px)', { gap: round(p.top - bbox[3]), p, bbox });
+    const sceneOpenLarge = await sceneShot(page);
+    const cmpOpenLarge = await diffShots(sceneLarge, sceneOpenLarge);
+    check(cmpOpenLarge.diffPixels === 0 && cmpOpenLarge.maxDiff === 0, 'портрет 200%: открытие панели не меняет 3D-кадр (0 отличий)', cmpOpenLarge);
+    const fullPanelLarge = await fullShot(page, 'stage6-10-text-200-panel.png');
+    await checkLargePanelScroll(page, open, 'портрет 200%');
+    // Ползунок и схема работают при крупном тексте.
+    await page.locator('#light-height').focus();
+    await page.locator('#light-height').press('ArrowLeft');
+    await page.waitForTimeout(60);
+    const changedLarge = await readStateAfterSave(page, 300);
+    check(changedLarge.elevation < 36, 'портрет 200%: ползунок работает при крупном тексте', { elevation: changedLarge.elevation });
+    await page.locator('#undo').tap();
+    const snapLarge = await syncSnapshot(page);
+    check(snapLarge.state.elevation === 36 && snapLarge.undoDisabled === true, 'портрет 200%: отмена синхронно возвращает высоту 36°');
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(280);
+    checkClosedFresh(await domInfo(page), { rotated: true, canUndo: false });
+
+    record(section, 'portrait', {
+      textScale: info.app.textScale,
+      fontSizes: { undo: info.attrs.undoFontSize, label: info.css.labelFontSize, title: info.css.lightTitleFontSize },
+      controls: { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger },
+      frameDiffPixels: cmpFrame.diffPixels,
+      panel: p,
+      panelScroll: open.panelScroll,
+      panelGap: round(p.top - bbox[3]),
+      openDiffPixels: cmpOpenLarge.diffPixels,
+      artifacts: { closed: 'stage6-09-text-200.png', panel: 'stage6-10-text-200-panel.png' },
+      bytes: { closed: fullLarge.length, panel: fullPanelLarge.length },
+    });
+  });
+
+  /* --- Альбом 1180×820 при 200% --- */
+  await withSession({ viewport: LANDSCAPE, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const infoDefault = await domInfo(page);
+    checkClosedFresh(infoDefault, { rotated: true, canUndo: false });
+    const sceneDefault = await sceneShot(page);
+    await applyLargeText(page);
+    const info = await domInfo(page);
+    checkShell(info, LANDSCAPE, 'side');
+    checkClosedFresh(info, { rotated: true, canUndo: false });
+    check(info.app.textScale === 'large', 'альбом 200%: крупный текст распознан');
+    assertNear(parseFloat(info.attrs.drawingFontSize), 34, 0.6, 'альбом 200%: кегль «Для рисования» 34px');
+    assertNear(parseFloat(info.css.labelFontSize), 30, 0.6, 'альбом 200%: кегль подписи ползунка 30px');
+    check(info.overflowing.length === 0 && info.controlsOutOfViewport.length === 0, 'альбом 200%: подписи не обрезаны, кнопки внутри экрана', { overflowing: info.overflowing });
+    check(
+      info.rects.drawingStart.top === info.rects.undo.top &&
+        info.rects.photoSave.top === info.rects.trigger.top &&
+        !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
+        !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.trigger) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.drawingStart),
+      'альбом 200%: кнопки в одной строке и не перекрываются',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger },
+    );
+    const sceneLarge = await sceneShot(page);
+    const cmpFrame = await diffShots(sceneDefault, sceneLarge);
+    check(cmpFrame.diffPixels === 0, 'альбом 200%: 3D-кадр не изменился от увеличения текста (0 отличий)', cmpFrame);
+    const single = await analyzeSingle(sceneLarge, LANDSCAPE.width, LANDSCAPE.height);
+    const bbox = single.alpha.bboxCss;
+    check(
+      !overlapsSilhouette(info.rects.undo, bbox) &&
+        !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.photoSave, bbox) &&
+        !overlapsSilhouette(info.rects.trigger, bbox),
+      'альбом 200%: увеличенные кнопки не перекрывают голову',
+      { bbox },
+    );
+    check(
+      bbox[1] -
+        Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom) >=
+        12,
+      'альбом 200%: между кнопками и макушкой остаётся зазор ≥ 12 px',
+      { bbox, photo: info.rects.photoSave },
+    );
+    const fullLarge = await fullShot(page, 'stage6-11-text-200-landscape.png');
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const open = await domInfo(page);
+    const p = open.rects.panel;
+    check(open.visible.panel === true, 'альбом 200%: панель открыта');
+    check(p.left >= -0.5 && p.right <= LANDSCAPE.width + 0.5 && p.top >= -0.5 && p.bottom <= LANDSCAPE.height + 0.5, 'альбом 200%: панель целиком в пределах экрана', p);
+    check(open.panelScroll.w <= open.panelScroll.cw + 1, 'альбом 200%: горизонтальной прокрутки панели нет', open.panelScroll);
+    check(open.panelScroll.h > open.panelScroll.ch + 1, 'альбом 200%: при крупном тексте панель прокручивается по вертикали', open.panelScroll);
+    check(open.overflowing.length === 0, 'альбом 200%: ни одна подпись панели не обрезана', { overflowing: open.overflowing });
+    check(
+      !rectsOverlap(open.rects.undo, p) &&
+        !rectsOverlap(open.rects.drawingStart, p) &&
+        !rectsOverlap(open.rects.photoSave, p),
+      'альбом 200%: кнопки не перекрывают открытую панель',
+    );
+    check(p.left - bbox[2] >= 16, 'альбом 200%: открытая боковая панель не перекрывает голову (зазор ≥ 16 px)', { gap: round(p.left - bbox[2]), p, bbox });
+    for (const [name, r] of [['done', open.rects.done], ['orbit', open.rects.orbit], ['height', open.rects.height]]) {
+      check(r.left >= p.left - 0.5 && r.right <= p.right + 0.5, `альбом 200%: «${name}» помещается по ширине панели`, { r, p });
+      check(r.width >= 44 && r.height >= 44, `альбом 200%: «${name}» — зона нажатия ≥ 44×44`, r);
+    }
+    const cmpOpen = await diffShots(sceneLarge, await sceneShot(page));
+    check(cmpOpen.diffPixels === 0, 'альбом 200%: открытие панели не меняет 3D-кадр (0 отличий)', cmpOpen);
+    const fullPanelLarge = await fullShot(page, 'stage6-12-text-200-landscape-panel.png');
+    await checkLargePanelScroll(page, open, 'альбом 200%');
+
+    record(section, 'landscape', {
+      frameDiffPixels: cmpFrame.diffPixels,
+      buttons: { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger },
+      panel: p,
+      panelScroll: open.panelScroll,
+      panelGap: round(p.left - bbox[2]),
+      artifacts: { closed: 'stage6-11-text-200-landscape.png', panel: 'stage6-12-text-200-landscape-panel.png' },
+      bytes: { closed: fullLarge.length, panel: fullPanelLarge.length },
+    });
+  });
+
+  /* --- Узкое окно 540×900 + 200%: кнопки переносятся, кадр опускается, ничего не перекрывается --- */
+  await withSession({ viewport: NARROW }, async ({ page }) => {
+    await applyLargeText(page);
+    const info = await domInfo(page);
+    checkShell(info, NARROW, 'bottom');
+    checkClosedFresh(info, { rotated: false, canUndo: false });
+    check(info.app.textScale === 'large' && info.app.narrow === 'true', 'узкое окно 200%: крупный текст в узкой раскладке распознан');
+    check(info.rects.drawingStart.top > info.rects.undo.top, 'узкое окно 200%: кнопка «Для рисования» переносится на вторую строку', { undo: info.rects.undo, drawingStart: info.rects.drawingStart });
+    check(
+      !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.photoSave, info.rects.trigger),
+      'узкое окно 200%: кнопки в две строки не перекрывают друг друга',
+    );
+    check(info.overflowing.length === 0 && info.controlsOutOfViewport.length === 0, 'узкое окно 200%: подписи не обрезаны, кнопки внутри экрана', { overflowing: info.overflowing });
+    const scene = await sceneShot(page);
+    const single = await analyzeSingle(scene, NARROW.width, NARROW.height);
+    const bbox = single.alpha.bboxCss;
+    const controlsBottom = Math.max(
+      info.rects.undo.bottom,
+      info.rects.drawingStart.bottom,
+      info.rects.photoSave.bottom,
+      info.rects.trigger.bottom,
+    );
+    check(controlsBottom + 4 <= bbox[1], 'узкое окно 200%: двухстрочные кнопки не перекрывают голову — кадр опущен (topReserve)', { controlsBottom, silhouetteTop: bbox[1] });
+    check(
+      !overlapsSilhouette(info.rects.undo, bbox) &&
+        !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.photoSave, bbox) &&
+        !overlapsSilhouette(info.rects.trigger, bbox),
+      'узкое окно 200%: ни одна кнопка не перекрывает голову',
+      { bbox },
+    );
+    check(info.attrs.hintOpacity > 0.95 && info.attrs.hintAriaHidden === 'false', 'узкое окно 200%: подсказка первого запуска видна');
+    check(!rectsOverlap(info.rects.hint, info.rects.undo) && !rectsOverlap(info.rects.hint, info.rects.drawingStart) && info.rects.hint.top > bbox[3], 'узкое окно 200%: подсказка внизу не перекрывает голову и кнопки', { hint: info.rects.hint, bbox });
+    check(info.rects.hint.left >= 8 && info.rects.hint.right <= NARROW.width - 8 && info.rects.hint.bottom <= NARROW.height - 8, 'узкое окно 200%: подсказка целиком на экране', info.rects.hint);
+    const fullLarge = await fullShot(page, 'stage6-13-text-200-narrow.png');
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const open = await domInfo(page);
+    const p = open.rects.panel;
+    check(open.visible.panel === true, 'узкое окно 200%: панель открыта');
+    check(p.left >= -0.5 && p.right <= NARROW.width + 0.5 && p.bottom <= NARROW.height + 0.5 && p.top >= 0, 'узкое окно 200%: панель целиком в пределах экрана', p);
+    check(open.panelScroll.w <= open.panelScroll.cw + 1, 'узкое окно 200%: горизонтальной прокрутки панели нет', open.panelScroll);
+    check(open.panelScroll.h > open.panelScroll.ch + 1, 'узкое окно 200%: при крупном тексте панель прокручивается по вертикали', open.panelScroll);
+    check(open.overflowing.length === 0, 'узкое окно 200%: ни одна подпись панели не обрезана', { overflowing: open.overflowing });
+    check(
+      !rectsOverlap(open.rects.undo, p) &&
+        !rectsOverlap(open.rects.drawingStart, p) &&
+        !rectsOverlap(open.rects.photoSave, p),
+      'узкое окно 200%: кнопки не перекрывают открытую панель',
+    );
+    check(p.top - bbox[3] >= 16, 'узкое окно 200%: открытая панель не перекрывает голову (зазор ≥ 16 px)', { gap: round(p.top - bbox[3]), p, bbox });
+    for (const [name, r] of [['done', open.rects.done], ['orbit', open.rects.orbit], ['height', open.rects.height]]) {
+      check(r.left >= p.left - 0.5 && r.right <= p.right + 0.5, `узкое окно 200%: «${name}» помещается по ширине панели`, { r, p });
+      check(r.width >= 44 && r.height >= 44, `узкое окно 200%: «${name}» — зона нажатия ≥ 44×44`, r);
+    }
+    const cmpOpen = await diffShots(scene, await sceneShot(page));
+    check(cmpOpen.diffPixels === 0 && cmpOpen.maxDiff === 0, 'узкое окно 200%: открытие панели не меняет 3D-кадр (0 отличий)', cmpOpen);
+    const fullPanelLarge = await fullShot(page, 'stage6-14-text-200-narrow-panel.png');
+    await checkLargePanelScroll(page, open, 'узкое окно 200%');
+
+    record(section, 'narrow200', {
+      buttons: { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger },
+      silhouetteBBox: bbox,
+      controlsBottom: round(controlsBottom),
+      panel: p,
+      panelScroll: open.panelScroll,
+      panelGap: round(p.top - bbox[3]),
+      openDiffPixels: cmpOpen.diffPixels,
+      artifacts: { closed: 'stage6-13-text-200-narrow.png', panel: 'stage6-14-text-200-narrow-panel.png' },
+      bytes: { closed: fullLarge.length, panel: fullPanelLarge.length },
+    });
+  });
+
+  serialize(section, {
+    portrait: metrics.sections[section].portrait,
+    landscape: metrics.sections[section].landscape,
+    narrow200: metrics.sections[section].narrow200,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 11. Снимок «В Фото»: пять форматов, PNG и запасной путь в «Файлы»   */
+/* ------------------------------------------------------------------ */
+
+function pngInfo(buffer) {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return {
+    isPng: buffer.length > 26 && buffer.subarray(0, 8).equals(signature),
+    width: buffer.length > 26 ? buffer.readUInt32BE(16) : 0,
+    height: buffer.length > 26 ? buffer.readUInt32BE(20) : 0,
+    bitDepth: buffer.length > 26 ? buffer[24] : 0,
+    colorType: buffer.length > 26 ? buffer[25] : -1,
+  };
+}
+
+function lumaOf([r, g, b]) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** Пять форматов снимка в порядке кнопок (совпадает с index.html и src/photoExport.ts). */
+const PHOTO_RATIO_SPECS = [
+  { id: '1:1', buttonId: 'photo-ratio-1-1', width: 2360, height: 2360, hint: 'квадрат', artifact: 'stage6-photo-1x1.png' },
+  { id: '4:5', buttonId: 'photo-ratio-4-5', width: 1888, height: 2360, hint: 'портрет', artifact: 'stage6-photo-4x5.png' },
+  { id: '2:3', buttonId: 'photo-ratio-2-3', width: 1572, height: 2358, hint: 'портрет', artifact: 'stage6-16-export-portrait.png' },
+  { id: '3:4', buttonId: 'photo-ratio-3-4', width: 1770, height: 2360, hint: 'портрет', artifact: 'stage6-photo-3x4.png' },
+  { id: '16:9', buttonId: 'photo-ratio-16-9', width: 2368, height: 1332, hint: 'альбом', artifact: 'stage6-photo-16x9.png' },
+];
+
+/**
+ * В headless-Edge нет настоящего меню «Поделиться», а обычный navigator.share
+ * там может ждать системное окно бесконечно. Подменяем только сам вызов
+ * меню: страница по-прежнему готовит настоящий файл и сама решает, что
+ * показать. Режимы: resolve, abort, denied, fail, throw, none (canShare=false).
+ * Каждый вызов share получает уже готовый File из выбранного формата.
+ */
+async function installShareStub(page, mode = 'resolve') {
+  await page.evaluate((mode) => {
+    window.__shareCalls = [];
+    window.__shareMode = mode;
+    const isPngShareData = (data) =>
+      Boolean(
+        data &&
+          Array.isArray(data.files) &&
+          data.files.length === 1 &&
+          data.files[0] instanceof File &&
+          data.files[0].type === 'image/png',
+      );
+    Object.defineProperty(navigator, 'canShare', {
+      configurable: true,
+      value: (data) => window.__shareMode !== 'none' && isPngShareData(data),
+    });
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: (data) => {
+        window.__shareCalls.push(data);
+        const current = window.__shareMode;
+        if (current === 'abort') return Promise.reject(new DOMException('Закрыто пользователем', 'AbortError'));
+        if (current === 'denied') return Promise.reject(new DOMException('Доступ запрещён', 'NotAllowedError'));
+        if (current === 'fail') return Promise.reject(new DOMException('Сбой передачи', 'TypeError'));
+        if (current === 'throw') throw new Error('Синхронный сбой меню');
+        return Promise.resolve();
+      },
+    });
+  }, mode);
+}
+
+async function readSharedFile(page, index = 0) {
+  const raw = await page.evaluate(async (index) => {
+    const call = window.__shareCalls[index];
+    if (!call) return null;
+    const file = call.files[0];
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    return {
+      count: window.__shareCalls.length,
+      title: call.title ?? null,
+      text: call.text ?? null,
+      fileCount: call.files.length,
+      name: file.name,
+      type: file.type,
+      size: file.size,
+      lastModified: file.lastModified,
+      dataUrl,
+    };
+  }, index);
+  check(raw !== null, `вызов системного меню №${index + 1} записан`, { index });
+  const { dataUrl, ...meta } = raw;
+  return { meta, buffer: Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64') };
+}
+
+/** Состояние окна выбора формата «В Фото»: кнопки, подписи, фокус, размеры. */
+async function formatInfo(page) {
+  return page.evaluate(() => {
+    const dialog = document.querySelector('#photo-format');
+    const visible = (element) => {
+      if (!element) return false;
+      const r = element.getBoundingClientRect();
+      const st = getComputedStyle(element);
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        st.display !== 'none' &&
+        st.visibility !== 'hidden' &&
+        Number(st.opacity) > 0.05 &&
+        !element.closest('[hidden]')
+      );
+    };
+    const rect = (element) => {
+      const r = element.getBoundingClientRect();
+      return {
+        x: +r.x.toFixed(2),
+        y: +r.y.toFixed(2),
+        width: +r.width.toFixed(2),
+        height: +r.height.toFixed(2),
+        left: +r.left.toFixed(2),
+        right: +r.right.toFixed(2),
+        top: +r.top.toFixed(2),
+        bottom: +r.bottom.toFixed(2),
+      };
+    };
+    const buttons = [...dialog.querySelectorAll('[data-ratio]')].map((button) => {
+      const label = button.querySelector('.ratio-name');
+      const hint = button.querySelector('.ratio-hint');
+      const glyph = button.querySelector('.ratio-glyph');
+      const labelRect = label ? label.getBoundingClientRect() : null;
+      const buttonRect = button.getBoundingClientRect();
+      const glyphRect = glyph ? glyph.getBoundingClientRect() : null;
+      return {
+        id: button.id,
+        ratio: button.dataset.ratio,
+        tag: button.tagName,
+        type: button.getAttribute('type'),
+        text: button.innerText.trim().replace(/\s+/g, ' '),
+        label: label ? label.textContent.trim() : null,
+        hint: hint ? hint.textContent.trim() : null,
+        ariaLabel: button.getAttribute('aria-label') || '',
+        rect: rect(button),
+        glyph: glyphRect
+          ? {
+              x: +glyphRect.x.toFixed(2),
+              y: +glyphRect.y.toFixed(2),
+              width: +glyphRect.width.toFixed(2),
+              height: +glyphRect.height.toFixed(2),
+            }
+          : null,
+        glyphAspect: glyphRect && glyphRect.height > 0 ? +(glyphRect.width / glyphRect.height).toFixed(3) : 0,
+        visible: visible(button),
+        labelInside: Boolean(
+          labelRect &&
+            labelRect.width > 0 &&
+            labelRect.height > 0 &&
+            labelRect.left >= buttonRect.left - 0.5 &&
+            labelRect.right <= buttonRect.right + 0.5 &&
+            labelRect.top >= buttonRect.top - 0.5 &&
+            labelRect.bottom <= buttonRect.bottom + 0.5,
+        ),
+        overflowing: button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1,
+      };
+    });
+    const cancel = dialog.querySelector('#photo-format-cancel');
+    const title = dialog.querySelector('#photo-format-title');
+    const note = dialog.querySelector('#photo-format-note');
+    const cancelRect = cancel.getBoundingClientRect();
+    return {
+      open: dialog.open === true,
+      tag: dialog.tagName,
+      role: dialog.getAttribute('role'),
+      modal: dialog.matches(':modal'),
+      labelledby: dialog.getAttribute('aria-labelledby'),
+      describedby: dialog.getAttribute('aria-describedby'),
+      title: title ? title.textContent.trim() : null,
+      note: note ? note.textContent.trim().replace(/\s+/g, ' ') : null,
+      bodyText: dialog.innerText.replace(/\s+/g, ' ').trim(),
+      dialogRect: rect(dialog),
+      scroll: {
+        w: dialog.scrollWidth,
+        cw: dialog.clientWidth,
+        h: dialog.scrollHeight,
+        ch: dialog.clientHeight,
+      },
+      buttons,
+      cancel: {
+        text: cancel.textContent.trim(),
+        visible: visible(cancel),
+        rect: rect(cancel),
+        overflowing: cancel.scrollWidth > cancel.clientWidth + 1 || cancel.scrollHeight > cancel.clientHeight + 1,
+        labelInside: (() => {
+          const range = document.createRange();
+          range.selectNodeContents(cancel);
+          const tr = range.getBoundingClientRect();
+          return tr.width > 0 && tr.left >= cancelRect.left - 0.5 && tr.right <= cancelRect.right + 0.5;
+        })(),
+      },
+      activeElement: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
+      shareCalls: window.__shareCalls ? window.__shareCalls.length : 0,
+    };
+  });
+}
+
+async function openPhotoFormat(page) {
+  await page.locator('#photo-save').tap();
+  await page.waitForFunction(() => document.querySelector('#photo-format').open, null, { timeout: 4000 });
+  await page.waitForTimeout(70);
+}
+
+async function tapPhotoRatio(page, ratioId) {
+  await page.locator(`#photo-ratio-${ratioId.replace(':', '-')}`).tap();
+}
+
+async function shareViaFormat(page, ratioId, expectedCalls) {
+  await tapPhotoRatio(page, ratioId);
+  await page.waitForFunction(
+    (n) => window.__shareCalls && window.__shareCalls.length >= n,
+    expectedCalls,
+    { timeout: 12000 },
+  );
+  await page.waitForTimeout(80);
+  return readSharedFile(page, expectedCalls - 1);
+}
+
+async function waitNoticeShown(page) {
+  await page.waitForFunction(() => !document.querySelector('#save-notice').hidden, null, { timeout: 4000 });
+}
+
+function checkDialogFits(fmt, viewport, label) {
+  const r = fmt.dialogRect;
+  check(
+    fmt.open === true &&
+      r.width > 300 &&
+      r.left >= -0.5 &&
+      r.right <= viewport.width + 0.5 &&
+      r.top >= -0.5 &&
+      r.bottom <= viewport.height + 0.5,
+    `${label}: окно выбора формата целиком на экране`,
+    r,
+  );
+  check(fmt.scroll.w <= fmt.scroll.cw + 1, `${label}: нет горизонтальной прокрутки и обрезанных подписей`, fmt.scroll);
+}
+
+function checkFormatButtonsHealthy(fmt, label) {
+  check(
+    fmt.buttons.length === 5 && fmt.buttons.every((b) => b.visible),
+    `${label}: все пять кнопок формата на месте и видны`,
+    fmt.buttons.map((b) => ({ id: b.id, visible: b.visible })),
+  );
+  for (const b of fmt.buttons) {
+    check(
+      b.rect.width >= 44 && b.rect.height >= 44 && b.labelInside && !b.overflowing,
+      `${label}: кнопка ${b.ratio} — зона ≥44×44, подпись внутри и не обрезана`,
+      { rect: b.rect, labelInside: b.labelInside, overflowing: b.overflowing },
+    );
+  }
+  check(
+    fmt.cancel.visible &&
+      fmt.cancel.text === 'Отмена' &&
+      fmt.cancel.rect.width >= 44 &&
+      fmt.cancel.rect.height >= 44 &&
+      fmt.cancel.labelInside &&
+      !fmt.cancel.overflowing,
+    `${label}: кнопка «Отмена» видна, крупная и с целой подписью`,
+    fmt.cancel,
+  );
+}
+
+async function sectionPhotoSave(shared) {
+  const section = '11. Снимок «В Фото» и запасной путь в «Файлы»';
+  const ratioBuffers = {};
+  const photoNamePattern = /^Студия света — \d{2}\.\d{2}\.\d{4} \d{2}-\d{2}-\d{2}\.png$/u;
+
+  /* --- 1. Окно выбора формата: пять пропорций, фокус, блокировка ввода, отмена --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const scene0 = await sceneShot(page);
+    const info0 = await domInfo(page);
+    await installShareStub(page, 'resolve');
+    const closed = await formatInfo(page);
+    check(
+      closed.open === false && closed.buttons.every((b) => !b.visible),
+      'до нажатия «В Фото» окно выбора формата закрыто и его кнопки не видны',
+    );
+    check(
+      !info0.visibleControls.some((item) => String(item).startsWith('photo-ratio-') || item === 'photo-format-cancel'),
+      'закрытое окно формата не добавляет видимых элементов управления',
+      { visibleControls: info0.visibleControls },
+    );
+
+    await openPhotoFormat(page);
+    const fmt = await formatInfo(page);
+    check(
+      fmt.open === true && fmt.tag === 'DIALOG' && fmt.role === 'dialog' && fmt.modal === true,
+      '«В Фото» открывает модальное окно выбора формата (dialog, role="dialog")',
+      { open: fmt.open, tag: fmt.tag, role: fmt.role, modal: fmt.modal },
+    );
+    check(
+      fmt.labelledby === 'photo-format-title' && fmt.title === 'Формат снимка',
+      'у окна формата понятный заголовок «Формат снимка»',
+      { title: fmt.title, labelledby: fmt.labelledby },
+    );
+    check(
+      fmt.describedby === 'photo-format-note' &&
+        fmt.note.includes('соотношение сторон') &&
+        fmt.note.includes('«Поделиться»') &&
+        fmt.note.includes('PNG') &&
+        fmt.note.includes('«Сохранить изображение»'),
+      'пояснение говорит: выбор формата сразу открывает меню «Поделиться» с готовым PNG, там — «Сохранить изображение»',
+      fmt.note,
+    );
+    check(fmt.buttons.length === 5, 'в окне ровно пять кнопок формата', fmt.buttons.length);
+    check(
+      fmt.buttons.map((b) => b.ratio).join(',') === '1:1,4:5,2:3,3:4,16:9',
+      'порядок форматов: 1:1, 4:5, 2:3, 3:4, 16:9',
+      fmt.buttons.map((b) => b.ratio),
+    );
+    check(
+      fmt.buttons.map((b) => b.text).join('|') === '1:1 квадрат|4:5 портрет|2:3 портрет|3:4 портрет|16:9 альбом',
+      'кнопки подписаны пропорцией и словом: квадрат, портрет, альбом',
+      fmt.buttons.map((b) => b.text),
+    );
+    check(fmt.shareCalls === 0, 'до выбора формата системное меню ещё не вызывается');
+    check(
+      fmt.activeElement === 'photo-ratio-2-3',
+      'первый фокус в портретном окне — на 2:3, самом близком к пропорциям экрана',
+      fmt.activeElement,
+    );
+    checkDialogFits(fmt, PORTRAIT, 'портрет 820×1180');
+    check(
+      fmt.dialogRect.width > 400 && fmt.dialogRect.width <= 600.5,
+      'окно формата не шире 600 px и достаточно широкое для пяти кнопок в ряд',
+      fmt.dialogRect,
+    );
+    checkFormatButtonsHealthy(fmt, 'портрет 820×1180');
+    check(
+      new Set(fmt.buttons.map((b) => b.glyphAspect.toFixed(2))).size === 5,
+      'значок-рамка у каждой кнопки своей пропорции',
+      fmt.buttons.map((b) => ({ ratio: b.ratio, aspect: b.glyphAspect })),
+    );
+    for (const spec of PHOTO_RATIO_SPECS) {
+      const b = fmt.buttons.find((item) => item.ratio === spec.id);
+      check(
+        Boolean(b) && b.id === spec.buttonId && b.tag === 'BUTTON' && b.type === 'button',
+        `кнопка формата ${spec.id} — настоящая кнопка ${spec.buttonId}`,
+        b ? { id: b.id, tag: b.tag, type: b.type } : null,
+      );
+      check(
+        Boolean(b) &&
+          b.ariaLabel.includes(spec.id) &&
+          b.ariaLabel.includes(spec.hint) &&
+          b.ariaLabel.includes('«Фото»') &&
+          b.ariaLabel.includes('снимок'),
+        `кнопка ${spec.id}: VoiceOver слышит пропорцию, пояснение и действие`,
+        b ? b.ariaLabel : null,
+      );
+      check(
+        Boolean(b) && Math.abs(b.glyphAspect - spec.width / spec.height) < 0.02,
+        `кнопка ${spec.id}: рамка-значок имеет выбранную пропорцию ${spec.id}`,
+        b ? { glyphAspect: b.glyphAspect, expected: +(spec.width / spec.height).toFixed(3) } : null,
+      );
+    }
+    const shotDialog = await fullShot(page, 'stage6-22-format-dialog.png');
+    check(shotDialog.length > 100_000, 'кадр окна выбора формата сохранён как артефакт', {
+      bytes: shotDialog.length,
+    });
+
+    // Пока окно открыто, сцена, свет, история и панель под ним не реагируют на клавиши и колесо.
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageDown', 'PageUp', 'Home', 'End']) {
+      await page.keyboard.press(key);
+    }
+    await page.keyboard.press('Control+z');
+    await page.mouse.move(60, 300);
+    await page.mouse.wheel(0, -260);
+    await page.waitForTimeout(380);
+    const fmtAfterKeys = await formatInfo(page);
+    const afterKeys = await domInfo(page);
+    check(fmtAfterKeys.open === true && fmtAfterKeys.shareCalls === 0, 'после клавиш и колеса окно формата всё ещё открыто, меню не вызвано');
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        afterKeys.attrs.undoDisabled === true &&
+        afterKeys.app.canUndo === 'false',
+      'пока окно формата открыто, стрелки, PageUp/PageDown, Home/End, Ctrl+Z и колесо не меняют сцену, свет и историю',
+      { undoDisabled: afterKeys.attrs.undoDisabled },
+    );
+    const cmpKeys = await diffShots(scene0, await sceneShot(page));
+    check(cmpKeys.diffPixels === 0, 'под открытым окном формата 3D-кадр не изменился ни на пиксель', cmpKeys);
+
+    // Escape закрывает только окно формата.
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 2000 });
+    await page.waitForTimeout(110);
+    const afterEsc = await domInfo(page);
+    const fmtEsc = await formatInfo(page);
+    check(fmtEsc.open === false, 'Escape закрывает окно выбора формата');
+    check(
+      afterEsc.visible.saveNotice === true &&
+        afterEsc.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.' &&
+        afterEsc.attrs.liveStatus === 'Сохранение отменено. Сцена осталась прежней.',
+      'отмена выбора формата сообщает и озвучивает: «Сохранение отменено. Сцена осталась прежней.»',
+      { notice: afterEsc.attrs.saveNoticeText, live: afterEsc.attrs.liveStatus },
+    );
+    check(afterEsc.activeElement === 'photo-save', 'после Escape фокус вернулся на «В Фото»', {
+      active: afterEsc.activeElement,
+    });
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        afterEsc.attrs.undoDisabled === true &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 0,
+      'отмена не изменила сцену, историю и localStorage; системное меню не вызывалось',
+    );
+    const cmpEsc = await diffShots(scene0, await sceneShot(page));
+    check(cmpEsc.diffPixels === 0, 'после отмены окна формата 3D-кадр прежний', cmpEsc);
+
+    // Кнопка «Отмена».
+    await openPhotoFormat(page);
+    const fmtSecond = await formatInfo(page);
+    check(
+      fmtSecond.open === true && fmtSecond.activeElement === 'photo-ratio-2-3',
+      'повторное «В Фото» снова открывает выбор формата (фокус на 2:3, пока формат не выбран)',
+      fmtSecond.activeElement,
+    );
+    await page.locator('#photo-format-cancel').tap();
+    await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 2000 });
+    await page.waitForTimeout(110);
+    const afterCancel = await domInfo(page);
+    check(
+      afterCancel.activeElement === 'photo-save' &&
+        afterCancel.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.' &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 0,
+      'кнопка «Отмена» закрывает выбор формата без меню, фокус возвращается на «В Фото»',
+      { active: afterCancel.activeElement, notice: afterCancel.attrs.saveNoticeText },
+    );
+
+    // Касание затемнённой подложки вне окна — тоже отмена.
+    await openPhotoFormat(page);
+    await page.touchscreen.tap(12, 12);
+    await page.waitForTimeout(160);
+    const fmtBackdrop = await formatInfo(page);
+    const afterBackdrop = await domInfo(page);
+    check(
+      fmtBackdrop.open === false &&
+        afterBackdrop.activeElement === 'photo-save' &&
+        afterBackdrop.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.' &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 0,
+      'касание вне окна формата закрывает его как отмена и возвращает фокус на «В Фото»',
+      { open: fmtBackdrop.open, active: afterBackdrop.activeElement, notice: afterBackdrop.attrs.saveNoticeText },
+    );
+
+    record(section, 'formatDialog', {
+      title: fmt.title,
+      note: fmt.note,
+      dialog: fmt.dialogRect,
+      activeElement: fmt.activeElement,
+      buttons: fmt.buttons.map((b) => ({ id: b.id, ratio: b.ratio, text: b.text, ariaLabel: b.ariaLabel, rect: b.rect, glyphAspect: b.glyphAspect })),
+      cancel: fmt.cancel.rect,
+      artifact: 'stage6-22-format-dialog.png',
+      escapeNotice: afterEsc.attrs.saveNoticeText,
+      backdropCancelled: fmtBackdrop.open === false,
+    });
+  });
+
+  /* --- 2. Все пять форматов: размеры, содержание, фон, сохранность сцены --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const scene0 = await sceneShot(page);
+    await installShareStub(page, 'resolve');
+    const summaries = [];
+    let lastChosen = null;
+    for (let index = 0; index < PHOTO_RATIO_SPECS.length; index += 1) {
+      const spec = PHOTO_RATIO_SPECS[index];
+      await openPhotoFormat(page);
+      const fmt = await formatInfo(page);
+      const expectedFocus = lastChosen ?? 'photo-ratio-2-3';
+      check(
+        fmt.open === true && fmt.activeElement === expectedFocus,
+        `формат ${spec.id}: окно открыто, фокус на ${lastChosen ? 'прошлом выбранном формате' : '2:3 по умолчанию'}`,
+        { active: fmt.activeElement, expected: expectedFocus },
+      );
+      const startedAt = Date.now();
+      const sharedFile = await shareViaFormat(page, spec.id, index + 1);
+      await waitNoticeShown(page);
+      await page.waitForTimeout(60);
+      // Плашка «Снимок передан…» живёт SAVE_NOTICE_MS = 3600 мс, а анализ большого PNG
+      // ниже (opaqueStats, photoComposition, pixelAt) занимает заметное время. Видимость,
+      // opacity и текст снимаем сразу после показа — до тяжёлых операций.
+      const noticeAtShare = await page.evaluate(() => {
+        const el = document.getElementById('save-notice');
+        return { hidden: el.hidden, text: el.textContent.trim(), opacity: Number(getComputedStyle(el).opacity) };
+      });
+      check(
+        noticeAtShare.hidden === false && noticeAtShare.opacity >= 0.99 && noticeAtShare.text === 'Снимок передан. Проверьте «Фото».',
+        `формат ${spec.id}: сразу после передачи видна плашка «Снимок передан. Проверьте «Фото».»`,
+        noticeAtShare,
+      );
+      const buffer = sharedFile.buffer;
+      ratioBuffers[spec.id] = buffer;
+      lastChosen = spec.buttonId;
+      const png = pngInfo(buffer);
+      check(
+        png.isPng && png.width === spec.width && png.height === spec.height,
+        `формат ${spec.id}: PNG ровно ${spec.width}×${spec.height}`,
+        png,
+      );
+      check(png.bitDepth === 8 && png.colorType === 6, `формат ${spec.id}: PNG 8 бит RGBA`, png);
+      check(
+        sharedFile.meta.count === index + 1 &&
+          sharedFile.meta.title === 'Студия света' &&
+          sharedFile.meta.text === null &&
+          sharedFile.meta.fileCount === 1 &&
+          sharedFile.meta.type === 'image/png',
+        `формат ${spec.id}: в системное меню передан один PNG-файл с заголовком «Студия света»`,
+        sharedFile.meta,
+      );
+      check(
+        photoNamePattern.test(sharedFile.meta.name),
+        `формат ${spec.id}: понятное имя PNG с датой и временем`,
+        sharedFile.meta.name,
+      );
+      check(
+        sharedFile.meta.lastModified >= startedAt - 1000 && sharedFile.meta.lastModified <= Date.now() + 1000,
+        `формат ${spec.id}: файл помечен временем снимка`,
+        { lastModified: sharedFile.meta.lastModified, startedAt },
+      );
+      check(
+        sharedFile.meta.size === buffer.length && buffer.length > 500_000,
+        `формат ${spec.id}: размер файла совпадает с PNG и это полноразмерный снимок`,
+        { size: sharedFile.meta.size, bytes: buffer.length },
+      );
+      const opaque = await opaqueStats(buffer);
+      check(
+        opaque.nonOpaque === 0 && opaque.width === spec.width && opaque.height === spec.height,
+        `формат ${spec.id}: PNG непрозрачный по всему кадру`,
+        opaque,
+      );
+      check(
+        opaque.meanLuma > 120 &&
+          opaque.meanLuma < 175 &&
+          opaque.sdLuma >= 18 &&
+          opaque.minLuma < 80 &&
+          opaque.maxLuma > 210 &&
+          opaque.maxLuma - opaque.minLuma > 100,
+        `формат ${spec.id}: серый фон и объёмный бюст со светотенью (не пустой и не пересвеченный)`,
+        opaque,
+      );
+      const comp = await photoComposition(buffer);
+      check(
+        comp.subjectWidth > 0 && comp.subjectHeight > comp.subjectWidth,
+        `формат ${spec.id}: бюст в снимке выше, чем шире (портретный силуэт целиком)`,
+        { subjectWidth: comp.subjectWidth, subjectHeight: comp.subjectHeight },
+      );
+      check(
+        comp.subjectPixels > 150_000 && comp.subjectFraction > 0.04 && comp.subjectFraction < 0.5,
+        `формат ${spec.id}: бюст занимает заметную часть снимка`,
+        { subjectPixels: comp.subjectPixels, subjectFraction: comp.subjectFraction },
+      );
+      const m = comp.margins;
+      check(
+        m.left >= 0.05 && m.top >= 0.05 && m.right >= 0.05 && m.bottom >= 0.05,
+        `формат ${spec.id}: бюст целиком в кадре, со всех сторон остаётся воздух (≥5%)`,
+        m,
+      );
+      check(
+        comp.edgeSubject['0.05'] === 0 && comp.edgeSubject['0.04'] === 0,
+        `формат ${spec.id}: в краевых полосах 4% и 5% нет бюста — макушка и подставка не обрезаны`,
+        comp.edgeSubject,
+      );
+      const cornerPixel = await pixelAt(buffer, 8, 3.5, 100, 100);
+      check(
+        lumaOf(cornerPixel.rgba) > 105 && Math.abs(cornerPixel.rgba[0] - cornerPixel.rgba[2]) < 16,
+        `формат ${spec.id}: в углу снимка, где на экране кнопки, серый фон, а не тёмный интерфейс`,
+        cornerPixel,
+      );
+      const after = await domInfo(page);
+      check(
+        after.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+          after.attrs.liveStatus === 'Снимок передан. Проверьте «Фото».' &&
+          after.visible.saveFallback === false &&
+          after.attrs.saveFallbackOpen === false,
+        `формат ${spec.id}: после передачи — «Снимок передан. Проверьте «Фото».» (вслух тоже), без окна ошибки`,
+        { notice: after.attrs.saveNoticeText, live: after.attrs.liveStatus },
+      );
+      check(
+        after.activeElement === 'photo-save' && after.visible.photoSave === true && after.attrs.photoDisabled === false,
+        `формат ${spec.id}: окно формата закрыто, «В Фото» снова доступна и в фокусе`,
+        { active: after.activeElement, disabled: after.attrs.photoDisabled },
+      );
+      check(
+        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+          after.attrs.undoDisabled === true &&
+          after.app.canUndo === 'false',
+        `формат ${spec.id}: снимок не меняет сцену, историю и localStorage`,
+      );
+      fs.writeFileSync(path.join(OUT, spec.artifact), buffer);
+      metrics.artifacts[spec.artifact] = buffer.length;
+      summaries.push({
+        id: spec.id,
+        dims: [spec.width, spec.height],
+        bytes: buffer.length,
+        name: sharedFile.meta.name,
+        meanLuma: opaque.meanLuma,
+        sdLuma: opaque.sdLuma,
+        minLuma: opaque.minLuma,
+        maxLuma: opaque.maxLuma,
+        subjectWidth: comp.subjectWidth,
+        subjectHeight: comp.subjectHeight,
+        subjectPixels: comp.subjectPixels,
+        subjectFraction: comp.subjectFraction,
+        margins: m,
+        edgeSubject: comp.edgeSubject,
+        artifact: spec.artifact,
+      });
+    }
+    check(
+      new Set(summaries.map((item) => item.dims.join('×'))).size === 5,
+      'все пять форматов дают разные размеры PNG',
+      summaries.map((item) => `${item.id}: ${item.dims.join('×')}`),
+    );
+    check(
+      JSON.stringify(Object.keys(ratioBuffers)) ===
+        JSON.stringify(PHOTO_RATIO_SPECS.map((spec) => spec.id)),
+      'в одном сеансе сохранены все пять форматов: 1:1, 4:5, 2:3, 3:4, 16:9',
+      Object.keys(ratioBuffers),
+    );
+    const cmpScene = await diffShots(scene0, await sceneShot(page));
+    check(cmpScene.diffPixels === 0 && cmpScene.maxDiff === 0, 'после пяти снимков 3D-кадр на экране не изменился ни на пиксель', cmpScene);
+    record(section, 'photoRatios', summaries);
+  });
+
+  /* --- 3. Открытая панель «Свет» не попадает в снимок и не меняет его --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const closedShare = await shareViaFormat(page, '4:5', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    check(
+      pngInfo(closedShare.buffer).width === 1888 && pngInfo(closedShare.buffer).height === 2360,
+      'контрольный снимок 4:5 при закрытой панели — 1888×2360',
+    );
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const opened = await domInfo(page);
+    check(
+      opened.visible.panel === true &&
+        opened.visible.photoSave === true &&
+        !rectsOverlap(opened.rects.photoSave, opened.rects.panel),
+      'при открытой панели «Свет» кнопка «В Фото» остаётся видна и не перекрывает панель',
+      { photo: opened.rects.photoSave, panel: opened.rects.panel },
+    );
+    await openPhotoFormat(page);
+    const fmtOnPanel = await formatInfo(page);
+    check(
+      fmtOnPanel.open === true && fmtOnPanel.activeElement === 'photo-ratio-4-5',
+      'над открытой панелью окно формата открывается, фокус — на прошлом выбранном 4:5',
+      fmtOnPanel.activeElement,
+    );
+    const behind = await page.evaluate(() => ({
+      panelHidden: document.querySelector('#light-panel').hidden,
+      appPanel: document.querySelector('#app').dataset.panel,
+    }));
+    check(behind.panelHidden === false && behind.appPanel === 'open', 'открытие окна формата не закрывает панель света под ним', behind);
+    const openShare = await shareViaFormat(page, '4:5', 2);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const cmpPanel = await diffShots(closedShare.buffer, openShare.buffer);
+    check(
+      cmpPanel.diffPixels === 0 && cmpPanel.maxDiff === 0,
+      'открытая панель «Свет» не попадает в снимок: PNG 4:5 при открытой и закрытой панели попиксельно одинаков (0 отличий)',
+      cmpPanel,
+    );
+    const afterPanel = await domInfo(page);
+    check(
+      afterPanel.app.panel === 'open' &&
+        afterPanel.visible.panel === true &&
+        afterPanel.visible.photoSave === true &&
+        afterPanel.activeElement === 'photo-save',
+      'после снимка с открытой панелью она остаётся открытой, «В Фото» на месте',
+      { panel: afterPanel.app.panel, active: afterPanel.activeElement },
+    );
+    check(
+      afterPanel.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        afterPanel.attrs.undoDisabled === true &&
+        afterPanel.app.canUndo === 'false',
+      'снимок при открытой панели не меняет сцену, лампу, историю и localStorage',
+    );
+    record(section, 'panelOpen', {
+      diffPixels: cmpPanel.diffPixels,
+      maxDiff: cmpPanel.maxDiff,
+      bytes: closedShare.buffer.length,
+    });
+  });
+
+  /* --- 4. Второй снимок при другом положении лампы: тот же формат и ракурс, другие тени --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const state0 = await readState(page);
+    const scene0 = await sceneShot(page);
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const firstShare = await shareViaFormat(page, '2:3', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const bufferA = firstShare.buffer;
+    check(
+      pngInfo(bufferA).width === 1572 && pngInfo(bufferA).height === 2358,
+      'первый снимок 2:3 — PNG 1572×2358',
+      pngInfo(bufferA),
+    );
+    const cmpWithMain = await diffShots(bufferA, ratioBuffers['2:3']);
+    check(
+      cmpWithMain.diffPixels === 0 && cmpWithMain.maxDiff === 0,
+      'PNG 2:3 из нового сеанса попиксельно совпадает с прежним снимком 2:3 (кадр детерминирован)',
+      cmpWithMain,
+    );
+
+    // Лампа управляется в открытой панели «Свет»: сначала открываем её.
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    await page.locator('#orbit').focus();
+    for (let index = 0; index < 6; index += 1) await page.locator('#orbit').press('ArrowRight');
+    const stateLight = await readStateAfterSave(page, 350);
+    const rawLight = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(
+      stateLight.azimuth !== state0.azimuth &&
+        stateLight.yaw === state0.yaw &&
+        stateLight.pitch === state0.pitch &&
+        stateLight.zoom === state0.zoom &&
+        stateLight.elevation === state0.elevation,
+      'перед вторым снимком изменено только положение лампы; ракурс, масштаб и высота прежние',
+      { before: state0, after: stateLight },
+    );
+    const infoLight = await domInfo(page);
+    check(infoLight.attrs.undoDisabled === false, 'поворот лампы стал шагом истории — снимок его не добавлял');
+    await openPhotoFormat(page);
+    const secondShare = await shareViaFormat(page, '2:3', 2);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const bufferB = secondShare.buffer;
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawLight &&
+        (await domInfo(page)).attrs.undoDisabled === false,
+      'второй снимок не меняет сцену, положение лампы и историю',
+    );
+    const pngB = pngInfo(bufferB);
+    check(
+      pngB.isPng && pngB.width === 1572 && pngB.height === 2358,
+      'второй PNG — того же формата 2:3, 1572×2358',
+      pngB,
+    );
+    const diffAB = await diffShots(bufferA, bufferB);
+    check(
+      diffAB.diffPixels > 50_000 && diffAB.maxDiff >= 20,
+      'два снимка 2:3 при разном положении лампы действительно различаются — тени изменились',
+      { diffPixels: diffAB.diffPixels, maxDiff: diffAB.maxDiff },
+    );
+    const compA = await photoComposition(bufferA);
+    const compB = await photoComposition(bufferB);
+    check(
+      Math.abs(compA.subjectWidth - compB.subjectWidth) <= 4 &&
+        Math.abs(compA.subjectHeight - compB.subjectHeight) <= 4 &&
+        Math.abs(compA.margins.left - compB.margins.left) <= 0.01 &&
+        Math.abs(compA.margins.bottom - compB.margins.bottom) <= 0.01,
+      'во втором снимке бюст стоит там же и того же размера — кадр и масштаб не сдвинулись',
+      {
+        first: { w: compA.subjectWidth, h: compA.subjectHeight, margins: compA.margins },
+        second: { w: compB.subjectWidth, h: compB.subjectHeight, margins: compB.margins },
+      },
+    );
+    const cmpPose = await compareScenes(scene0, await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    check(
+      cmpPose.alpha.xor === 0 && cmpPose.alpha.identical === true,
+      'силуэт и ракурс на экране после смены лампы те же (маска совпадает попиксельно)',
+      cmpPose.alpha,
+    );
+    check(
+      cmpPose.interior.changedFraction > 0.01,
+      'на экране заметная доля освещённой поверхности изменила яркость — свет и тени пересчитаны',
+      cmpPose.interior,
+    );
+    fs.writeFileSync(path.join(OUT, 'stage6-17-export-portrait-other-light.png'), bufferB);
+    metrics.artifacts['stage6-17-export-portrait-other-light.png'] = bufferB.length;
+    record(section, 'photoOtherLight', {
+      firstBytes: bufferA.length,
+      secondBytes: bufferB.length,
+      dims: [pngB.width, pngB.height],
+      sameAsPrevious2x3: cmpWithMain.diffPixels === 0,
+      lightA: { azimuth: state0.azimuth, elevation: state0.elevation },
+      lightB: { azimuth: stateLight.azimuth, elevation: stateLight.elevation },
+      diff: { diffPixels: diffAB.diffPixels, maxDiff: diffAB.maxDiff },
+      subjectFirst: { w: compA.subjectWidth, h: compA.subjectHeight, margins: compA.margins },
+      subjectSecond: { w: compB.subjectWidth, h: compB.subjectHeight, margins: compB.margins },
+      artifact: 'stage6-17-export-portrait-other-light.png',
+    });
+  });
+
+  /* --- 5. Нет системного меню: выбранный формат уходит в запасной путь «Файлы», затем повтор --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const scene0 = await sceneShot(page);
+    const info0 = await domInfo(page);
+    await installShareStub(page, 'none');
+    await openPhotoFormat(page);
+    await tapPhotoRatio(page, '4:5');
+    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
+    await page.waitForTimeout(90);
+    const fmtAfter = await formatInfo(page);
+    const info = await domInfo(page);
+    check(
+      fmtAfter.open === false,
+      'без системного меню окно формата закрывается перед запасным окном «Файлы»',
+      { formatOpen: fmtAfter.open },
+    );
+    check(
+      info.attrs.saveFallbackOpen === true && info.visible.saveFallback === true,
+      'без системного меню открывается окно запасного сохранения',
+    );
+    check(info.attrs.saveFallbackRole === 'alertdialog', 'запасное окно — alertdialog для VoiceOver', {
+      role: info.attrs.saveFallbackRole,
+    });
+    check(
+      info.attrs.saveFallbackLabelledby === 'save-fallback-title' &&
+        info.attrs.saveFallbackTitle === 'Не удалось сохранить в «Фото»',
+      'у окна запасного сохранения понятный заголовок',
+      info.attrs.saveFallbackTitle,
+    );
+    check(
+      info.attrs.saveFallbackText.includes('не умеет') &&
+        info.attrs.saveFallbackText.includes('Сцена осталась на месте') &&
+        info.attrs.saveFallbackText.includes('«Файлы»') &&
+        info.attrs.saveFallbackText.includes('PNG'),
+      'окно объясняет причину, успокаивает о сцене и предлагает PNG в «Файлы»',
+      info.attrs.saveFallbackText,
+    );
+    check(
+      info.attrs.saveHintHidden === true &&
+        info.attrs.saveFilesText === 'Сохранить в «Файлы»' &&
+        info.attrs.saveFallbackCloseText === 'Закрыть',
+      'в окне две понятные кнопки: «Сохранить в «Файлы»» и «Закрыть»',
+    );
+    check(info.activeElement === 'save-to-files', 'фокус сразу на главном действии — сохранить в «Файлы»', {
+      active: info.activeElement,
+    });
+    check(
+      info.attrs.liveStatus === info.attrs.saveFallbackText,
+      'VoiceOver озвучивает содержимое окна сохранения',
+      { live: info.attrs.liveStatus },
+    );
+    const dialog = info.rects.saveFallback;
+    check(
+      dialog.width > 300 &&
+        dialog.width <= 560.5 &&
+        dialog.left >= 0 &&
+        dialog.right <= PORTRAIT.width + 0.5 &&
+        dialog.top >= 0 &&
+        dialog.bottom <= PORTRAIT.height + 0.5,
+      'окно сохранения целиком на экране, не шире 560 px',
+      dialog,
+    );
+    check(
+      info.rects.saveToFiles.width >= 44 &&
+        info.rects.saveToFiles.height >= 44 &&
+        info.rects.saveFallbackClose.width >= 44 &&
+        info.rects.saveFallbackClose.height >= 44,
+      'кнопки окна — крупные зоны нажатия',
+      { files: info.rects.saveToFiles, close: info.rects.saveFallbackClose },
+    );
+    check(
+      info.visible.saveNotice === false && (await page.evaluate(() => window.__shareCalls.length)) === 0,
+      'без поддержки меню оно не вызывается, ложного сообщения об успехе нет',
+    );
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        info.attrs.undoDisabled === info0.attrs.undoDisabled,
+      'открытое окно не меняет сцену, историю и localStorage',
+    );
+    const cmpSceneDialog = await diffShots(scene0, await sceneShot(page));
+    check(
+      cmpSceneDialog.diffPixels === 0 && cmpSceneDialog.maxDiff === 0,
+      'под окном остался тот же 3D-кадр — сцена сохранена',
+      cmpSceneDialog,
+    );
+    const fallbackShot = await fullShot(page, 'stage6-18-fallback-files.png');
+    check(fallbackShot.length > 100_000, 'кадр запасного окна сохранён как артефакт', { bytes: fallbackShot.length });
+
+    const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
+    await page.locator('#save-to-files').tap();
+    const download = await downloadPromise;
+    // «Снимок сохраняется в «Файлы».» живёт SAVE_NOTICE_MS = 3600 мс, а ниже — saveAs,
+    // попиксельное сравнение большого PNG и ещё один diff; снимаем плашку сразу.
+    const noticeAfterFiles = await page.evaluate(() => {
+      const el = document.getElementById('save-notice');
+      return { hidden: el.hidden, text: el.textContent.trim(), opacity: Number(getComputedStyle(el).opacity) };
+    });
+    check(
+      noticeAfterFiles.hidden === false && noticeAfterFiles.opacity >= 0.99 && noticeAfterFiles.text === 'Снимок сохраняется в «Файлы».',
+      'сразу после запуска записи видна плашка «Снимок сохраняется в «Файлы».»',
+      noticeAfterFiles,
+    );
+    const savePath = path.join(OUT, 'stage6-export-files.png');
+    await download.saveAs(savePath);
+    const downloaded = fs.readFileSync(savePath);
+    const downloadedInfo = pngInfo(downloaded);
+    check(photoNamePattern.test(download.suggestedFilename()), '«Файлы» получают PNG с понятным именем', download.suggestedFilename());
+    check(
+      downloadedInfo.isPng && downloadedInfo.width === 1888 && downloadedInfo.height === 2360,
+      'файл для «Файлов» — PNG выбранного формата 4:5, 1888×2360',
+      downloadedInfo,
+    );
+    const cmpDownload = await diffShots(downloaded, ratioBuffers['4:5']);
+    check(
+      cmpDownload.diffPixels === 0 && cmpDownload.maxDiff === 0,
+      'PNG для «Файлов» попиксельно совпадает с чистым снимком «В Фото» того же формата 4:5',
+      cmpDownload,
+    );
+    metrics.artifacts['stage6-export-files.png'] = downloaded.length;
+    await page.waitForTimeout(300);
+    const afterFiles = await domInfo(page);
+    check(
+      afterFiles.attrs.saveFallbackOpen === false && afterFiles.visible.saveFallback === false,
+      'после запуска записи окно закрывается',
+    );
+    check(
+      afterFiles.attrs.saveNoticeText === 'Снимок сохраняется в «Файлы».',
+      'показано сообщение о сохранении в «Файлы» (не в «Фото»)',
+      { notice: afterFiles.attrs.saveNoticeText },
+    );
+    check(afterFiles.activeElement === 'photo-save', 'после закрытия окна фокус вернулся на «В Фото»', {
+      active: afterFiles.activeElement,
+    });
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        afterFiles.attrs.undoDisabled === info0.attrs.undoDisabled,
+      'запись в «Файлы» не меняет сцену и историю',
+    );
+    const cmpAfterFiles = await diffShots(scene0, await sceneShot(page));
+    check(cmpAfterFiles.diffPixels === 0, 'после запасного сохранения 3D-кадр не изменился', cmpAfterFiles);
+
+    // После запасного пути можно снова попробовать «В Фото» — окно формата с прошлым выбором.
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const retryFmt = await formatInfo(page);
+    check(
+      retryFmt.open === true && retryFmt.activeElement === 'photo-ratio-4-5' && retryFmt.shareCalls === 0,
+      'после «Файлов» повторное «В Фото» снова показывает выбор формата с фокусом на прошлом 4:5',
+      { open: retryFmt.open, active: retryFmt.activeElement, shareCalls: retryFmt.shareCalls },
+    );
+    const retryShare = await shareViaFormat(page, '2:3', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const retry = await domInfo(page);
+    check(
+      pngInfo(retryShare.buffer).width === 1572 &&
+        pngInfo(retryShare.buffer).height === 2358 &&
+        retry.attrs.saveFallbackOpen === false &&
+        retry.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+        retry.activeElement === 'photo-save',
+      'после «Файлов» повторный снимок 2:3 снова передаётся в меню «Поделиться»',
+      { dims: pngInfo(retryShare.buffer), notice: retry.attrs.saveNoticeText },
+    );
+
+    record(section, 'filesFallback', {
+      dialog,
+      file: { name: download.suggestedFilename(), bytes: downloaded.length, png: downloadedInfo },
+      matchesPhotoExport4x5: cmpDownload.diffPixels === 0,
+      artifact: 'stage6-18-fallback-files.png',
+      formatClosedBeforeFallback: fmtAfter.open === false,
+    });
+  });
+
+  /* --- 6. Отказ доступа, закрытое меню, синхронный сбой и Escape под открытой панелью --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const scene0 = await sceneShot(page);
+    const info0 = await domInfo(page);
+
+    await installShareStub(page, 'denied');
+    await openPhotoFormat(page);
+    await tapPhotoRatio(page, '2:3');
+    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
+    await page.waitForTimeout(90);
+    const denied = await domInfo(page);
+    check(
+      denied.attrs.saveFallbackText.includes('Доступ к «Фото» не разрешён') &&
+        denied.attrs.saveFallbackText.includes('Сцена осталась на месте') &&
+        denied.attrs.saveFallbackText.includes('«Файлы»'),
+      'при отказе доступа сцена остаётся, причина названа, предлагаются «Файлы»',
+      denied.attrs.saveFallbackText,
+    );
+    check(
+      denied.attrs.saveHintHidden === false &&
+        denied.attrs.saveHintText.includes('Настройк') &&
+        denied.attrs.saveHintText.includes('Safari') &&
+        denied.attrs.saveHintText.includes('«Фото»') &&
+        denied.attrs.saveHintText.includes('«Файлы»'),
+      'при отказе доступа подсказка говорит проверить разрешение в Настройках iPad или сохранить в «Файлы»',
+      denied.attrs.saveHintText,
+    );
+    check(
+      denied.visible.saveNotice === false &&
+        denied.activeElement === 'save-to-files' &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 1,
+      'при отказе нет ложного «сохранено», фокус на «Файлы», меню вызывалось один раз',
+    );
+    check(
+      denied.attrs.liveStatus === denied.attrs.saveFallbackText,
+      'при отказе VoiceOver слышит объяснение и вариант с «Файлами»',
+      { live: denied.attrs.liveStatus },
+    );
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        denied.attrs.undoDisabled === info0.attrs.undoDisabled,
+      'отказ доступа не меняет сцену, свет, историю и localStorage',
+    );
+    const cmpDeniedScene = await diffShots(scene0, await sceneShot(page));
+    check(cmpDeniedScene.diffPixels === 0, 'после отказа доступа 3D-кадр тот же', cmpDeniedScene);
+    const deniedShot = await fullShot(page, 'stage6-19-denied-photos.png');
+    check(deniedShot.length > 100_000, 'кадр отказа доступа сохранён как артефакт', { bytes: deniedShot.length });
+
+    await page.locator('#save-fallback-close').tap();
+    await page.waitForFunction(() => !document.querySelector('#save-fallback').open, null, { timeout: 2000 });
+    await page.waitForTimeout(90);
+    const closed = await domInfo(page);
+    check(
+      closed.attrs.saveFallbackOpen === false &&
+        closed.activeElement === 'photo-save' &&
+        closed.visible.saveNotice === false &&
+        closed.attrs.liveStatus.includes('Сохранение отменено'),
+      '«Закрыть» возвращает к сцене и фокус на «В Фото», без ложного успеха',
+      { active: closed.activeElement, live: closed.attrs.liveStatus },
+    );
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        (await readState(page)).azimuth === DEFAULT_STATE.azimuth,
+      'закрытие окна не меняет положение лампы и сцену',
+    );
+
+    await installShareStub(page, 'abort');
+    await openPhotoFormat(page);
+    const abortedShare = await shareViaFormat(page, '3:4', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const aborted = await domInfo(page);
+    check(
+      pngInfo(abortedShare.buffer).width === 1770 &&
+        pngInfo(abortedShare.buffer).height === 2360 &&
+        aborted.attrs.saveFallbackOpen === false &&
+        aborted.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.',
+      'закрытое пользователем меню — это отмена, без окна ошибки; PNG был формата 3:4',
+      { notice: aborted.attrs.saveNoticeText, dialog: aborted.attrs.saveFallbackOpen, png: pngInfo(abortedShare.buffer) },
+    );
+    check(
+      aborted.attrs.liveStatus === 'Сохранение отменено. Сцена осталась прежней.' &&
+        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        aborted.activeElement === 'photo-save',
+      'отмена озвучена, сцена, свет и история не изменились, фокус на «В Фото»',
+      { live: aborted.attrs.liveStatus, active: aborted.activeElement },
+    );
+
+    // Панель света открыта; синхронный сбой системного меню не должен сломать её и Escape.
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(360);
+    const panelBefore = await domInfo(page);
+    check(
+      panelBefore.visible.panel === true && panelBefore.visible.photoSave === true,
+      'перед сбоем панель света и «В Фото» открыты',
+    );
+    await installShareStub(page, 'throw');
+    await openPhotoFormat(page);
+    await tapPhotoRatio(page, '1:1');
+    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
+    await page.waitForTimeout(90);
+    const failed = await domInfo(page);
+    check(
+      failed.attrs.saveFallbackText.includes('не получилось') &&
+        failed.attrs.saveFallbackText.includes('Сцена осталась на месте') &&
+        failed.attrs.saveFallbackText.includes('«Файлы»') &&
+        failed.attrs.saveHintHidden === true,
+      'при синхронном сбое окно говорит, что не получилось, и предлагает «Файлы»',
+      failed.attrs.saveFallbackText,
+    );
+    check(
+      failed.app.panel === 'open' && failed.visible.panel === true && failed.visible.photoSave === true,
+      'сбой сохранения не закрывает панель света и не прячет кнопки',
+    );
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#save-fallback').open, null, { timeout: 2000 });
+    await page.waitForTimeout(120);
+    const afterEscape = await domInfo(page);
+    check(
+      afterEscape.app.panel === 'open' && afterEscape.visible.panel === true,
+      'Escape закрывает только окно сохранения, а не панель света под ним',
+      { panel: afterEscape.app.panel },
+    );
+    check(
+      afterEscape.activeElement === 'photo-save',
+      'после Escape фокус возвращается на «В Фото»',
+      { active: afterEscape.activeElement },
+    );
+    check(
+      afterEscape.attrs.undoDisabled === info0.attrs.undoDisabled &&
+        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0,
+      'сбой и Escape не изменили историю, лампу и localStorage',
+    );
+    const cmpFailedScene = await diffShots(scene0, await sceneShot(page));
+    check(cmpFailedScene.diffPixels === 0, 'после сбоя и Escape 3D-кадр остался прежним', cmpFailedScene);
+
+    record(section, 'errors', {
+      denied: { text: denied.attrs.saveFallbackText, hint: denied.attrs.saveHintText, shareCalls: 1 },
+      abortedNotice: aborted.attrs.saveNoticeText,
+      abortedPngDims: pngInfo(abortedShare.buffer),
+      failed: { text: failed.attrs.saveFallbackText, panelStayedOpenAfterEscape: afterEscape.app.panel === 'open' },
+      artifacts: { denied: 'stage6-19-denied-photos.png' },
+    });
+  });
+
+  /* --- 7. Альбом, узкое окно и крупный текст: формат не зависит от раскладки --- */
+  await withSession({ viewport: LANDSCAPE, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(380);
+    const open = await domInfo(page);
+    check(
+      open.visible.panel === true &&
+        open.visible.photoSave === true &&
+        !rectsOverlap(open.rects.photoSave, open.rects.panel) &&
+        open.rects.panel.top >= open.rects.photoSave.bottom,
+      'альбом: боковая панель начинается ниже «В Фото» и не перекрывает её',
+      { photo: open.rects.photoSave, panel: open.rects.panel },
+    );
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const fmt = await formatInfo(page);
+    checkDialogFits(fmt, LANDSCAPE, 'альбом 1180×820');
+    checkFormatButtonsHealthy(fmt, 'альбом 1180×820');
+    check(
+      fmt.activeElement === 'photo-ratio-16-9',
+      'альбом: первый фокус — 16:9, ближайший к пропорциям широкого окна',
+      fmt.activeElement,
+    );
+    const panelBehind = await page.evaluate(() => document.querySelector('#app').dataset.panel);
+    check(panelBehind === 'open', 'альбом: при открытии окна формата панель света остаётся открытой', { panel: panelBehind });
+    const pageShotLandscape = await fullShot(page, 'stage6-23-format-dialog-landscape.png');
+    check(pageShotLandscape.length > 100_000, 'альбом: кадр окна формата сохранён', { bytes: pageShotLandscape.length });
+    const sharedFile = await shareViaFormat(page, '16:9', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const png = pngInfo(sharedFile.buffer);
+    check(png.isPng && png.width === 2368 && png.height === 1332, 'альбом: формат 16:9 даёт PNG 2368×1332', png);
+    const opaque = await opaqueStats(sharedFile.buffer);
+    check(opaque.nonOpaque === 0 && opaque.minLuma < 80 && opaque.maxLuma > 210, 'альбом: PNG 16:9 непрозрачный, с бюстом и светотенью', opaque);
+    const cmp = await diffShots(sharedFile.buffer, ratioBuffers['16:9']);
+    check(
+      cmp.diffPixels === 0 && cmp.maxDiff === 0,
+      'альбом 1180×820 и портрет 820×1180 дают попиксельно одинаковый PNG 16:9 — формат не зависит от окна и панели',
+      cmp,
+    );
+    const after = await domInfo(page);
+    check(
+      after.app.panel === 'open' &&
+        after.visible.panel === true &&
+        after.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+        after.activeElement === 'photo-save',
+      'альбом: панель осталась открыта после снимка, «В Фото» в фокусе, сообщение об успехе',
+      { panel: after.app.panel, notice: after.attrs.saveNoticeText, active: after.activeElement },
+    );
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        after.attrs.undoDisabled === true &&
+        after.app.canUndo === 'false',
+      'альбом: снимок 16:9 не меняет сцену, историю и localStorage',
+    );
+    fs.writeFileSync(path.join(OUT, 'stage6-20-export-landscape.png'), sharedFile.buffer);
+    metrics.artifacts['stage6-20-export-landscape.png'] = sharedFile.buffer.length;
+    record(section, 'landscape', {
+      file: { name: sharedFile.meta.name, bytes: sharedFile.meta.size, png },
+      opaque,
+      cleanEqPortrait: cmp.diffPixels === 0,
+      dialog: fmt.dialogRect,
+      dialogArtifact: 'stage6-23-format-dialog-landscape.png',
+      artifact: 'stage6-20-export-landscape.png',
+    });
+  });
+
+  await withSession({ viewport: NARROW, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const fmt = await formatInfo(page);
+    checkDialogFits(fmt, NARROW, 'узкое окно 540×900');
+    checkFormatButtonsHealthy(fmt, 'узкое окно 540×900');
+    check(
+      fmt.activeElement === 'photo-ratio-2-3',
+      'узкое окно 540×900: первый фокус — 2:3',
+      fmt.activeElement,
+    );
+    check(
+      fmt.buttons.every((b) => b.rect.top >= fmt.dialogRect.top && b.rect.bottom <= fmt.dialogRect.bottom),
+      'узкое окно 540×900: все пять кнопок формата в пределах окна без прокрутки',
+      fmt.buttons.map((b) => b.rect),
+    );
+    const sharedFile = await shareViaFormat(page, '4:5', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const png = pngInfo(sharedFile.buffer);
+    check(png.isPng && png.width === 1888 && png.height === 2360, 'узкое окно: формат 4:5 даёт PNG 1888×2360', png);
+    const opaque = await opaqueStats(sharedFile.buffer);
+    check(opaque.nonOpaque === 0 && opaque.minLuma < 80 && opaque.maxLuma > 210, 'узкое окно: PNG 4:5 непрозрачный, с бюстом и светотенью', opaque);
+    const cmp = await diffShots(sharedFile.buffer, ratioBuffers['4:5']);
+    check(
+      cmp.diffPixels === 0 && cmp.maxDiff === 0,
+      'узкое окно 540×900 даёт попиксельно тот же PNG 4:5, что и портрет 820×1180',
+      cmp,
+    );
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        (await domInfo(page)).attrs.undoDisabled === true,
+      'узкое окно: снимок не меняет сцену и историю',
+    );
+    fs.writeFileSync(path.join(OUT, 'stage6-21-export-narrow.png'), sharedFile.buffer);
+    metrics.artifacts['stage6-21-export-narrow.png'] = sharedFile.buffer.length;
+
+    // Тот же узкий экран с текстом 200%: окно формата умещается, кнопки доступны, подписи целы.
+    await applyLargeText(page);
+    await page.waitForTimeout(140);
+    await openPhotoFormat(page);
+    await page.waitForTimeout(100);
+    const fmt2 = await formatInfo(page);
+    checkDialogFits(fmt2, NARROW, 'узкое окно 540×900, текст 200%');
+    checkFormatButtonsHealthy(fmt2, 'узкое окно 540×900, текст 200%');
+    check(
+      fmt2.buttons.every((b) => b.rect.left >= fmt2.dialogRect.left && b.rect.right <= fmt2.dialogRect.right),
+      'узкое окно 540×900, текст 200%: кнопки формата не выходят за окно по ширине (переносятся на строки)',
+      fmt2.buttons.map((b) => ({ ratio: b.ratio, rect: b.rect })),
+    );
+    check(
+      fmt2.cancel.rect.right <= fmt2.dialogRect.right + 0.5 && fmt2.cancel.rect.left >= fmt2.dialogRect.left - 0.5,
+      'узкое окно 540×900, текст 200%: кнопка «Отмена» внутри окна',
+      { cancel: fmt2.cancel.rect, dialog: fmt2.dialogRect },
+    );
+    const shotNarrowLarge = await fullShot(page, 'stage6-23-format-dialog-narrow-text200.png');
+    check(shotNarrowLarge.length > 100_000, 'узкое окно с текстом 200%: кадр окна формата сохранён', { bytes: shotNarrowLarge.length });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 2000 });
+    await page.waitForTimeout(100);
+    const afterNarrow = await domInfo(page);
+    check(
+      (await page.evaluate(() => window.__shareCalls.length)) === 1 &&
+        afterNarrow.activeElement === 'photo-save' &&
+        afterNarrow.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.',
+      'узкое окно, текст 200%: Escape закрывает окно формата без лишнего вызова меню',
+      { active: afterNarrow.activeElement, notice: afterNarrow.attrs.saveNoticeText },
+    );
+    record(section, 'narrow', {
+      file: { name: sharedFile.meta.name, bytes: sharedFile.meta.size, png },
+      opaque,
+      eqPortrait: cmp.diffPixels === 0,
+      dialog: fmt.dialogRect,
+      dialogText200: fmt2.dialogRect,
+      dialogText200Scroll: fmt2.scroll,
+      artifact: 'stage6-21-export-narrow.png',
+      artifactText200: 'stage6-23-format-dialog-narrow-text200.png',
+    });
+  });
+
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    await applyLargeText(page);
+    await installShareStub(page, 'resolve');
+    const infoBefore = await domInfo(page);
+    check(infoBefore.app.textScale === 'large', 'портрет 200%: крупный текст включён');
+    await openPhotoFormat(page);
+    const fmt = await formatInfo(page);
+    checkDialogFits(fmt, PORTRAIT, 'портрет 820×1180, текст 200%');
+    checkFormatButtonsHealthy(fmt, 'портрет 820×1180, текст 200%');
+    check(
+      fmt.buttons.every((b) => b.rect.left >= fmt.dialogRect.left && b.rect.right <= fmt.dialogRect.right) &&
+        fmt.dialogRect.width <= 600.5,
+      'портрет 200%: кнопки формата внутри окна шириной не более 600 px',
+      { dialog: fmt.dialogRect, buttons: fmt.buttons.map((b) => b.rect) },
+    );
+    const shotLarge = await fullShot(page, 'stage6-23-format-dialog-text200.png');
+    check(shotLarge.length > 100_000, 'портрет 200%: кадр окна формата сохранён', { bytes: shotLarge.length });
+    const sharedFile = await shareViaFormat(page, '2:3', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(70);
+    const png = pngInfo(sharedFile.buffer);
+    check(png.isPng && png.width === 1572 && png.height === 2358, 'портрет 200%: формат 2:3 даёт PNG 1572×2358', png);
+    const cmp = await diffShots(sharedFile.buffer, ratioBuffers['2:3']);
+    check(
+      cmp.diffPixels === 0 && cmp.maxDiff === 0,
+      'портрет 200%: PNG 2:3 попиксельно совпадает с обычным снимком 2:3 — крупный текст и интерфейс в снимок не входят',
+      cmp,
+    );
+    const after = await domInfo(page);
+    check(
+      after.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+        after.activeElement === 'photo-save' &&
+        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        after.attrs.undoDisabled === true,
+      'портрет 200%: снимок 2:3 передан, сцена, история и localStorage не изменились',
+      { notice: after.attrs.saveNoticeText, active: after.activeElement },
+    );
+    record(section, 'text200', {
+      dialog: fmt.dialogRect,
+      scroll: fmt.scroll,
+      file: { name: sharedFile.meta.name, bytes: sharedFile.meta.size, png },
+      eqUsual: cmp.diffPixels === 0,
+      artifact: 'stage6-23-format-dialog-text200.png',
+    });
+  });
+
+  const current = metrics.sections[section] ?? {};
+  serialize(section, { ...current });
+}
+
+/* ------------------------------------------------------------------ */
+/* 12. Приближение и перемещение кадра (исправление проверки на iPad)   */
+/* ------------------------------------------------------------------ */
+
+async function sectionZoomPanFix() {
+  const section = '12. Приближение и перемещение кадра';
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const info0 = await domInfo(page);
+    checkClosedFresh(info0);
+    const label = info0.attrs.canvasLabel || '';
+    check(
+      /двумя пальцами/.test(label) &&
+        /перемест/.test(label) &&
+        /увеличенн/.test(label) &&
+        /прав[а-я]+ кнопк/.test(label),
+      'VoiceOver-подпись сцены объясняет: двумя пальцами масштаб, ими же вместе — перемещение увеличенного кадра, правая кнопка мыши тоже перемещает',
+      { label },
+    );
+
+    const initialScene = await sceneShot(page);
+    const initialSingle = await analyzeSingle(initialScene, PORTRAIT.width, PORTRAIT.height);
+
+    // Симметричное разведение пальцев вокруг центра головы: масштаб 1 → 1.9.
+    await touchPinch(page, { x: 375, y: 426 }, { x: 445, y: 426 }, { x: 245, y: 426 }, { x: 575, y: 426 }, {
+      steps: 10,
+      hold: 14,
+    });
+    const zoomed = await readStateAfterSave(page, 360);
+    assertState(
+      zoomed,
+      {
+        version: 4,
+        yaw: 26,
+        pitch: -3,
+        zoom: 1.9,
+        panX: 0,
+        panY: 0,
+        azimuth: 322,
+        elevation: 36,
+        primaryLight: DEFAULT_STATE.primaryLight,
+        secondLight: null,
+        hasRotated: false,
+      },
+      0.04,
+      'после симметричного приближения до 1.9',
+    );
+    const croppedScene = await sceneShot(page, 'stage6-12-zoom-cropped.png');
+    const cropped = await analyzeSingle(croppedScene, PORTRAIT.width, PORTRAIT.height);
+    check(
+      cropped.alpha.areaCss > initialSingle.alpha.areaCss * 2,
+      'масштаб 1.9 заметно увеличивает голову (площадь больше чем в 2 раза)',
+      { before: initialSingle.alpha.areaCss, after: cropped.alpha.areaCss },
+    );
+    check(
+      cropped.alpha.bboxCss[1] < initialSingle.alpha.bboxCss[1] - 100 && cropped.alpha.bboxCss[1] >= 0,
+      'масштаб 1.9 поднимает макушку обрубовки к верхнему краю кадра (больше чем на 100 px выше исходного положения)',
+      { before: initialSingle.alpha.bboxCss, after: cropped.alpha.bboxCss },
+    );
+
+    // Два пальца вместе вниз на 110 px: раньше это никак не двигало кадр.
+    await touchTwoDrag(page, { x: 360, y: 300 }, { x: 460, y: 300 }, { x: 360, y: 410 }, { x: 460, y: 410 }, {
+      steps: 12,
+      hold: 16,
+    });
+    const panned = await readStateAfterSave(page, 360);
+    check(zoomed !== null && panned !== null, 'после жеста перемещения состояние сохранено');
+    check(panned.zoom > 1.8 && panned.zoom <= 1.901, 'перемещение двумя пальцами сохраняет приближение (около 1.9)', {
+      zoom: panned.zoom,
+    });
+    assertNear(panned.panX, 0, 0.06, 'симметричное движение двух пальцев вниз не сдвигает кадр по горизонтали');
+    check(panned.panY > 0.5, 'два пальца вместе вниз перемещают увеличенный кадр вниз (panY > 0.5)', {
+      panY: panned.panY,
+    });
+    assertNear(panned.yaw, 26, 0.001, 'перемещение двумя пальцами не поворачивает голову по yaw');
+    assertNear(panned.pitch, -3, 0.001, 'перемещение двумя пальцами не наклоняет голову по pitch');
+    assertNear(panned.azimuth, 322, 0.001, 'перемещение кадра не двигает первую лампу');
+    assertNear(panned.elevation, 36, 0.001, 'перемещение кадра не меняет высоту света');
+    const pannedScene = await sceneShot(page, 'stage6-12-zoom-after-pan.png');
+    const pannedSingle = await analyzeSingle(pannedScene, PORTRAIT.width, PORTRAIT.height);
+    check(
+        pannedSingle.alpha.bboxCss[1] > cropped.alpha.bboxCss[1] + 15,
+        'после движения двумя пальцами вниз верх силуэта опускается больше чем на 15 px',
+      { before: cropped.alpha.bboxCss, after: pannedSingle.alpha.bboxCss },
+    );
+    check(
+        pannedSingle.alpha.bboxCss[1] > 12,
+        'макушка после перемещения видна целиком, с запасом от верхнего края',
+      { bbox: pannedSingle.alpha.bboxCss },
+    );
+
+    // Отмена: весь жест перемещения — один шаг, возвращает точный кадр 1.9 без сдвига.
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(140);
+    const afterUndo = await readStateAfterSave(page, 260);
+    assertNear(afterUndo.zoom, 1.9, 0.001, 'отмена перемещения возвращает точный масштаб 1.9');
+    assertNear(afterUndo.panX, 0, 0.001, 'отмена перемещения возвращает panX = 0');
+    assertNear(afterUndo.panY, 0, 0.001, 'отмена перемещения возвращает panY = 0');
+    await waitFrames(page, 2);
+    const undoDiff = await diffShots(croppedScene, await sceneShot(page));
+    check(
+      undoDiff.diffPixels === 0 && undoDiff.maxDiff === 0,
+      'после одной отмены кадр совпадает с исходным увеличенным кадром до перемещения (0 отличий)',
+      undoDiff,
+    );
+
+    // Повторяем перемещение и проверяем сохранение кадра после перезагрузки.
+    await touchTwoDrag(page, { x: 360, y: 300 }, { x: 460, y: 300 }, { x: 360, y: 410 }, { x: 460, y: 410 }, {
+      steps: 12,
+      hold: 16,
+    });
+    const pannedAgain = await readStateAfterSave(page, 360);
+    check(pannedAgain.panY > 0.5 && pannedAgain.zoom > 1.8, 'повторное перемещение снова сдвигает увеличенный кадр вниз', {
+      zoom: pannedAgain.zoom,
+      panY: pannedAgain.panY,
+    });
+    const pannedAgainScene = await sceneShot(page);
+    await reloadScene(page);
+    const reloadedState = await readState(page);
+    assertState(reloadedState, pannedAgain, 0.001, 'масштаб и сдвиг кадра сохраняются после перезагрузки');
+    const reloadDiff = await diffShots(pannedAgainScene, await sceneShot(page));
+    check(
+      reloadDiff.diffPixels === 0 && reloadDiff.maxDiff === 0,
+      'после перезагрузки увеличенный и перемещённый кадр совпадает попиксельно',
+      reloadDiff,
+    );
+    checkClosedFresh(await domInfo(page), { rotated: false, canUndo: false });
+
+    // Правая кнопка мыши на компьютере тоже перемещает увеличенный кадр.
+    const beforeMouse = await readState(page);
+    await page.mouse.move(410, 300);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(355, 215, { steps: 8 });
+    await page.mouse.up({ button: 'right' });
+    await page.waitForTimeout(140);
+    const afterMouse = await readStateAfterSave(page, 300);
+    check(
+      afterMouse.panX < beforeMouse.panX - 0.2 && afterMouse.panY < beforeMouse.panY - 0.3,
+      'перетаскивание правой кнопкой мыши влево-вверх перемещает увеличенный кадр в ту же сторону',
+      { before: { panX: beforeMouse.panX, panY: beforeMouse.panY }, after: { panX: afterMouse.panX, panY: afterMouse.panY } },
+    );
+    assertNear(afterMouse.zoom, beforeMouse.zoom, 0.001, 'правая кнопка мыши не меняет масштаб');
+    assertNear(afterMouse.yaw, 26, 0.001, 'правая кнопка мыши не поворачивает голову');
+    assertNear(afterMouse.pitch, -3, 0.001, 'правая кнопка мыши не наклоняет голову');
+    assertState(
+      { light: afterMouse.primaryLight, second: afterMouse.secondLight, azimuth: afterMouse.azimuth, elevation: afterMouse.elevation },
+      { light: beforeMouse.primaryLight, second: beforeMouse.secondLight, azimuth: beforeMouse.azimuth, elevation: beforeMouse.elevation },
+      0.001,
+      'правая кнопка мыши не меняет свет',
+    );
+
+    // Возврат к zoom ≤ 1 сбрасывает сдвиг и снова центрирует голову.
+    await touchPinch(page, { x: 300, y: 426 }, { x: 520, y: 426 }, { x: 402, y: 426 }, { x: 418, y: 426 }, {
+      steps: 8,
+      hold: 12,
+    });
+    const reset = await readStateAfterSave(page, 320);
+    check(reset.zoom <= 1.001, 'сильное сведение пальцев уменьшает масштаб не больше чем до 0.55…1', { zoom: reset.zoom });
+    check(reset.panX === 0 && reset.panY === 0, 'при уменьшении до zoom ≤ 1 сдвиг кадра сбрасывается — голова снова в центре', {
+      panX: reset.panX,
+      panY: reset.panY,
+    });
+    check(reset.zoom === 0.55, 'при сильном сведении пальцев масштаб упирается в нижнюю границу 0.55', { zoom: reset.zoom });
+    const resetSingle = await analyzeSingle(await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    check(
+      resetSingle.alpha.bboxCss[0] > 8 &&
+        resetSingle.alpha.bboxCss[1] > 8 &&
+        resetSingle.alpha.bboxCss[2] < PORTRAIT.width - 8 &&
+        resetSingle.alpha.bboxCss[3] < PORTRAIT.height - 8,
+      'после уменьшения и сброса сдвига бюст снова целиком в кадре с полями',
+      { bbox: resetSingle.alpha.bboxCss },
+    );
+
+    // Возвращаем ровно исходный масштаб 1 симметричным разведением вокруг центра.
+    await touchPinch(page, { x: 355, y: 426 }, { x: 465, y: 426 }, { x: 310, y: 426 }, { x: 510, y: 426 }, {
+      steps: 10,
+      hold: 14,
+    });
+    const unit = await readStateAfterSave(page, 340);
+    assertNear(unit.zoom, 1, 0.002, 'симметричное разведение от 0.55 возвращает исходный масштаб 1');
+    assertNear(unit.panX, 0, 0.01, 'симметричное разведение вокруг центра не сдвигает кадр по x');
+    assertNear(unit.panY, 0, 0.01, 'симметричное разведение вокруг центра не сдвигает кадр по y');
+
+    // Приближение вокруг точки между пальцами: точка остаётся под пальцами (не только центр экрана).
+    const fromX = 500;
+    const fromY = 300;
+    await touchPinch(page, { x: 485, y: fromY }, { x: 515, y: fromY }, { x: 479, y: fromY }, { x: 521, y: fromY }, {
+      steps: 10,
+      hold: 14,
+    });
+    const anchored = await readStateAfterSave(page, 360);
+    assertNear(anchored.zoom, 1.4, 0.01, 'разведение пальцев вокруг верхней правой точки приближает с 1 до 1.4');
+    check(anchored.panX < -0.2 && anchored.panY > 0.3, 'приближение вокруг точки справа-сверху сдвигает кадр влево-вниз в пределах допуска', {
+      panX: anchored.panX,
+      panY: anchored.panY,
+      zoom: anchored.zoom,
+    });
+    const pxOld = 62;
+    const pxNew = 62 * anchored.zoom;
+    const worldX = (fromX - 410) / pxOld;
+    const worldY = (fromY - 426) / pxOld;
+    const projectedX = 410 + (anchored.panX + worldX) * pxNew;
+    const projectedY = 426 + (anchored.panY + worldY) * pxNew;
+    assertNear(projectedX, fromX, 4, 'точка под серединой пальцев остаётся на том же месте по x после приближения');
+    assertNear(projectedY, fromY, 4, 'точка под серединой пальцев остаётся на том же месте по y после приближения');
+    assertNear(anchored.yaw, 26, 0.001, 'приближение вокруг точки не поворачивает голову');
+
+    // Симметрично доводим до максимума 1.9 перед проверкой границ перемещения.
+    await touchPinch(page, { x: 360, y: 426 }, { x: 460, y: 426 }, { x: 310, y: 426 }, { x: 510, y: 426 }, {
+      steps: 10,
+      hold: 14,
+    });
+    const atMax = await readStateAfterSave(page, 340);
+    assertNear(atMax.zoom, 1.9, 0.01, 'симметричное разведение доводит масштаб до 1.9');
+
+    // Упор в границы: кадр нельзя утащить бесконечно далеко.
+    await touchTwoDrag(page, { x: 280, y: 280 }, { x: 350, y: 280 }, { x: 730, y: 700 }, { x: 800, y: 700 }, {
+      steps: 12,
+      hold: 12,
+    });
+    const panBounds = (state) => {
+      const z = state.zoom;
+      const px = 62 * z;
+      return { z, maxX: ((z - 1) * 410 * 0.5) / px, maxY: ((z - 1) * 426 * 0.5) / px };
+    };
+    let bounded = await readStateAfterSave(page, 320);
+    let bounds = panBounds(bounded);
+    // Под нагрузкой браузер может склеивать часть pointermove; повторяем жест,
+    // пока кадр действительно не упрётся в границу (сама граница проверяется ниже).
+    for (let attempt = 0; attempt < 2 && (bounded.panX < bounds.maxX * 0.8 || bounded.panY < bounds.maxY * 0.8); attempt += 1) {
+      await touchTwoDrag(page, { x: 290, y: 330 }, { x: 360, y: 330 }, { x: 750, y: 730 }, { x: 820, y: 730 }, {
+        steps: 14,
+        hold: 18,
+      });
+      bounded = await readStateAfterSave(page, 400);
+      bounds = panBounds(bounded);
+    }
+    const { z: zB, maxX, maxY } = bounds;
+    check(zB > 1.75 && zB <= 1.901, 'сильное перемещение сохраняет приближение около 1.8–1.9', { zoom: zB });
+    check(
+      bounded.panX <= maxX + 0.03 && bounded.panX >= maxX * 0.7 && bounded.panY <= maxY + 0.03 && bounded.panY >= maxY * 0.7,
+      'кадр упирается в допустимые границы перемещения и не уезжает бесконечно',
+      { panX: bounded.panX, panY: bounded.panY, maxX, maxY },
+    );
+    assertNear(bounded.yaw, 26, 0.001, 'упор в границу перемещения не поворачивает голову');
+    assertNear(bounded.pitch, -3, 0.001, 'упор в границу перемещения не наклоняет голову');
+    await sceneShot(page, 'stage6-12-zoom-bounded.png');
+    const endInfo = await domInfo(page);
+    check(endInfo.viewport.scale === 1 && endInfo.viewport.scrollX === 0 && endInfo.viewport.scrollY === 0, 'жесты масштаба и перемещения не масштабируют и не прокручивают страницу', endInfo.viewport);
+
+    serialize(section, {
+      zoom: { from: 1, to: 1.9, bboxCropped: cropped.alpha.bboxCss, areaBefore: initialSingle.alpha.areaCss, areaAfter: cropped.alpha.areaCss },
+      panDown: {
+        zoom: panned.zoom,
+        panX: panned.panX,
+        panY: panned.panY,
+        bboxAfter: pannedSingle.alpha.bboxCss,
+        undoDiff: undoDiff.diffPixels,
+        reloadDiff: reloadDiff.diffPixels,
+      },
+      mousePan: { before: { panX: beforeMouse.panX, panY: beforeMouse.panY }, after: { panX: afterMouse.panX, panY: afterMouse.panY } },
+      reset: { zoom: reset.zoom, panX: reset.panX, panY: reset.panY, bbox: resetSingle.alpha.bboxCss },
+      anchored: { zoom: anchored.zoom, panX: anchored.panX, panY: anchored.panY, projectedX: round(projectedX), projectedY: round(projectedY) },
+      bounded: { zoom: zB, panX: bounded.panX, panY: bounded.panY, maxX: round(maxX, 3), maxY: round(maxY, 3) },
+      artifacts: ['stage6-12-zoom-cropped.png', 'stage6-12-zoom-after-pan.png', 'stage6-12-zoom-bounded.png'],
+    });
+  });
+
+  // Снимок «В Фото» при приближении учитывает и перемещение кадра: если художник
+  // сдвинул увеличенный кадр к макушке, PNG показывает то же место, а не центр.
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    await touchPinch(page, { x: 375, y: 426 }, { x: 445, y: 426 }, { x: 245, y: 426 }, { x: 575, y: 426 }, {
+      steps: 10,
+      hold: 14,
+    });
+    const centeredState = await readStateAfterSave(page, 340);
+    assertNear(centeredState.zoom, 1.9, 0.01, 'фото-проверка: масштаб 1.9');
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const centered = await shareViaFormat(page, '2:3', 1);
+    await waitNoticeShown(page);
+    const centeredPng = pngInfo(centered.buffer);
+    check(centeredPng.width === 1572 && centeredPng.height === 2358, 'фото-проверка: центрированный PNG 2:3 нужного размера', centeredPng);
+
+    await touchTwoDrag(page, { x: 360, y: 300 }, { x: 460, y: 300 }, { x: 360, y: 410 }, { x: 460, y: 410 }, {
+      steps: 12,
+      hold: 16,
+    });
+    const pannedState = await readStateAfterSave(page, 360);
+    check(pannedState.zoom > 1.8 && pannedState.panY > 0.5, 'фото-проверка: кадр приближен и сдвинут вниз к макушке', {
+      zoom: pannedState.zoom,
+      panY: pannedState.panY,
+    });
+    await openPhotoFormat(page);
+    const panned = await shareViaFormat(page, '2:3', 2);
+    await waitNoticeShown(page);
+    const panPhotoCmp = await diffShots(centered.buffer, panned.buffer);
+    check(
+      panPhotoCmp.diffPixels > 20_000,
+      'PNG 2:3 учитывает перемещение увеличенного кадра: сдвинутый к макушке снимок отличается от центрированного',
+      panPhotoCmp,
+    );
+    fs.writeFileSync(path.join(OUT, 'stage6-12-photo-panned.png'), panned.buffer);
+    metrics.artifacts['stage6-12-photo-panned.png'] = panned.buffer.length;
+    const afterPhoto = await readStateAfterSave(page, 320);
+    check(
+      afterPhoto.zoom === pannedState.zoom && afterPhoto.panX === pannedState.panX && afterPhoto.panY === pannedState.panY,
+      'снимок не меняет масштаб и положение увеличенного кадра',
+      { before: { zoom: pannedState.zoom, panX: pannedState.panX, panY: pannedState.panY }, after: { zoom: afterPhoto.zoom, panX: afterPhoto.panX, panY: afterPhoto.panY } },
+    );
+    record(section, 'photoPan', {
+      centeredPng,
+      pannedState: { zoom: pannedState.zoom, panX: pannedState.panX, panY: pannedState.panY },
+      changedPixels: panPhotoCmp.diffPixels,
+      maxDiff: panPhotoCmp.maxDiff,
+      artifact: 'stage6-12-photo-panned.png',
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 13. Второй источник света (этап 4)                                  */
+/* ------------------------------------------------------------------ */
+
+async function sectionSecondLight() {
+  const section = '13. Второй источник (этап 4)';
+  const bothDefault = withSecondLight();
+  const lampPoint = (azimuth) => [
+    120 + Math.sin((azimuth * Math.PI) / 180) * 78,
+    120 + Math.cos((azimuth * Math.PI) / 180) * 78,
+  ];
+  const pressedColors = (info) => info.attrs.colors.filter((color) => color.pressed === 'true').map((color) => color.id);
+  const checkedColors = (info) => info.attrs.colors.filter((color) => color.checkVisible).map((color) => color.id);
+
+  /* --- A. Основной сценарий художника: тёплый боковой + холодный задний --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const baseScene = await sceneShot(page);
+    const info0 = await domInfo(page);
+    checkClosedFresh(info0, { rotated: true, canUndo: false });
+    check(info0.attrs.undoDisabled === true, 'до добавления света история пуста');
+    const rawBefore = await page.evaluate((key) => localStorage.getItem(key), KEY);
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await waitPanelOpaque(page);
+    let ui = await domInfo(page);
+    check(ui.attrs.lightNumber === '01' && ui.attrs.lampActive === 'primary', 'в панели одна лампа 01, она выбрана');
+    check(ui.visible.lightAdd === true && ui.hidden.lampTile2 === true && ui.visible.lampTile2 === false, 'видны «Добавить свет» и одна лампа; вторая плитка скрыта');
+    check(ui.attrs.orbitOtherHidden === true && ui.hidden.lightRemove === true, 'второй точки на схеме и удаления нет, пока второй лампы нет');
+    check(JSON.stringify(ui.focusables) === JSON.stringify(['drawing-start', 'photo-save', 'light-done', 'orbit', 'lamp-select-1', 'lamp-toggle-1', 'light-add', 'light-height', 'light-brightness', 'color-white', 'color-warm', 'color-cool']), 'порядок фокуса в панели с одной лампой корректен', { focusables: ui.focusables });
+    check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawBefore, 'открытие панели не переписывает сохранение');
+
+    // 1. Тёплый цвет первой лампы.
+    await page.locator('#color-warm').tap();
+    await page.waitForTimeout(300);
+    let state = await readStateAfterSave(page, 320);
+    assertState(
+      state,
+      {
+        version: 4,
+        azimuth: 322,
+        elevation: 36,
+        primaryLight: { enabled: true, intensity: 100, color: 'warm' },
+        secondLight: null,
+      },
+      0.001,
+      'после выбора тёплого цвета первой лампой',
+    );
+    ui = await domInfo(page);
+    check(pressedColors(ui).join(',') === 'warm' && checkedColors(ui).join(',') === 'warm', 'выбран «Тёплый»: нажатая кнопка и галочка только у него', { colors: ui.attrs.colors });
+    const warmOnlyScene = await sceneShot(page, 'stage6-13-warm-only.png');
+    const warmCmp = await compareScenes(baseScene, warmOnlyScene, PORTRAIT.width, PORTRAIT.height);
+    check(warmCmp.interior.changedFraction > 0.5 && warmCmp.alpha.xor === 0, 'тёплый цвет меняет светотень без изменения силуэта', { changed: warmCmp.interior.changedFraction, xor: warmCmp.alpha.xor });
+
+    // 2. «Добавить свет»: появляется независимая вторая лампа, выбранная автоматически.
+    await page.locator('#light-add').tap();
+    await page.waitForTimeout(380);
+    state = await readStateAfterSave(page, 320);
+    assertState(
+      state,
+      {
+        version: 4,
+        yaw: 26,
+        pitch: -3,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        azimuth: 322,
+        elevation: 36,
+        primaryLight: { enabled: true, intensity: 100, color: 'warm' },
+        secondLight: SECOND_LIGHT_DEFAULT,
+        hasRotated: true,
+      },
+      0.001,
+      'после «Добавить свет»: вторая лампа по умолчанию, первая не изменилась',
+    );
+    check(state !== null && state.secondLight !== null, 'вторая лампа сохраняется в состоянии');
+    ui = await domInfo(page);
+    check(ui.visible.lampTile2 === true && ui.hidden.lampTile2 === false && ui.hidden.lightAdd === true && ui.visible.lightAdd === false, 'после добавления видны обе лампы; «Добавить свет» скрыта — третья лампа не предлагается');
+    check(ui.hidden.lightRemove === false && ui.visible.lightRemove === true, 'у второй лампы появилась кнопка удаления');
+    check(ui.attrs.lightNumber === '02' && ui.attrs.lampActive === 'second', 'выбранная лампа стала второй, крупный номер — 02');
+    check(ui.attrs.lamp2TileActive === 'true' && ui.attrs.lamp2Selected === 'true' && ui.attrs.lamp2State === 'вкл' && ui.attrs.lamp2TileEnabled === 'true', 'вторая плитка активна, включена и отмечена для VoiceOver');
+    check(ui.attrs.lamp1TileActive === 'false' && ui.attrs.lamp1Selected === 'false' && ui.attrs.lamp1State === 'вкл', 'первая плитка осталась включённой, но не выбрана');
+    check(ui.activeElement === 'lamp-select-2', 'после исчезновения «Добавить свет» фокус переведён на выбранную вторую лампу, а не потерян', { active: ui.activeElement });
+    check(ui.attrs.orbitLabel === 'Лампа 02 вокруг головы, вид сверху', 'схема теперь управляет второй лампой (имя для VoiceOver)', { label: ui.attrs.orbitLabel });
+    check(ui.attrs.orbitNow === '120', 'схема показывает азимут второй лампы 120°', { now: ui.attrs.orbitNow });
+    check(ui.attrs.orbitText === describeLightText(120, 24), 'озвучка схемы соответствует второй лампе (120°, 24°)', { text: ui.attrs.orbitText });
+    const secondPoint = lampPoint(120);
+    let xy = translateXY(ui.attrs.lampTransform);
+    assertNear(xy[0], secondPoint[0], 0.08, 'точка-лампа на схеме стоит на азимуте второй лампы 120° (x)');
+    assertNear(xy[1], secondPoint[1], 0.08, 'точка-лампа на схеме стоит на азимуте второй лампы 120° (y)');
+    const firstPoint = lampPoint(322);
+    xy = translateXY(ui.attrs.orbitOtherTransform);
+    check(ui.attrs.orbitOtherHidden === false && xy !== null, 'на схеме видна вторая точка — первая лампа');
+    assertNear(xy[0], firstPoint[0], 0.08, 'точка первой лампы на схеме осталась на азимуте 322° (x)');
+    assertNear(xy[1], firstPoint[1], 0.08, 'точка первой лампы на схеме осталась на азимуте 322° (y)');
+    check(ui.attrs.heightValue === '61' && ui.attrs.heightText === describeElevationText(24), 'ползунок высоты показывает вторую лампу: 24°', { value: ui.attrs.heightValue, text: ui.attrs.heightText });
+    check(ui.attrs.brightnessValue === '65%' && ui.attrs.brightnessText === '65%', 'ползунок яркости показывает вторую лампу: 65%', { value: ui.attrs.brightnessValue, text: ui.attrs.brightnessText });
+    check(near(parseFloat(ui.attrs.brightnessFill), ((65 - 10) / 190) * 100, 0.1), 'заливка яркости соответствует 65 из 10…200', { fill: ui.attrs.brightnessFill });
+    check(pressedColors(ui).join(',') === 'cool' && checkedColors(ui).join(',') === 'cool', 'у второй лампы выбран «Холодный» с галочкой; тёплый цвет первой не сброшен', { colors: ui.attrs.colors });
+    check(ui.panelScroll.h <= ui.panelScroll.ch + 1 && ui.panelScroll.w <= ui.panelScroll.cw + 1, 'панель с двумя лампами целиком помещается в портрете без прокрутки', ui.panelScroll);
+    check(ui.overflowing.length === 0, 'подписи панели с двумя лампами не обрезаны', { overflowing: ui.overflowing });
+
+    const bothDefaultScene = await sceneShot(page, 'stage6-13-two-lights.png');
+    const bothCmp = await compareScenes(warmOnlyScene, bothDefaultScene, PORTRAIT.width, PORTRAIT.height);
+    check(bothCmp.alpha.xor === 0, 'добавление второй лампы не меняет силуэт и ракурс', { xor: bothCmp.alpha.xor });
+    check(bothCmp.interior.changedFraction > 0.01, 'вторая лампа реально добавляет свет в сцену (изменение освещения > 1% пикселей)', { changed: bothCmp.interior.changedFraction });
+
+    // 3. Яркость второй лампы: 65% → 70% (ArrowRight), первая не меняется.
+    await page.locator('#light-brightness').focus();
+    await page.locator('#light-brightness').press('ArrowRight');
+    await page.waitForTimeout(280);
+    state = await readStateAfterSave(page, 320);
+    check(state.secondLight.intensity === 70 && state.primaryLight.intensity === 100, 'яркость второй лампы изменена на 70%, яркость первой осталась 100%', { second: state.secondLight.intensity, primary: state.primaryLight.intensity });
+    ui = await domInfo(page);
+    check(ui.attrs.brightnessValue === '70%' && ui.attrs.brightnessText === '70%', 'подпись и озвучка яркости показывают 70%', { value: ui.attrs.brightnessValue, text: ui.attrs.brightnessText });
+    check(near(parseFloat(ui.attrs.brightnessFill), ((70 - 10) / 190) * 100, 0.1), 'заливка ползунка яркости обновилась до 70%', { fill: ui.attrs.brightnessFill });
+
+    // 4. Положение второй лампы: азимут 120°→125°, высота 24°→29,5°; первая не двигается.
+    await page.locator('#orbit').focus();
+    await page.locator('#orbit').press('ArrowRight');
+    await page.locator('#light-height').focus();
+    for (let i = 0; i < 4; i += 1) await page.locator('#light-height').press('ArrowUp');
+    await page.waitForTimeout(280);
+    state = await readStateAfterSave(page, 320);
+    check(state.secondLight.azimuth === 125 && near(state.secondLight.elevation, 29.5, 0.01), 'положение второй лампы изменено: 125°, 29,5°', { az: state.secondLight.azimuth, el: state.secondLight.elevation });
+    check(state.azimuth === 322 && state.elevation === 36, 'положение первой лампы осталось 322°, 36°', { az: state.azimuth, el: state.elevation });
+    ui = await domInfo(page);
+    check(ui.attrs.orbitNow === '125' && ui.attrs.orbitText === describeLightText(125, 29.5), 'схема показывает новое положение второй лампы (125°, 29,5°)', { now: ui.attrs.orbitNow, text: ui.attrs.orbitText });
+    const movedSecondPoint = lampPoint(125);
+    xy = translateXY(ui.attrs.lampTransform);
+    assertNear(xy[0], movedSecondPoint[0], 0.08, 'точка второй лампы на схеме сдвинулась на 125° (x)');
+    assertNear(xy[1], movedSecondPoint[1], 0.08, 'точка второй лампы на схеме сдвинулась на 125° (y)');
+    xy = translateXY(ui.attrs.orbitOtherTransform);
+    assertNear(xy[0], firstPoint[0], 0.08, 'первая лампа на схеме осталась на месте (x)');
+    assertNear(xy[1], firstPoint[1], 0.08, 'первая лампа на схеме осталась на месте (y)');
+    const bothAdjustedScene = await sceneShot(page, 'stage6-13-both-adjust.png');
+    const adjustedCmp = await compareScenes(bothDefaultScene, bothAdjustedScene, PORTRAIT.width, PORTRAIT.height);
+    const adjustedDiff = await diffShots(bothDefaultScene, bothAdjustedScene);
+    check(adjustedDiff.diffPixels > 1000 && adjustedCmp.alpha.xor === 0, 'новая яркость и положение второй лампы меняют светотень (больше 1000 пикселей), не меняя силуэт', { changedPixels: adjustedDiff.diffPixels, maxDiff: adjustedDiff.maxDiff, xor: adjustedCmp.alpha.xor });
+    const primarySnapshot = JSON.stringify({ light: state.primaryLight, azimuth: state.azimuth, elevation: state.elevation });
+    const secondSnapshot = JSON.stringify(state.secondLight);
+
+    // 5. Выключаем только вторую лампу — картина с одной первой лампой совпадает с прежней попиксельно.
+    await page.locator('#lamp-toggle-2').tap();
+    await page.waitForTimeout(300);
+    const offSecond = await readStateAfterSave(page, 320);
+    check(offSecond.secondLight.enabled === false && offSecond.primaryLight.enabled === true, 'выключена только вторая лампа: первая остаётся включённой', { second: offSecond.secondLight.enabled, primary: offSecond.primaryLight.enabled });
+    check(
+      JSON.stringify({ light: offSecond.primaryLight, azimuth: offSecond.azimuth, elevation: offSecond.elevation }) === primarySnapshot,
+      'при выключении второй лампы положение, яркость и цвет первой не изменились',
+    );
+    check(
+      JSON.stringify({ ...offSecond.secondLight, enabled: true }) === secondSnapshot,
+      'у выключенной второй лампы сохранились её положение, яркость и цвет',
+    );
+    ui = await domInfo(page);
+    check(ui.attrs.lamp2State === 'выкл' && ui.attrs.lamp2ToggleChecked === 'false' && ui.attrs.lamp2TileEnabled === 'false', 'интерфейс показывает вторую лампу выключенной (текст, switch, плитка)', { state: ui.attrs.lamp2State, checked: ui.attrs.lamp2ToggleChecked });
+    check(ui.attrs.lamp1State === 'вкл' && ui.attrs.lamp1TileEnabled === 'true', 'первая лампа в интерфейсе по-прежнему включена');
+    check(ui.attrs.lampActive === 'second' && ui.attrs.lightNumber === '02' && ui.attrs.lampActiveEnabled === 'false', 'выбранная вторая лампа остаётся выбранной и помечена выключенной');
+    const offSecondScene = await sceneShot(page, 'stage6-13-second-off.png');
+    const offSecondDiff = await diffShots(warmOnlyScene, offSecondScene);
+    check(
+      offSecondDiff.diffPixels === 0 && offSecondDiff.maxDiff === 0,
+      'выключение второй лампы возвращает исходную картину с одной тёплой первой лампой (0 отличий попиксельно)',
+      offSecondDiff,
+    );
+
+    // Включаем обратно — возвращается картина с двумя лампами.
+    await page.locator('#lamp-toggle-2').tap();
+    await page.waitForTimeout(300);
+    const onSecond = await readStateAfterSave(page, 320);
+    check(onSecond.secondLight.enabled === true && JSON.stringify(onSecond) === JSON.stringify(state), 'включение второй лампы возвращает её прежние настройки');
+    const onSecondDiff = await diffShots(bothAdjustedScene, await sceneShot(page));
+    check(onSecondDiff.diffPixels === 0 && onSecondDiff.maxDiff === 0, 'после повторного включения второй лампы кадр совпадает с прежним кадром двух ламп (0 отличий)', onSecondDiff);
+
+    // 6. Первая лампа тоже выключается отдельно, вторая продолжает светить.
+    await page.locator('#lamp-toggle-1').tap();
+    await page.waitForTimeout(300);
+    const offFirst = await readStateAfterSave(page, 320);
+    check(offFirst.primaryLight.enabled === false && offFirst.secondLight.enabled === true, 'первая лампа выключена отдельно, вторая остаётся включённой', { first: offFirst.primaryLight.enabled, second: offFirst.secondLight.enabled });
+    ui = await domInfo(page);
+    check(ui.attrs.lamp1State === 'выкл' && ui.attrs.lamp1ToggleChecked === 'false' && ui.attrs.lamp2State === 'вкл' && ui.attrs.lamp2ToggleChecked === 'true', 'интерфейс отражает выключенную первую и включённую вторую', { first: ui.attrs.lamp1State, second: ui.attrs.lamp2State });
+    check(ui.attrs.lampActive === 'second' && ui.attrs.lampActiveEnabled === 'true', 'выбранная вторая лампа остаётся активной и включённой');
+    const firstOffScene = await sceneShot(page);
+    const firstOffCmp = await compareScenes(bothAdjustedScene, firstOffScene, PORTRAIT.width, PORTRAIT.height);
+    check(firstOffCmp.interior.changedFraction > 0.25 && firstOffCmp.alpha.xor === 0, 'выключение первой лампы заметно меняет светотень, вторая лампа остаётся источником света', { changed: firstOffCmp.interior.changedFraction, xor: firstOffCmp.alpha.xor });
+    check(JSON.stringify(offFirst.secondLight) === JSON.stringify(state.secondLight), 'выключение первой лампы не изменило настройки второй');
+    await page.locator('#lamp-toggle-1').tap();
+    await page.waitForTimeout(300);
+    const backOnFirst = await readStateAfterSave(page, 320);
+    check(JSON.stringify(backOnFirst) === JSON.stringify(state), 'включение первой лампы возвращает обе лампы к прежним настройкам');
+    check((await diffShots(bothAdjustedScene, await sceneShot(page))).diffPixels === 0, 'после включения первой лампы кадр снова совпадает с исходным кадром двух ламп');
+
+    // 7. Выбор первой лампы: её настройки открываются в панели, вторая не меняется.
+    await page.locator('#lamp-select-1').tap();
+    await page.waitForTimeout(220);
+    ui = await domInfo(page);
+    check(ui.attrs.lightNumber === '01' && ui.attrs.lampActive === 'primary' && ui.activeElement === 'lamp-select-1', 'выбрана первая лампа: номер 01, фокус на её кнопке', { number: ui.attrs.lightNumber, active: ui.activeElement });
+    check(ui.attrs.orbitLabel === 'Лампа 01 вокруг головы, вид сверху' && ui.attrs.orbitNow === '322' && ui.attrs.orbitText === describeLightText(322, 36), 'схема переключилась на первую лампу (322°, 36°)', { label: ui.attrs.orbitLabel, text: ui.attrs.orbitText });
+    check(ui.attrs.brightnessValue === '100%' && pressedColors(ui).join(',') === 'warm', 'панель показывает яркость 100% и тёплый цвет первой лампы', { brightness: ui.attrs.brightnessValue, colors: pressedColors(ui) });
+    xy = translateXY(ui.attrs.orbitOtherTransform);
+    const otherSecondPoint = lampPoint(125);
+    assertNear(xy[0], otherSecondPoint[0], 0.08, 'на схеме вторая (невыбранная) лампа отмечена на 125° (x)');
+    assertNear(xy[1], otherSecondPoint[1], 0.08, 'на схеме вторая (невыбранная) лампа отмечена на 125° (y)');
+    check(ui.attrs.lamp1TileActive === 'true' && ui.attrs.lamp2TileActive === 'false' && ui.attrs.lamp1Selected === 'true' && ui.attrs.lamp2Selected === 'false', 'активная плитка переключилась на первую лампу');
+
+    await page.locator('#light-brightness').focus();
+    await page.locator('#light-brightness').press('ArrowLeft');
+    await page.locator('#orbit').focus();
+    await page.locator('#orbit').press('ArrowLeft');
+    await page.waitForTimeout(300);
+    state = await readStateAfterSave(page, 320);
+    check(state.primaryLight.intensity === 95 && state.primaryLight.color === 'warm' && state.primaryLight.enabled === true, 'у первой лампы яркость 95%, цвет тёплый, включена', state.primaryLight);
+    check(state.azimuth === 317 && state.elevation === 36, 'положение первой лампы изменено на 317°, 36°', { az: state.azimuth, el: state.elevation });
+    check(JSON.stringify(state.secondLight) === secondSnapshot, 'изменение первой лампы не затронуло вторую (125°, 29,5°, 70%, холодный)', state.secondLight);
+    const editedBothScene = await sceneShot(page, 'stage6-13-both-edited.png');
+    check((await diffShots(bothAdjustedScene, editedBothScene)).diffPixels > 0, 'изменение яркости и положения первой лампы меняет кадр двух ламп');
+
+    // 8. Удаление второй лампы: остаётся первая со своими настройками; отмена возвращает вторую.
+    await page.locator('#lamp-toggle-2').tap();
+    await page.waitForTimeout(280);
+    const primaryOnly = await readStateAfterSave(page, 320);
+    check(primaryOnly.secondLight.enabled === false, 'перед удалением вторая лампа выключена');
+    const primaryOnlyScene = await sceneShot(page);
+    await page.locator('#light-remove').tap();
+    await page.waitForTimeout(320);
+    const removed = await readStateAfterSave(page, 320);
+    check(removed.secondLight === null, 'вторая лампа удалена из состояния');
+    check(
+      JSON.stringify({ light: removed.primaryLight, azimuth: removed.azimuth, elevation: removed.elevation }) ===
+        JSON.stringify({ light: primaryOnly.primaryLight, azimuth: primaryOnly.azimuth, elevation: primaryOnly.elevation }),
+      'удаление второй лампы не изменило первую лампу (тёплая, 95%, 317°, 36°)',
+    );
+    ui = await domInfo(page);
+    check(ui.hidden.lampTile2 === true && ui.visible.lampTile2 === false && ui.hidden.lightAdd === false && ui.visible.lightAdd === true && ui.hidden.lightRemove === true, 'после удаления осталась одна лампа, «Добавить свет» снова видна, удаление скрыто');
+    check(ui.attrs.lightNumber === '01' && ui.attrs.lampActive === 'primary' && ui.attrs.orbitOtherHidden === true, 'панель и схема вернулись к одной первой лампе', { number: ui.attrs.lightNumber, otherHidden: ui.attrs.orbitOtherHidden });
+    check(ui.activeElement === 'lamp-select-1', 'после удаления второй лампы фокус переведён на первую лампу', { active: ui.activeElement });
+    const afterRemoveScene = await sceneShot(page, 'stage6-13-after-remove.png');
+    const removeCmp = await diffShots(primaryOnlyScene, afterRemoveScene);
+    check(removeCmp.diffPixels === 0 && removeCmp.maxDiff === 0, 'удаление выключенной второй лампы не меняет кадр с одной первой лампой (0 отличий)', removeCmp);
+
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(320);
+    const undoRemove = await readStateAfterSave(page, 320);
+    check(undoRemove.secondLight !== null && undoRemove.secondLight.enabled === false && undoRemove.secondLight.azimuth === 125 && near(undoRemove.secondLight.elevation, 29.5, 0.01) && undoRemove.secondLight.intensity === 70 && undoRemove.secondLight.color === 'cool', 'отмена удаления возвращает вторую лампу со всеми её настройками', undoRemove.secondLight);
+    check(JSON.stringify({ light: undoRemove.primaryLight, azimuth: undoRemove.azimuth, elevation: undoRemove.elevation }) === JSON.stringify({ light: removed.primaryLight, azimuth: removed.azimuth, elevation: removed.elevation }), 'отмена удаления не меняет первую лампу');
+    ui = await domInfo(page);
+    check(ui.visible.lampTile2 === true && ui.hidden.lightAdd === true && ui.attrs.lamp2State === 'выкл' && ui.attrs.lampActive === 'primary', 'после отмены удаления обе плитки на месте, вторая выключена, выбрана первая');
+    check((await diffShots(primaryOnlyScene, await sceneShot(page))).diffPixels === 0, 'кадр после отмены удаления совпадает с кадром с выключенной второй лампой');
+
+    // Включаем вторую обратно, чтобы сохранить сцену с двумя включёнными лампами.
+    await page.locator('#lamp-toggle-2').tap();
+    await page.waitForTimeout(320);
+    const finalState = await readStateAfterSave(page, 340);
+    check(finalState.secondLight.enabled === true && finalState.secondLight.azimuth === 125 && finalState.secondLight.intensity === 70, 'вторая лампа снова включена со всеми настройками');
+    check(finalState.primaryLight.intensity === 95 && finalState.azimuth === 317 && finalState.primaryLight.color === 'warm', 'первая лампа сохраняет тёплый цвет, яркость 95% и азимут 317°');
+    const finalScene = await sceneShot(page, 'stage6-13-final-two-lights.png');
+    serialize(section, {
+      acceptance: {
+        warmOnlyBytes: warmOnlyScene.length,
+        bothDefaultBytes: bothDefaultScene.length,
+        bothAdjustedBytes: bothAdjustedScene.length,
+        warmChangeFraction: round(warmCmp.interior.changedFraction, 4),
+        secondAddChangeFraction: round(bothCmp.interior.changedFraction, 4),
+        secondOffDiff: offSecondDiff.diffPixels,
+        secondOnDiff: onSecondDiff.diffPixels,
+        firstOffChange: round(firstOffCmp.interior.changedFraction, 4),
+        afterRemoveSceneDiff: removeCmp.diffPixels,
+        finalState,
+        artifacts: ['stage6-13-warm-only.png', 'stage6-13-two-lights.png', 'stage6-13-both-adjust.png', 'stage6-13-second-off.png', 'stage6-13-both-edited.png', 'stage6-13-final-two-lights.png'],
+      },
+    });
+
+    // 9. Перезагрузка: обе лампы и все их параметры сохраняются; выбор лампы — только интерфейс.
+    await reloadScene(page);
+    const persisted = await readState(page);
+    assertState(persisted, finalState, 0.001, 'после перезагрузки сохранились обе лампы и все их параметры');
+    check((await diffShots(finalScene, await sceneShot(page))).diffPixels === 0, 'после перезагрузки кадр с двумя лампами совпадает попиксельно');
+    checkClosedFresh(await domInfo(page), { rotated: true, canUndo: false });
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(340);
+    ui = await domInfo(page);
+    check(ui.visible.lampTile2 === true && ui.hidden.lightAdd === true && ui.attrs.lightNumber === '01' && ui.attrs.lampActive === 'primary', 'после перезагрузки панель открывается с двумя лампами; выбрана первая (выбор в память не пишется)');
+    check(ui.attrs.lamp1TileEnabled === 'true' && ui.attrs.lamp2TileEnabled === 'true' && ui.attrs.lamp1State === 'вкл' && ui.attrs.lamp2State === 'вкл', 'обе лампы после перезагрузки включены');
+    check(ui.attrs.lamp1TileActive === 'true' && ui.attrs.lamp2TileActive === 'false', 'первая плитка активна после перезагрузки');
+    check(ui.attrs.orbitOtherHidden === false && ui.attrs.orbitLabel === 'Лампа 01 вокруг головы, вид сверху', 'на схеме после перезагрузки обе лампы, управление первой');
+    check(ui.attrs.brightnessValue === '95%' && pressedColors(ui).join(',') === 'warm' && ui.attrs.orbitNow === '317', 'панель после перезагрузки показывает настройки первой лампы (95%, тёплый, 317°)');
+    await page.locator('#lamp-select-2').tap();
+    await page.waitForTimeout(200);
+    ui = await domInfo(page);
+    check(ui.attrs.lightNumber === '02' && ui.attrs.lampActive === 'second' && ui.attrs.brightnessValue === '70%' && pressedColors(ui).join(',') === 'cool' && ui.attrs.orbitNow === '125', 'после перезагрузки настройки второй лампы на месте (70%, холодный, 125°)');
+    check(ui.attrs.lamp1TileActive === 'false' && ui.attrs.lamp2TileActive === 'true', 'выбор второй лампы после перезагрузки работает');
+
+    // 10. «В Фото» с двумя лампами: второй свет входит в PNG, выключение возвращает прежний снимок.
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const photoBoth = await shareViaFormat(page, '2:3', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(100);
+    const pngBoth = pngInfo(photoBoth.buffer);
+    check(pngBoth.isPng && pngBoth.width === 1572 && pngBoth.height === 2358, 'снимок 2:3 с двумя лампами — настоящий PNG 1572×2358', pngBoth);
+    const photoBothStats = await opaqueStats(photoBoth.buffer);
+    check(
+      photoBothStats.nonOpaque === 0 && photoBothStats.minLuma < 80 && photoBothStats.maxLuma > 180 && photoBothStats.sdLuma > 10,
+      'PNG с двумя лампами непрозрачный, с объёмной светотенью',
+      photoBothStats,
+    );
+    fs.writeFileSync(path.join(OUT, 'stage6-13-photo-two-lights.png'), photoBoth.buffer);
+    metrics.artifacts['stage6-13-photo-two-lights.png'] = photoBoth.buffer.length;
+    const afterPhotoState = await readStateAfterSave(page, 300);
+    assertState(afterPhotoState, finalState, 0.001, 'снимок с двумя лампами не меняет сцену и не добавляет шагов');
+
+    await page.locator('#lamp-toggle-2').tap();
+    await page.waitForTimeout(320);
+    await openPhotoFormat(page);
+    const photoPrimary = await shareViaFormat(page, '2:3', 2);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(120);
+    const photoCmp = await diffShots(photoBoth.buffer, photoPrimary.buffer);
+    check(photoCmp.diffPixels > 5000, 'выключение второй лампы меняет уже готовый PNG: второй источник действительно входит в снимок', { changedPixels: photoCmp.diffPixels, maxDiff: photoCmp.maxDiff });
+    fs.writeFileSync(path.join(OUT, 'stage6-13-photo-primary-only.png'), photoPrimary.buffer);
+    metrics.artifacts['stage6-13-photo-primary-only.png'] = photoPrimary.buffer.length;
+
+    await page.locator('#lamp-toggle-2').tap();
+    await page.waitForTimeout(320);
+    await openPhotoFormat(page);
+    const photoAgain = await shareViaFormat(page, '2:3', 3);
+    await waitNoticeShown(page);
+    const photoAgainCmp = await diffShots(photoBoth.buffer, photoAgain.buffer);
+    check(photoAgainCmp.diffPixels === 0 && photoAgainCmp.maxDiff === 0, 'после включения второй лампы PNG снова попиксельно совпадает с первым снимком двух ламп', photoAgainCmp);
+    const stateAfterPhotos = await readStateAfterSave(page, 300);
+    check(stateAfterPhotos.secondLight.enabled === true && stateAfterPhotos.primaryLight.intensity === 95 && stateAfterPhotos.azimuth === 317, 'после трёх снимков обе лампы и их настройки на месте', { primary: stateAfterPhotos.primaryLight, second: stateAfterPhotos.secondLight, azimuth: stateAfterPhotos.azimuth });
+    check(
+      (await page.evaluate(() => window.__shareCalls.length)) === 3 &&
+        (await page.evaluate((key) => JSON.parse(localStorage.getItem(key)).secondLight.enabled, KEY)) === true,
+      'системное меню вызывалось три раза, сохранённая сцена с двумя лампами не пострадала',
+    );
+    serialize(section, {
+      reload: {
+        state: persisted,
+        sceneDiff: 0,
+        panelSelection: 'primary',
+        secondSettingsAfterSelect: { brightness: 70, color: 'cool', azimuth: 125 },
+      },
+      photo: {
+        dims: pngBoth,
+        opaque: photoBothStats,
+        bothVsPrimaryChanged: photoCmp.diffPixels,
+        bothVsAgainSame: photoAgainCmp.diffPixels === 0,
+        shareCalls: 3,
+        artifacts: ['stage6-13-photo-two-lights.png', 'stage6-13-photo-primary-only.png'],
+      },
+    });
+  });
+
+  /* --- B. Отмена: добавление, яркость, цвет, включение и положение второй лампы — по одному шагу --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const baseScene = await sceneShot(page);
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await waitPanelOpaque(page);
+    await page.locator('#light-add').tap();
+    await page.waitForTimeout(340);
+    const addedState = await readStateAfterSave(page, 300);
+    assertState(addedState, { version: 4, primaryLight: DEFAULT_STATE.primaryLight, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, 'B: после добавления вторая лампа по умолчанию');
+    const twoDefaultScene = await sceneShot(page);
+
+    // Отмена добавления: лампы снова одна, кадр — исходный.
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(280);
+    let snap = await syncSnapshot(page);
+    check(snap.state.secondLight === null && snap.state.primaryLight.enabled === true, 'B: одна отмена убирает добавленную вторую лампу');
+    let ui = await domInfo(page);
+    check(ui.hidden.lampTile2 === true && ui.visible.lightAdd === true && ui.attrs.lightNumber === '01' && ui.attrs.orbitOtherHidden === true, 'B: после отмены добавления интерфейс снова показывает одну лампу', { addHidden: ui.hidden.lightAdd, tile2Hidden: ui.hidden.lampTile2 });
+    check(snap.undoDisabled === true, 'B: после отмены добавления история пуста');
+    check((await diffShots(baseScene, await sceneShot(page))).diffPixels === 0, 'B: после отмены добавления кадр снова совпадает с исходным');
+
+    // Снова добавляем вторую и проверяем один шаг на перетаскивание ползунка яркости.
+    await page.locator('#light-add').tap();
+    await page.waitForTimeout(320);
+    await page.evaluate(() => {
+      window.__brightnessInputs = 0;
+      document.getElementById('light-brightness').addEventListener('input', () => {
+        window.__brightnessInputs += 1;
+      });
+    });
+    const slider = (await domInfo(page)).rects.brightness;
+    const sliderY = slider.top + slider.height / 2;
+    await touchDrag(
+      page,
+      { x: slider.left + slider.width * 0.29, y: sliderY },
+      { x: slider.left + slider.width * 0.8, y: sliderY },
+      { steps: 12, hold: 16 },
+    );
+    const inputsCount = await page.evaluate(() => window.__brightnessInputs);
+    check(inputsCount >= 3, 'B: перетаскивание ползунка яркости порождает несколько событий input', { inputsCount });
+    await page.waitForTimeout(120);
+    const draggedState = await readStateAfterSave(page, 320);
+    check(draggedState.secondLight.intensity > 100 && draggedState.primaryLight.intensity === 100, 'B: перетаскивание яркости изменило только вторую лампу', { second: draggedState.secondLight.intensity, primary: draggedState.primaryLight.intensity });
+    ui = await domInfo(page);
+    check(ui.attrs.brightnessValue === `${Math.round(draggedState.secondLight.intensity)}%`, 'B: подпись яркости синхронна состоянию после перетаскивания', { shown: ui.attrs.brightnessValue, value: draggedState.secondLight.intensity });
+    check(ui.attrs.undoDisabled === false, 'B: после перетаскивания яркости «Отменить» доступна');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(280);
+    snap = await syncSnapshot(page);
+    check(snap.state.secondLight !== null && snap.state.secondLight.intensity === 65 && snap.state.primaryLight.intensity === 100, 'B: одна отмена возвращает яркость второй лампы 65%, не удаляя её и не меняя первую', { state: snap.state.secondLight });
+    await waitFrames(page, 2);
+    check((await diffShots(twoDefaultScene, await sceneShot(page))).diffPixels === 0, 'B: после отмены перетаскивания яркости кадр снова совпадает с исходным кадром двух ламп');
+
+    // Цвет второй лампы — один шаг.
+    await page.locator('#color-warm').tap();
+    await page.waitForTimeout(280);
+    let state = await readStateAfterSave(page, 300);
+    check(state.secondLight.color === 'warm' && state.primaryLight.color === 'white', 'B: цвет второй лампы изменён на тёплый, первая осталась белой');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(260);
+    state = await readState(page);
+    check(state.secondLight.color === 'cool' && state.primaryLight.color === 'white', 'B: отмена цвета вернула второй лампе холодный цвет');
+    check((await diffShots(twoDefaultScene, await sceneShot(page))).diffPixels === 0, 'B: кадр после отмены цвета совпал с исходным');
+
+    // Включение/выключение второй лампы — отдельный шаг.
+    await page.locator('#lamp-toggle-2').tap();
+    await page.waitForTimeout(260);
+    state = await readState(page);
+    check(state.secondLight.enabled === false, 'B: выключение второй лампы изменило её enabled');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(260);
+    state = await readState(page);
+    check(state.secondLight.enabled === true && state.primaryLight.enabled === true, 'B: отмена включила вторую лампу обратно');
+    check((await diffShots(twoDefaultScene, await sceneShot(page))).diffPixels === 0, 'B: после отмены выключения кадр снова совпал с исходным кадром двух ламп');
+
+    // Клавиатурное изменение положения второй лампы — отдельный шаг.
+    await page.locator('#orbit').focus();
+    await page.locator('#orbit').press('ArrowRight');
+    await page.waitForTimeout(260);
+    state = await readState(page);
+    check(state.secondLight.azimuth === 125 && state.azimuth === 322, 'B: ArrowRight сдвинул только вторую лампу на 125°, первая осталась 322°');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(260);
+    state = await readState(page);
+    check(state.secondLight.azimuth === 120, 'B: отмена вернула азимут второй лампы 120°');
+    check((await diffShots(twoDefaultScene, await sceneShot(page))).diffPixels === 0, 'B: после отмены положения кадр совпал с исходным кадром двух ламп');
+
+    serialize(section, {
+      undo: {
+        brightnessInputs: inputsCount,
+        brightnessAfterDrag: draggedState.secondLight.intensity,
+        stepByStepUndo: true,
+        finalSecondLight: state.secondLight,
+      },
+    });
+  });
+
+  /* --- C. Вёрстка панели с двумя лампами в альбоме и узком окне --- */
+  for (const [name, viewport] of [
+    ['landscape', LANDSCAPE],
+    ['narrow', NARROW],
+  ]) {
+    await withSession({ viewport, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+      const baseInfo = await domInfo(page);
+      const beforeScene = await sceneShot(page);
+      await page.locator('#light-trigger').tap();
+      await page.waitForSelector('#app[data-panel="open"]');
+      await page.waitForTimeout(340);
+      await page.locator('#light-add').tap();
+      await page.waitForTimeout(360);
+      const ui = await domInfo(page);
+      const p = ui.rects.panel;
+      check(p.left >= -0.5 && p.top >= -0.5 && p.right <= viewport.width + 0.5 && p.bottom <= viewport.height + 0.5, `13-${name}: панель с двумя лампами целиком в пределах экрана`, p);
+      check(ui.panelScroll.w <= ui.panelScroll.cw + 1 && ui.panelScroll.h <= ui.panelScroll.ch + 1, `13-${name}: панель с двумя лампами помещается без прокрутки и обрезания`, ui.panelScroll);
+      check(ui.overflowing.length === 0, `13-${name}: подписи панели с двумя лампами не обрезаны`, { overflowing: ui.overflowing });
+      check(ui.attrs.lightNumber === '02' && ui.attrs.lampActive === 'second' && ui.visible.lampTile2 && ui.hidden.lightAdd && ui.visible.lightRemove, `13-${name}: после добавления выбрана вторая лампа, обе плитки и удаление видны`, { number: ui.attrs.lightNumber, active: ui.attrs.lampActive });
+      check(ui.attrs.colors.every((color) => color.label && color.label.length > 0), `13-${name}: подписи трёх цветов на месте`, ui.attrs.colors);
+      for (const [label, r] of [
+        ['первая лампа', ui.rects.lampSelect1],
+        ['выключатель первой', ui.rects.lampToggle1],
+        ['вторая лампа', ui.rects.lampSelect2],
+        ['выключатель второй', ui.rects.lampToggle2],
+        ['удалить вторую', ui.rects.lightRemove],
+        ...ui.rects.colorChips.map((rect, index) => [`цвет ${index + 1}`, rect]),
+        ['яркость', ui.rects.brightness],
+        ['высота', ui.rects.height],
+      ]) {
+        check(
+          r.left >= p.left - 0.5 && r.right <= p.right + 0.5 && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5,
+          `13-${name}: «${label}» целиком внутри панели`,
+          { r, p },
+        );
+        check(r.width >= 44 && r.height >= 44, `13-${name}: «${label}» — зона не меньше 44×44`, r);
+      }
+      const openScene = await sceneShot(page);
+      const single = await analyzeSingle(openScene, viewport.width, viewport.height);
+      const bbox = single.alpha.bboxCss;
+      if (name === 'landscape') check(p.left - bbox[2] >= 16, '13-landscape: панель с двумя лампами не перекрывает голову (зазор ≥ 16 px)', { gap: round(p.left - bbox[2]), p, bbox });
+      else check(p.top - bbox[3] >= 16, '13-narrow: панель с двумя лампами не перекрывает голову (зазор ≥ 16 px)', { gap: round(p.top - bbox[3]), p, bbox });
+      const openCmp = await diffShots(beforeScene, openScene);
+      check(openCmp.diffPixels > 100, `13-${name}: вторая лампа реально меняет освещение кадра`, { changed: openCmp.diffPixels });
+      check(ui.attrs.lamp1TileEnabled === 'true' && ui.attrs.lamp1State === 'вкл' && ui.attrs.lamp2TileEnabled === 'true' && ui.attrs.lamp2State === 'вкл', `13-${name}: обе лампы включены и их состояние читается`, { first: ui.attrs.lamp1State, second: ui.attrs.lamp2State });
+      await fullShot(page, `stage6-13-panel-two-lamps-${name}.png`);
+      void baseInfo;
+      record(section, `layout_${name}`, { panel: p, panelScroll: ui.panelScroll, number: ui.attrs.lightNumber, active: ui.attrs.lampActive, slots: { first: ui.rects.lampSelect1, second: ui.rects.lampSelect2 }, brightness: ui.rects.brightness, artifact: `stage6-13-panel-two-lamps-${name}.png` });
+    });
+  }
+
+  const current = metrics.sections[section] ?? {};
+  serialize(section, { ...current });
+}
+
+/* ------------------------------------------------------------------ */
+/* 14. Поворот головы после работы со светом (замечание с iPad)        */
+/* ------------------------------------------------------------------ */
+
+async function sectionRotationAfterLight(shared) {
+  const section = '14. Поворот после работы со светом';
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const initial = await sceneShot(page);
+    const rawBefore = await readState(page);
+    check(rawBefore === null, 'в начале раздела история и сохранение пусты');
+
+    // 1. Обычный поворот одним пальцем до работы со светом.
+    await touchDrag(page, { x: 410, y: 440 }, { x: 470, y: 460 }, { steps: 8, hold: 14 });
+    let state = await readStateAfterSave(page, 360);
+    check(state !== null && state.hasRotated === true, 'первое касание повернуло голову и отметило hasRotated');
+    assertNear(state.yaw, 26 + 60 * 0.32, 1, 'первый поворот: yaw вырос на 60 px × 0.32°/px');
+    assertNear(state.pitch, -3 + 20 * 0.3, 1, 'первый поворот: наклон вырос на 20 px × 0.3°/px');
+    const afterFirst = await sceneShot(page);
+    const firstCmp = await compareScenes(initial, afterFirst, PORTRAIT.width, PORTRAIT.height);
+    check(firstCmp.interior.changedFraction > 0.2, 'первый поворот заметно меняет кадр', firstCmp.interior);
+    const firstYaw = state.yaw;
+    const firstPitch = state.pitch;
+
+    // 2. Открываем «Свет», добавляем вторую лампу; голова и ракурс на месте.
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await page.waitForTimeout(360);
+    await page.locator('#light-add').tap();
+    await page.waitForTimeout(380);
+    state = await readStateAfterSave(page, 320);
+    check(
+      state !== null &&
+        state.secondLight !== null &&
+        state.secondLight.enabled === true &&
+        state.secondLight.azimuth === 120 &&
+        state.secondLight.elevation === 24,
+      'после «Добавить свет» вторая лампа включена в положении сзади справа (120°, 24°)',
+      state && state.secondLight,
+    );
+    assertNear(state.yaw, firstYaw, 0.01, 'добавление света не меняет уже выбранный поворот головы (yaw)');
+    assertNear(state.pitch, firstPitch, 0.01, 'добавление света не меняет уже выбранный наклон (pitch)');
+    const withTwoLights = await sceneShot(page);
+    const lightCmp = await compareScenes(afterFirst, withTwoLights, PORTRAIT.width, PORTRAIT.height);
+    check(lightCmp.interior.changedFraction > 0.01, 'вторая лампа реально меняет освещение нового бюста (> 1% пикселей)', lightCmp.interior);
+
+    // 3. Сразу после добавления света ведём одним пальцем по холсту при открытой панели.
+    await touchDrag(page, { x: 400, y: 450 }, { x: 440, y: 465 }, { steps: 7, hold: 14 });
+    state = await readStateAfterSave(page, 360);
+    assertNear(state.yaw, firstYaw + 40 * 0.32, 1, 'после добавления второй лампы палец снова вращает голову (yaw)');
+    assertNear(state.pitch, firstPitch + 15 * 0.3, 1, 'после добавления второй лампы палец снова наклоняет голову (pitch)');
+    check(state.secondLight !== null && state.secondLight.enabled === true, 'поворот после добавления света не выключил вторую лампу');
+    const afterLightDrag = await sceneShot(page);
+    const lightDragCmp = await compareScenes(withTwoLights, afterLightDrag, PORTRAIT.width, PORTRAIT.height);
+    check(lightDragCmp.interior.changedFraction > 0.2, 'поворот после добавления света действительно перерисовал голову', lightDragCmp.interior);
+    const beforeAdjust = { yaw: state.yaw, pitch: state.pitch };
+
+    // 4. Настраиваем обе лампы (яркость, высота, азимут) — кадр не замирает.
+    await page.locator('#light-brightness').focus();
+    await page.locator('#light-brightness').press('ArrowRight');
+    await page.locator('#light-brightness').press('ArrowRight');
+    await page.locator('#light-height').focus();
+    await page.locator('#light-height').press('ArrowUp');
+    await page.locator('#orbit').focus();
+    await page.locator('#orbit').press('ArrowRight');
+    await page.waitForTimeout(380);
+    state = await readStateAfterSave(page, 340);
+    check(
+      state.secondLight !== null &&
+        state.secondLight.intensity === 75 &&
+        state.secondLight.azimuth === 125 &&
+        near(state.secondLight.elevation, 25.6, 0.02),
+      'настройки второй лампы применились: 75%, 125°, 25,6°',
+      state.secondLight,
+    );
+    assertNear(state.yaw, beforeAdjust.yaw, 0.01, 'настройка света не сбивает поворот головы');
+    assertNear(state.pitch, beforeAdjust.pitch, 0.01, 'настройка света не сбивает наклон головы');
+    const adjustedScene = await sceneShot(page);
+    const adjustDiff = await diffShots(afterLightDrag, adjustedScene);
+    check(adjustDiff.diffPixels > 1000, 'изменение яркости/положения второй лампы перерисовало кадр', adjustDiff);
+    const adjustedFirstLight = state.primaryLight;
+    const adjustedSecondLight = state.secondLight;
+
+    // 5. Закрываем панель «Готово» и снова вращаем одним пальцем.
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(320);
+    await touchDrag(page, { x: 420, y: 430 }, { x: 460, y: 445 }, { steps: 7, hold: 14 });
+    state = await readStateAfterSave(page, 360);
+    assertNear(state.yaw, beforeAdjust.yaw + 40 * 0.32, 1, 'после «Готово» палец снова вращает голову (yaw)');
+    assertNear(state.pitch, beforeAdjust.pitch + 15 * 0.3, 1, 'после «Готово» палец снова наклоняет голову (pitch)');
+    check(
+      JSON.stringify(state.primaryLight) === JSON.stringify(adjustedFirstLight) &&
+        JSON.stringify(state.secondLight) === JSON.stringify(adjustedSecondLight),
+      'поворот после закрытия панели не меняет настройки обеих ламп',
+    );
+    const afterPanelClosed = await sceneShot(page);
+    check(
+      (await diffShots(adjustedScene, afterPanelClosed)).diffPixels > 1000,
+      'после закрытия панели поворот действительно изменил кадр',
+    );
+    const beforeStaleYaw = state.yaw;
+
+    // 6. Имитируем сбой Safari: pointerup потерян, а следующий палец снова основной.
+    await page.evaluate(() => {
+      const canvas = document.getElementById('scene');
+      const fire = (type, id, x, y) => {
+        canvas.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: true,
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }),
+        );
+      };
+      fire('pointerdown', 51, 400, 430);
+      fire('pointermove', 51, 450, 430);
+      // pointerup намеренно не отправляем — указатель 51 «завис» в трекере.
+    });
+    await page.waitForTimeout(160);
+    let staleState = await readStateAfterSave(page, 360);
+    assertNear(staleState.yaw, beforeStaleYaw + 50 * 0.32, 0.2, 'зависший указатель 51 успел повернуть голову на 16°');
+
+    await page.evaluate(() => {
+      const canvas = document.getElementById('scene');
+      const fire = (type, id, x, y) => {
+        canvas.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: true,
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }),
+        );
+      };
+      // Новое основное касание при «зависшем» 51: трекер обязан начать новый поворот,
+      // а не считать это вторым пальцем и не пытаться масштабировать.
+      fire('pointerdown', 52, 400, 430);
+      fire('pointermove', 52, 430, 430);
+      fire('pointerup', 52, 430, 430);
+    });
+    await page.waitForTimeout(180);
+    state = await readStateAfterSave(page, 360);
+    assertNear(
+      state.yaw,
+      staleState.yaw + 30 * 0.32,
+      0.2,
+      'новое основное касание после потерянного pointerup снова вращает голову, а не замирает',
+    );
+    assertNear(state.zoom, 1, 0.0001, 'сброс зависшего указателя не вызвал ложный pinch (zoom = 1)');
+    check(
+      JSON.stringify(state.primaryLight) === JSON.stringify(adjustedFirstLight) &&
+        JSON.stringify(state.secondLight) === JSON.stringify(adjustedSecondLight),
+      'восстановление после зависшего указателя не меняет лампы',
+    );
+
+    // 7. pointerup вне холста (например, палец ушёл на панель) тоже завершает жест.
+    await page.evaluate(() => {
+      const canvas = document.getElementById('scene');
+      const down = new PointerEvent('pointerdown', {
+        pointerId: 53,
+        pointerType: 'touch',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        clientX: 400,
+        clientY: 430,
+        buttons: 1,
+      });
+      const move = new PointerEvent('pointermove', {
+        pointerId: 53,
+        pointerType: 'touch',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        clientX: 425,
+        clientY: 430,
+        buttons: 1,
+      });
+      canvas.dispatchEvent(down);
+      canvas.dispatchEvent(move);
+      // Без захвата холста pointerup приходит уже на body — ловим его на window.
+      document.body.dispatchEvent(
+        new PointerEvent('pointerup', {
+          pointerId: 53,
+          pointerType: 'touch',
+          isPrimary: true,
+          bubbles: true,
+          cancelable: true,
+          clientX: 425,
+          clientY: 430,
+          buttons: 0,
+        }),
+      );
+    });
+    await page.waitForTimeout(180);
+    const beforeOutsideEnd = state.yaw;
+    state = await readStateAfterSave(page, 360);
+    assertNear(state.yaw, beforeOutsideEnd + 25 * 0.32, 0.2, 'pointerup вне холста учитывает последний сдвиг и закрывает жест');
+
+    // 8. Следующее обычное касание после этого снова работает.
+    await touchDrag(page, { x: 430, y: 430 }, { x: 442, y: 430 }, { steps: 4, hold: 14 });
+    state = await readStateAfterSave(page, 360);
+    assertNear(state.yaw, beforeOutsideEnd + 25 * 0.32 + 12 * 0.32, 1, 'после pointerup вне холста новый палец продолжает вращать голову');
+
+    serialize(section, {
+      beforeLightYaw: firstYaw,
+      afterAddLightYaw: beforeStaleYaw,
+      lightChangeFraction: round(lightCmp.interior.changedFraction, 4),
+      rotationAfterLightFraction: round(lightDragCmp.interior.changedFraction, 4),
+      adjustedSecondLight,
+      recoveredFromStalePointer: true,
+      windowPointerEndHandled: true,
+      finalYaw: state.yaw,
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 15. Выбор модели: 8 моделей fix4 (Гудон, Давид, 4 головы, куб, шар) */
+/* ------------------------------------------------------------------ */
+
+const SUBJECT_CARDS = ['model-card-houdon', 'model-card-david', 'model-card-female_anatomy', 'model-card-male_anatomy', 'model-card-model_woman', 'model-card-ilya', 'model-card-cube', 'model-card-sphere'];
+
+/** Дождаться, пока выбранная модель загрузится/построится и кадр отрисуется. */
+async function waitSubjectSettled(page) {
+  await page.waitForFunction(() => document.getElementById('loading').hidden === true, null, { timeout: 30000 });
+  await waitFrames(page, 2);
+  await page.waitForTimeout(280);
+}
+
+/**
+ * Ждёт, пока открытая панель (свет или модель) полностью проявится: CSS-анимация
+ * panel-in длится 0.18 с, и до её конца computed opacity меньше 1. Ожидание по
+ * фактической opacity надёжнее фиксированной паузы: при медленном кадре или
+ * нагрузке пауза может истечь раньше, чем панель станет видимой для проверок и
+ * снимков (при prefers-reduced-motion анимации нет и opacity сразу равна 1).
+ */
+async function waitPanelOpaque(page) {
+  await page.waitForFunction(
+    () => {
+      const app = document.getElementById('app');
+      if (!app || app.dataset.panel !== 'open') return false;
+      const panel = document.getElementById(app.dataset.panelKind === 'model' ? 'model-panel' : 'light-panel');
+      if (!panel || panel.hidden) return false;
+      const style = getComputedStyle(panel);
+      return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) >= 0.999;
+    },
+    null,
+    { timeout: 5000 },
+  );
+}
+
+async function openModelPanel(page) {
+  await page.locator('#model-trigger').tap();
+  await page.waitForFunction(() => document.getElementById('app').dataset.panelKind === 'model', null, { timeout: 4000 });
+  await waitPanelOpaque(page);
+}
+
+/** Разметка открытой панели «Модель»: группа карточек, aria-pressed, размеры, миниатюры. */
+function modelPanelChecks(info, expectedSubject, label = '') {
+  const p = info.rects.modelPanel;
+  check(info.app.panel === 'open' && info.app.panelKind === 'model', `${label}открыта панель «Модель» (data-panel-kind="model")`, info.app);
+  check(info.visible.modelPanel === true && info.hidden.modelPanel === false, `${label}панель «Модель» видна`);
+  check(info.hidden.panel === true && info.visible.panel === false, `${label}панель «Свет» в это время скрыта`);
+  check(
+    info.visible.trigger === false && info.visible.modelTrigger === false && info.attrs.modelExpanded === 'true',
+    `${label}кнопки «Свет» и «Модель» скрыты, у «Модель» aria-expanded="true"`,
+    { trigger: info.visible.trigger, modelTrigger: info.visible.modelTrigger, expanded: info.attrs.modelExpanded },
+  );
+  check(
+    info.attrs.modelRole === 'dialog' && info.attrs.modelLabelledby === 'model-title' && info.attrs.modelTitleText === 'Модель',
+    `${label}панель — dialog с заголовком «Модель»`,
+    { role: info.attrs.modelRole, title: info.attrs.modelTitleText },
+  );
+  check(
+    info.attrs.modelDoneText === 'Готово' && info.rects.modelDone && info.rects.modelDone.width >= 44 && info.rects.modelDone.height >= 44,
+    `${label}кнопка «Готово» не меньше 44×44`,
+    info.rects.modelDone,
+  );
+  check(
+    info.attrs.modelGridRole === 'group' && info.attrs.modelGridLabelledby === 'model-note',
+    `${label}карточки — role="group" с подписью «Выберите, что рисуете…»`,
+    { role: info.attrs.modelGridRole, labelledby: info.attrs.modelGridLabelledby },
+  );
+  check(
+    info.attrs.modelPressed === SUBJECT_IDS.map((id) => `${id}:${id === expectedSubject ? 'true' : 'false'}`).join('|'),
+    `${label}aria-pressed отмечает ровно выбранную модель (${expectedSubject})`,
+    { pressed: info.attrs.modelPressed },
+  );
+  check(
+    info.attrs.modelCardLabels.length === SUBJECT_IDS.length && info.attrs.modelCardLabels.every((x) => typeof x === 'string' && x.length > 3),
+    `${label}у всех восьми карточек есть доступные имена`,
+    info.attrs.modelCardLabels,
+  );
+  check(
+    info.rects.modelCards.length === SUBJECT_IDS.length && info.rects.modelCards.every((r) => r.width >= 44 && r.height >= 44),
+    `${label}все восемь карточек — зоны не меньше 44×44`,
+    info.rects.modelCards,
+  );
+  check(
+    Array.isArray(info.attrs.modelThumbsReady) && info.attrs.modelThumbsReady.length === SUBJECT_IDS.length && info.attrs.modelThumbsReady.every(Boolean),
+    `${label}все восемь миниатюр загрузились (naturalWidth > 0)`,
+    info.attrs.modelThumbsReady,
+  );
+  const inside = (r) => r.left >= p.left - 0.5 && r.right <= p.right + 0.5 && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
+  check(
+    info.rects.modelCards.every(inside) && inside(info.rects.modelDone),
+    `${label}карточки и «Готово» целиком внутри панели`,
+    { p, cards: info.rects.modelCards, done: info.rects.modelDone },
+  );
+  check(p.left >= -0.5 && p.top >= -0.5 && p.right <= info.viewport.w + 0.5 && p.bottom <= info.viewport.h + 0.5, `${label}панель «Модель» целиком в пределах экрана`, p);
+  check(info.overflowing.length === 0, `${label}подписи панели не обрезаны`, { overflowing: info.overflowing });
+  check(info.controlsOutOfViewport.length === 0, `${label}все видимые элементы управления внутри окна`, info.controlsOutOfViewport);
+  check(info.modelScroll.w <= info.modelScroll.cw + 1, `${label}горизонтальной прокрутки панели «Модель» нет`, info.modelScroll);
+  check(!rectsOverlap(info.rects.modelPanel, info.rects.topControls), `${label}панель «Модель» не перекрывает верхние кнопки`, { panel: p, top: info.rects.topControls });
+}
+
+/**
+ * fix4-fix1: метрики переноса подписей всех карточек панели «Модель».
+ * Для каждой подписи («model-name» и «model-kind») возвращает число строк, ширину
+ * текстовой области и содержимого (обрезка), кегль, число символов на каждой строке
+ * и список слов, разорванных переносом между строками. Строка из одного символа
+ * («о» на второй строке) ловится через minCharsPerLine < 2; разрыв слова — через
+ * brokenWords.length > 0 (у «Микеланджело» до fix4-fix1 было 2 строки и перенос «о»).
+ */
+async function modelLabelMetrics(page) {
+  return page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll('#model-grid .model-card'));
+    return cards.map((card) => {
+      const labels = {};
+      for (const cls of ['model-name', 'model-kind']) {
+        const el = card.querySelector(`.${cls}`);
+        if (!el || !el.firstChild) {
+          labels[cls] = { text: '', fontSize: '0px', lines: 0, brokenWords: ['missing'], minCharsPerLine: 0, charsPerLine: [], clientW: 0, scrollW: 9999, clientH: 0, scrollH: 9999, whiteSpace: '' };
+          continue;
+        }
+        const node = el.firstChild;
+        const text = String(el.textContent || '');
+        const style = getComputedStyle(el);
+        const all = document.createRange();
+        all.selectNodeContents(el);
+        const lines = Array.from(all.getClientRects()).filter((r) => r.width > 0.1 && r.height > 0.1).length;
+        const byLine = new Map();
+        for (let i = 0; i < text.length; i += 1) {
+          if (text[i] === ' ') continue;
+          const r = document.createRange();
+          r.setStart(node, i);
+          r.setEnd(node, i + 1);
+          const b = r.getBoundingClientRect();
+          if (b.width <= 0.05 || b.height <= 0.05) continue;
+          const key = Math.round(b.top);
+          byLine.set(key, (byLine.get(key) || 0) + 1);
+        }
+        const brokenWords = [];
+        let idx = 0;
+        for (const word of text.split(' ')) {
+          if (word.length > 0) {
+            const r = document.createRange();
+            r.setStart(node, idx);
+            r.setEnd(node, idx + word.length);
+            const rects = Array.from(r.getClientRects()).filter((x) => x.width > 0.1 && x.height > 0.1);
+            const tops = new Set(rects.map((x) => Math.round(x.top)));
+            if (tops.size > 1) brokenWords.push(word);
+          }
+          idx += word.length + 1;
+        }
+        const perLine = Array.from(byLine.values());
+        labels[cls] = {
+          text,
+          fontSize: style.fontSize,
+          lines,
+          brokenWords,
+          minCharsPerLine: perLine.length ? Math.min(...perLine) : 0,
+          charsPerLine: perLine,
+          clientW: el.clientWidth,
+          scrollW: el.scrollWidth,
+          clientH: el.clientHeight,
+          scrollH: el.scrollHeight,
+          whiteSpace: style.whiteSpace,
+        };
+      }
+      return { id: card.dataset.subject || '', labels };
+    });
+  });
+}
+
+/** Короткая сводка для журнала/метрик: строки, разорванные слова, обрезка, кегль. */
+function summarizeLabels(cards) {
+  return cards.map((card) => ({
+    id: card.id,
+    lines: Object.fromEntries(Object.entries(card.labels).map(([cls, l]) => [cls, l.lines])),
+    broken: Object.entries(card.labels).filter(([, l]) => l.brokenWords.length > 0).map(([cls, l]) => `${cls}:${l.brokenWords.join('+')}`),
+    minChars: Math.min(...Object.values(card.labels).map((l) => l.minCharsPerLine)),
+    clipped: Object.entries(card.labels).filter(([, l]) => l.scrollW > l.clientW + 1 || l.scrollH > l.clientH + 1).map(([cls]) => cls),
+    fontSizes: Object.fromEntries(Object.entries(card.labels).map(([cls, l]) => [cls, l.fontSize])),
+  }));
+}
+
+/** Все 8 карточек: обе подписи непусты, не обрезаны, без разрыва слов и строк из одной буквы. */
+function labelsHealthy(cards) {
+  return (
+    cards.length === SUBJECT_IDS.length &&
+    cards.every((card) =>
+      Object.values(card.labels).every(
+        (l) => l.text.length > 0 && l.lines >= 1 && l.brokenWords.length === 0 && l.minCharsPerLine >= 2 && l.scrollW <= l.clientW + 1 && l.scrollH <= l.clientH + 1,
+      ),
+    )
+  );
+}
+
+async function sectionModelChoice(shared) {
+  const section = '15. Выбор модели (этап 6)';
+  void shared;
+
+  /* --- A. Портрет: панель «Модель», выбор Давида пальцем, «Готово», отмена --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const infoClosed = await domInfo(page);
+    checkShell(infoClosed, PORTRAIT, 'bottom');
+    checkClosedFresh(infoClosed, { rotated: true, canUndo: false });
+    check(/обрубовк[а-я]* по Гудону/i.test(infoClosed.attrs.canvasLabel), 'VoiceOver-подпись по умолчанию описывает обрубовку по Гудону', { label: infoClosed.attrs.canvasLabel });
+    check(!/причёс|волос/i.test(infoClosed.attrs.canvasLabel) && !/причёс|волос/i.test(infoClosed.bodyText), 'в подписи холста и тексте страницы нет волос/причёски');
+    const sceneHoudon = await sceneShot(page, 'stage6-15-default-houdon-scene.png');
+    await fullShot(page, 'stage6-15-default-houdon.png');
+
+    await openModelPanel(page);
+    const open = await domInfo(page);
+    modelPanelChecks(open, 'houdon', 'портрет: ');
+    const labelsPortrait = await modelLabelMetrics(page);
+    check(
+      labelsHealthy(labelsPortrait),
+      'портрет 820×1180: все 8 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет',
+      summarizeLabels(labelsPortrait),
+    );
+    record(section, 'labels_820x1180', { ok: labelsHealthy(labelsPortrait), cards: summarizeLabels(labelsPortrait) });
+    check(open.activeElement === 'model-panel', 'фокус после открытия — на панели «Модель»', { active: open.activeElement });
+    check(open.modelScroll.h <= open.modelScroll.ch + 1, 'портрет: панель «Модель» помещается целиком, без прокрутки', open.modelScroll);
+    const openDiff = await diffShots(sceneHoudon, await sceneShot(page));
+    check(openDiff.diffPixels === 0 && openDiff.maxDiff === 0, 'открытие панели «Модель» не меняет 3D-кадр', openDiff);
+    await fullShot(page, 'stage6-15-model-panel.png');
+
+    // Выбор Давида касанием: сцена, состояние, подписи и один шаг истории.
+    await page.locator('#model-card-david').tap();
+    await waitSubjectSettled(page);
+    const stateDavid = await readStateAfterSave(page, 320);
+    assertState(stateDavid, { ...DEFAULT_STATE, subject: 'david', hasRotated: true }, 0.001, 'после выбора Давида');
+    const afterDavid = await domInfo(page);
+    modelPanelChecks(afterDavid, 'david', 'после выбора Давида: ');
+    check(afterDavid.app.panelKind === 'model' && afterDavid.visible.modelPanel === true, 'после выбора панель «Модель» остаётся открытой');
+    check(afterDavid.attrs.undoDisabled === false && afterDavid.app.canUndo === 'true', 'выбор модели — шаг истории: «Отменить» доступна');
+    check(/Давид/.test(afterDavid.attrs.canvasLabel), 'подпись холста для VoiceOver обновилась на Давида', { label: afterDavid.attrs.canvasLabel });
+    check((afterDavid.attrs.modelAriaLabel || '').includes('Давид'), 'имя кнопки «Модель» содержит выбранную модель', { label: afterDavid.attrs.modelAriaLabel });
+    check(afterDavid.attrs.liveStatus.includes('Давид'), 'выбор озвучен через live-регион', { live: afterDavid.attrs.liveStatus });
+    const sceneDavid = await sceneShot(page, 'stage6-15-david-scene.png');
+    const davidVsHoudon = await diffShots(sceneHoudon, sceneDavid);
+    check(davidVsHoudon.diffPixels > 30000, 'кадр Давида заметно отличается от обрубовки', { diffPixels: davidVsHoudon.diffPixels });
+    await fullShot(page, 'stage6-15-david-panel.png');
+
+    // «Готово» закрывает панель и возвращает фокус на «Модель».
+    await page.locator('#model-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(300);
+    const closedDavid = await domInfo(page);
+    check(closedDavid.app.panelKind === 'none' && closedDavid.visible.modelPanel === false && closedDavid.hidden.modelPanel === true, '«Готово» закрывает панель «Модель»');
+    check(closedDavid.attrs.modelExpanded === 'false', 'после закрытия aria-expanded="false" у кнопки «Модель»');
+    check(closedDavid.activeElement === 'model-trigger', 'фокус возвращён на кнопку «Модель»', { active: closedDavid.activeElement });
+    checkClosedFresh(closedDavid, { rotated: true, canUndo: true });
+    const closedDiff = await diffShots(sceneDavid, await sceneShot(page));
+    check(closedDiff.diffPixels === 0 && closedDiff.maxDiff === 0, 'закрытие панели не меняет кадр Давида', closedDiff);
+
+    // Отмена возвращает обрубовку.
+    await page.locator('#undo').tap();
+    await waitSubjectSettled(page);
+    const stateUndone = await readStateAfterSave(page, 320);
+    assertState(stateUndone, { ...DEFAULT_STATE, subject: 'houdon', hasRotated: true }, 0.001, 'после отмены выбора модели');
+    const undone = await domInfo(page);
+    check(undone.attrs.canvasLabel === infoClosed.attrs.canvasLabel && undone.attrs.modelAriaLabel === infoClosed.attrs.modelAriaLabel, 'отмена вернула подпись холста и кнопки «Модель» к исходным');
+    check(undone.attrs.undoDisabled === true && undone.app.canUndo === 'false', 'после отмены история пуста');
+    const undoDiff = await diffShots(sceneHoudon, await sceneShot(page));
+    check(undoDiff.diffPixels === 0 && undoDiff.maxDiff === 0, 'отмена выбора возвращает попиксельно ту же обрубовку', undoDiff);
+
+    record(section, 'panelAndUndo', {
+      stateAfterDavid: stateDavid.subject,
+      stateAfterUndo: stateUndone.subject,
+      davidDiffPixels: davidVsHoudon.diffPixels,
+      undoDiffPixels: undoDiff.diffPixels,
+      artifacts: ['stage6-15-default-houdon.png', 'stage6-15-model-panel.png', 'stage6-15-david-scene.png', 'stage6-15-david-panel.png'],
+    });
+  });
+
+  /* --- B. Клавиатура, reload, куб и шар --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, subject: 'david', hasRotated: true } }, async ({ page }) => {
+    const info = await domInfo(page);
+    check(info.attrs.canvasLabel.includes('Давид'), 'из localStorage поднялась выбранная модель Давида');
+    const sceneDavid = await sceneShot(page);
+    await openModelPanel(page);
+    const open = await domInfo(page);
+    modelPanelChecks(open, 'david', 'reload: ');
+
+    // Клавиатура: фокус на карточку «Портрет модели» (женщина с пучком), Space выбирает.
+    await page.locator('#model-card-model_woman').focus();
+    await page.keyboard.press('Space');
+    await waitSubjectSettled(page);
+    const stateFaustina = await readStateAfterSave(page, 320);
+    assertState(stateFaustina, { ...DEFAULT_STATE, subject: 'model_woman', hasRotated: true }, 0.001, 'после выбора «Портрета модели» с клавиатуры');
+    const afterFaustina = await domInfo(page);
+    modelPanelChecks(afterFaustina, 'model_woman', 'клавиатура: ');
+    check(afterFaustina.activeElement === 'model-card-model_woman', 'фокус остаётся на выбранной карточке', { active: afterFaustina.activeElement });
+    check(afterFaustina.attrs.liveStatus.includes('портрет модели'), 'выбор «Портрета модели» озвучен', { live: afterFaustina.attrs.liveStatus });
+    check(/пучк/.test(afterFaustina.attrs.canvasLabel) && !/Афродит|Фаустин/.test(afterFaustina.attrs.canvasLabel), 'подпись холста описывает женщину с пучком (без прежних имён)', { label: afterFaustina.attrs.canvasLabel });
+    check((afterFaustina.attrs.modelAriaLabel || '').includes('Портрет модели'), 'имя кнопки «Модель» содержит «Портрет модели»', { label: afterFaustina.attrs.modelAriaLabel });
+    check(!/Афродит|Фаустин/i.test(afterFaustina.bodyText) && !/античн[а-я]* голова/i.test(afterFaustina.bodyText), 'в тексте страницы с выбранной моделью нет прежних подписей Афродиты и Фаустины', { text: afterFaustina.bodyText });
+    check(afterFaustina.attrs.undoDisabled === false, 'выбор с клавиатуры — шаг отмены');
+    const sceneFaustina = await sceneShot(page, 'stage6-15-woman-scene.png');
+    const faustinaVsDavid = await diffShots(sceneDavid, sceneFaustina);
+    check(faustinaVsDavid.diffPixels > 30000, 'кадр «Портрета модели» заметно отличается от Давида', { diffPixels: faustinaVsDavid.diffPixels });
+    await fullShot(page, 'stage6-15-woman-panel.png');
+
+    // reload сохраняет Фаустину и тот же кадр.
+    await reloadScene(page);
+    const reloaded = await domInfo(page);
+    check(reloaded.attrs.canvasLabel.includes('пучк'), 'после reload остаётся «Портрет модели» (женщина с пучком)', { label: reloaded.attrs.canvasLabel });
+    check((await readState(page)).subject === 'model_woman', 'после reload subject=model_woman в localStorage');
+    const reloadDiff = await diffShots(sceneFaustina, await sceneShot(page));
+    check(reloadDiff.diffPixels === 0 && reloadDiff.maxDiff === 0, 'после reload кадр «Портрета модели» попиксельно тот же', reloadDiff);
+
+    // Enter на карточке куба, затем шара.
+    await openModelPanel(page);
+    await page.locator('#model-card-cube').focus();
+    await page.keyboard.press('Enter');
+    await waitSubjectSettled(page);
+    check((await readStateAfterSave(page, 320)).subject === 'cube', 'Enter на карточке выбирает куб и сохраняет subject=cube');
+    const sceneCube = await sceneShot(page, 'stage6-15-cube-scene.png');
+    const cubeSingle = await analyzeSingle(sceneCube, PORTRAIT.width, PORTRAIT.height);
+    check(cubeSingle.alpha.count > 40000 && cubeSingle.interior.p95 - cubeSingle.interior.p05 >= 40, 'куб отрисован: заметный силуэт и светотень', { alpha: cubeSingle.alpha.count, interior: [cubeSingle.interior.p05, cubeSingle.interior.p95] });
+    await page.locator('#model-card-sphere').focus();
+    await page.keyboard.press('Enter');
+    await waitSubjectSettled(page);
+    check((await readStateAfterSave(page, 320)).subject === 'sphere', 'Enter на карточке выбирает шар и сохраняет subject=sphere');
+    const sceneSphere = await sceneShot(page, 'stage6-15-sphere-scene.png');
+    const sphereSingle = await analyzeSingle(sceneSphere, PORTRAIT.width, PORTRAIT.height);
+    check(sphereSingle.alpha.count > 40000 && sphereSingle.interior.p95 - sphereSingle.interior.p05 >= 40, 'шар отрисован: заметный силуэт и светотень', { alpha: sphereSingle.alpha.count, interior: [sphereSingle.interior.p05, sphereSingle.interior.p95] });
+    // fix3: академический тон на шаре вдоль диаметра к ключевой лампе (портрет 820×1180@2,
+    // штатный свет: азимут 322°, высота 36°). Проверяем не «средний квадрат», а сам профиль:
+    // мягкий блик → плавный полутон → ядро тени → рефлекс у теневого края → край силуэта.
+    const sphereGrad = await sphereProfile(sceneSphere, PORTRAIT.width, PORTRAIT.height, DEFAULT_STATE.azimuth, DEFAULT_STATE.elevation);
+    check(sphereGrad !== null && sphereGrad.radiusPx > 150, 'шар: профиль яркости по диаметру к источнику снят', sphereGrad && { radiusPx: sphereGrad.radiusPx, center: sphereGrad.center });
+    check(sphereGrad && sphereGrad.peakLuma >= 200 && sphereGrad.peakLuma <= 250, 'шар: светлое пятно и мягкий блик не пересвечены (пик 200…250)', sphereGrad && { peakLuma: sphereGrad.peakLuma, peakT: sphereGrad.peakT });
+    check(sphereGrad && sphereGrad.contrastLuma >= 100, 'шар: светотеневой диапазон от блика до ядра тени ≥ 100 единиц яркости', sphereGrad && { contrastLuma: sphereGrad.contrastLuma, peakLuma: sphereGrad.peakLuma, shadowMinLuma: sphereGrad.shadowMinLuma });
+    check(sphereGrad && sphereGrad.shadowMinLuma >= 30 && sphereGrad.shadowMinLuma <= sphereGrad.peakLuma - 100, 'шар: ядро собственной тени тёмное, но не провалено в чёрное (≥ 30)', sphereGrad && { shadowMinLuma: sphereGrad.shadowMinLuma, shadowMinT: sphereGrad.shadowMinT });
+    check(sphereGrad && sphereGrad.shadowMinT >= 0.35 && sphereGrad.shadowMinT <= 0.75, 'шар: минимум яркости (ядро собственной тени) лежит между центром и теневым краем', sphereGrad && { shadowMinT: sphereGrad.shadowMinT });
+    check(
+      sphereGrad && sphereGrad.reflexRise >= 8 && sphereGrad.reflexRisePct >= 15 && sphereGrad.reflexT - sphereGrad.shadowMinT >= 0.2,
+      'шар: у теневого края читается рефлекс — яркость заметно поднимается после ядра тени (≥ 8 единиц и ≥ 15%)',
+      sphereGrad && { shadowMinT: sphereGrad.shadowMinT, shadowMinLuma: sphereGrad.shadowMinLuma, reflexT: sphereGrad.reflexT, reflexLuma: sphereGrad.reflexLuma, reflexRise: sphereGrad.reflexRise, reflexRisePct: sphereGrad.reflexRisePct },
+    );
+    check(sphereGrad && sphereGrad.bumps === 0 && sphereGrad.maxBump <= 0.6, 'шар: светлая сторона и полутон монотонны вдоль диаметра (нет обратных скачков > 0.6)', sphereGrad && { bumps: sphereGrad.bumps, maxBump: sphereGrad.maxBump });
+    check(sphereGrad && sphereGrad.flatRuns === 0, 'шар: на плавном градиенте нет ступенек/полок 8-битного вывода (dithering)', sphereGrad && { flatRuns: sphereGrad.flatRuns, flatSamples: sphereGrad.flatSamples, maxStep: sphereGrad.maxStep });
+    check(sphereGrad && sphereGrad.maxStep <= 4.5, 'шар: шаг яркости между соседними выборками (1% радиуса) ≤ 4.5 — переход плавный', sphereGrad && { maxStep: sphereGrad.maxStep });
+    record(section, 'sphereTone', sphereGrad && { radiusPx: sphereGrad.radiusPx, peakT: sphereGrad.peakT, peakLuma: sphereGrad.peakLuma, centerLuma: sphereGrad.centerLuma, luma50: sphereGrad.luma50, luma70: sphereGrad.luma70, luma85: sphereGrad.luma85, luma97: sphereGrad.luma97, shadowMinT: sphereGrad.shadowMinT, shadowMinLuma: sphereGrad.shadowMinLuma, reflexT: sphereGrad.reflexT, reflexLuma: sphereGrad.reflexLuma, reflexRise: sphereGrad.reflexRise, reflexRisePct: sphereGrad.reflexRisePct, contrastLuma: sphereGrad.contrastLuma, bumps: sphereGrad.bumps, maxBump: sphereGrad.maxBump, maxStep: sphereGrad.maxStep, flatRuns: sphereGrad.flatRuns, flatSamples: sphereGrad.flatSamples, profile: sphereGrad.profile });
+    const cubeSphere = await diffShots(sceneCube, sceneSphere);
+    check(cubeSphere.diffPixels > 20000, 'кадры куба и шара различаются', { diffPixels: cubeSphere.diffPixels });
+    await fullShot(page, 'stage6-15-sphere-panel.png');
+
+    record(section, 'keyboardReload', {
+      womanTail: stateFaustina.subject,
+      cubeAlpha: cubeSingle.alpha.count,
+      sphereAlpha: sphereSingle.alpha.count,
+      cubeSphereDiff: cubeSphere.diffPixels,
+      reloadDiff: reloadDiff.diffPixels,
+      artifacts: ['stage6-15-woman-scene.png', 'stage6-15-woman-panel.png', 'stage6-15-cube-scene.png', 'stage6-15-sphere-scene.png'],
+    });
+  });
+
+  /* --- C. «Для рисования» и «В Фото» с выбранной моделью --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await openModelPanel(page);
+    await page.locator('#model-card-cube').tap();
+    await waitSubjectSettled(page);
+    const sceneCube = await sceneShot(page);
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(220);
+    const drawing = await domInfo(page);
+    check(drawing.visibleControls.length === 1 && drawing.visibleControls[0] === 'drawing-return', 'в «Для рисования» видна только «Вернуться»');
+    check(drawing.hidden.modelPanel === true && drawing.visible.modelPanel === false && drawing.visible.modelTrigger === false, 'панель «Модель» и кнопка «Модель» скрыты в «Для рисования»');
+    check(/заблокирован/i.test(drawing.attrs.canvasLabel), 'в «Для рисования» подпись холста сообщает о блокировке кадра', { label: drawing.attrs.canvasLabel });
+    const cubeStateBefore = await readState(page);
+    await touchDrag(page, { x: 410, y: 360 }, { x: 560, y: 390 }, { steps: 8, hold: 14 });
+    await page.waitForTimeout(140);
+    const drawingDiff = await diffShots(sceneCube, await sceneShot(page));
+    check(drawingDiff.diffPixels === 0 && drawingDiff.maxDiff === 0, 'касание в «Для рисования» не меняет кадр куба', drawingDiff);
+    const cubeStateDuring = await readState(page);
+    check(JSON.stringify(cubeStateDuring) === JSON.stringify(cubeStateBefore), 'состояние сцены в «Для рисования» не меняется');
+    await returnFromDrawing(page);
+    await page.waitForTimeout(360);
+    const afterDrawing = await domInfo(page);
+    check(afterDrawing.app.panel === 'open' && afterDrawing.app.panelKind === 'model' && afterDrawing.visible.modelPanel === true, 'после «Вернуться» снова открыта панель «Модель»', afterDrawing.app);
+    check(afterDrawing.activeElement === 'model-panel', 'фокус после возврата — на панели «Модель»', { active: afterDrawing.activeElement });
+    modelPanelChecks(afterDrawing, 'cube', 'после «Для рисования»: ');
+    const backDiff = await diffShots(sceneCube, await sceneShot(page));
+    check(backDiff.diffPixels === 0 && backDiff.maxDiff === 0, 'после выхода из «Для рисования» кадр тот же', backDiff);
+    await page.locator('#model-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(260);
+
+    // «В Фото» с кубом: настоящий PNG 1:1, состояние и модель не меняются.
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const photoFile = await shareViaFormat(page, '1:1', 1);
+    await waitNoticeShown(page);
+    const photoPng = pngInfo(photoFile.buffer);
+    check(photoPng.isPng && photoPng.width === 2360 && photoPng.height === 2360, '«В Фото» с кубом отдаёт PNG 2360×2360', photoPng);
+    fs.writeFileSync(path.join(OUT, 'stage6-15-cube-photo-1x1.png'), photoFile.buffer);
+    metrics.artifacts['stage6-15-cube-photo-1x1.png'] = photoFile.buffer.length;
+    const photoScene = await pixelAt(photoFile.buffer, 1180, 1180, 2360, 2360);
+    check(photoScene && photoScene.rgba[3] === 255 && photoScene.rgba[0] !== photoScene.rgba[2], 'снимок куба непрозрачный и не пустой', photoScene);
+    check((await readStateAfterSave(page, 320)).subject === 'cube', 'снимок не меняет выбранную модель');
+
+    record(section, 'drawingAndPhoto', { photo: photoPng, drawingDiff: drawingDiff.diffPixels, backDiff: backDiff.diffPixels, artifact: 'stage6-15-cube-photo-1x1.png' });
+  });
+
+  /* --- D. Раскладки 820×1180, 1180×820, 540×900: панель «Модель» без прокрутки --- */
+  for (const [name, viewport, layout] of [['портрет', PORTRAIT, 'bottom'], ['альбом', LANDSCAPE, 'side'], ['узкое', NARROW, 'bottom']]) {
+    await withSession({ viewport, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+      const info = await domInfo(page);
+      checkShell(info, viewport, layout);
+      checkClosedFresh(info, { rotated: true });
+      await openModelPanel(page);
+      const open = await domInfo(page);
+      modelPanelChecks(open, 'houdon', `${name} ${viewport.width}×${viewport.height}: `);
+      const labelMetrics = await modelLabelMetrics(page);
+      const labelSummary = summarizeLabels(labelMetrics);
+      const labelsOk = labelsHealthy(labelMetrics);
+      check(
+        labelsOk,
+        `${name} ${viewport.width}×${viewport.height}: все 8 подписей (имена и пояснения) не обрезаны, переносятся только целыми словами, без строк из одной буквы`,
+        labelSummary,
+      );
+      if (name === 'альбом') {
+        const davidKind = labelMetrics.find((card) => card.id === 'david')?.labels['model-kind'];
+        check(
+          davidKind && davidKind.text === 'Микеланджело' && davidKind.lines === 1 && davidKind.brokenWords.length === 0 && davidKind.scrollW <= davidKind.clientW + 1,
+          'альбом 1180×820, боковая панель: подпись «Микеланджело» помещается в одну строку целиком (без переноса «о»)',
+          davidKind && { text: davidKind.text, fontSize: davidKind.fontSize, lines: davidKind.lines, scrollW: davidKind.scrollW, clientW: davidKind.clientW, brokenWords: davidKind.brokenWords },
+        );
+      }
+      record(section, `labels_${viewport.width}x${viewport.height}`, { ok: labelsOk, cards: labelSummary });
+      check(open.modelScroll.h <= open.modelScroll.ch + 1 && open.modelScroll.w <= open.modelScroll.cw + 1, `${name}: панель «Модель» помещается целиком, без прокрутки`, open.modelScroll);
+      await fullShot(page, `stage6-15-model-${viewport.width}x${viewport.height}.png`);
+      await page.locator('#model-card-sphere').tap();
+      await waitSubjectSettled(page);
+      check((await readStateAfterSave(page, 320)).subject === 'sphere', `${name}: касание карточки выбирает шар`);
+      modelPanelChecks(await domInfo(page), 'sphere', `${name} после выбора: `);
+      await page.locator('#model-done').tap();
+      await page.waitForSelector('#app[data-panel="closed"]');
+      await page.waitForTimeout(220);
+      checkClosedFresh(await domInfo(page), { rotated: true, canUndo: true });
+      record(section, `layout_${viewport.width}x${viewport.height}`, { panel: open.rects.modelPanel, scroll: open.modelScroll, cards: open.rects.modelCards.length });
+    });
+  }
+
+  /* --- E. Текст 200%: панель «Модель» прокручивается по вертикали, карточки доступны --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await applyLargeText(page);
+    await openModelPanel(page);
+    const info = await domInfo(page);
+    const labelsLarge = await modelLabelMetrics(page);
+    check(
+      labelsHealthy(labelsLarge),
+      'текст 200%: все 8 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет; вертикальная прокрутка панели допустима',
+      summarizeLabels(labelsLarge),
+    );
+    record(section, 'labels_200pct', { ok: labelsHealthy(labelsLarge), cards: summarizeLabels(labelsLarge) });
+    check(info.app.textScale === 'large', 'текст 200%: приложение распознало крупный шрифт');
+    check(info.modelScroll.w <= info.modelScroll.cw + 1, 'текст 200%: горизонтальной прокрутки панели «Модель» нет', info.modelScroll);
+    check(info.modelScroll.h > info.modelScroll.ch + 1, 'текст 200%: панель «Модель» прокручивается по вертикали', info.modelScroll);
+    check(info.overflowing.length === 0, 'текст 200%: подписи панели «Модель» не обрезаны', { overflowing: info.overflowing });
+    for (const selector of ['#model-done', ...SUBJECT_CARDS.map((id) => `#${id}`)]) {
+      const result = await page.evaluate((sel) => {
+        const panel = document.getElementById('model-panel');
+        const element = document.querySelector(sel);
+        if (!panel || !element) return null;
+        element.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const pr = panel.getBoundingClientRect();
+        const r = element.getBoundingClientRect();
+        return { selector: sel, left: +r.left.toFixed(2), right: +r.right.toFixed(2), top: +r.top.toFixed(2), bottom: +r.bottom.toFixed(2), width: +r.width.toFixed(2), height: +r.height.toFixed(2), panelLeft: +pr.left.toFixed(2), panelRight: +pr.right.toFixed(2), panelTop: +pr.top.toFixed(2), panelBottom: +pr.bottom.toFixed(2) };
+      }, selector);
+      check(
+        result !== null && result.left >= result.panelLeft - 0.5 && result.right <= result.panelRight + 0.5 && result.top >= result.panelTop - 0.5 && result.bottom <= result.panelBottom + 0.5,
+        `текст 200%: «${selector}» целиком виден внутри панели после прокрутки`,
+        result,
+      );
+      check(result !== null && result.width >= 44 && result.height >= 44, `текст 200%: «${selector}» — зона не меньше 44×44`, result);
+      await wait(40);
+    }
+    await page.evaluate(() => {
+      const panel = document.getElementById('model-panel');
+      if (panel) panel.scrollTop = 0;
+    });
+    await page.waitForTimeout(160);
+    await fullShot(page, 'stage6-15-model-text200.png');
+    await page.locator('#model-card-david').tap();
+    await waitSubjectSettled(page);
+    check((await readStateAfterSave(page, 300)).subject === 'david', 'текст 200%: карточка Давида выбирается');
+    record(section, 'text200', { scroll: info.modelScroll, artifact: 'stage6-15-model-text200.png' });
+  });
+
+  /* --- F. Миграция снимка версии 3 (с hairVisible) в версию 4 --- */
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      seed: {
+        version: 3,
+        yaw: 48,
+        pitch: 5,
+        zoom: 1.37,
+        panX: 0.2,
+        panY: -0.1,
+        azimuth: 100,
+        elevation: 20,
+        primaryLight: { enabled: false, intensity: 85, color: 'warm' },
+        secondLight: { ...SECOND_LIGHT_DEFAULT, azimuth: 210, elevation: -15 },
+        hairVisible: false,
+        hasRotated: true,
+      },
+    },
+    async ({ page }) => {
+      const info = await domInfo(page);
+      checkShell(info, PORTRAIT, 'bottom');
+      checkClosedFresh(info, { rotated: true });
+      const before = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      check(JSON.parse(before).version === 3 && JSON.parse(before).hairVisible === false, 'до первого действия старый снимок версии 3 не переписан');
+      check(/обрубовк[а-я]* по Гудону/i.test(info.attrs.canvasLabel), 'снимок версии 3 открывается с обрубовкой по Гудону');
+      const labelBefore = info.attrs.canvasLabel;
+      const storedBefore = await readState(page);
+      await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
+      const migrated = await readStateAfterSave(page, 380);
+      check(migrated.version === 4 && migrated.subject === 'houdon', 'после первого действия снимок v3 сохраняется как v4 с subject=houdon', { version: migrated.version, subject: migrated.subject });
+      check(!('hairVisible' in migrated), 'hairVisible из старого снимка отброшен');
+      check(migrated.azimuth === 100 && migrated.elevation === 20, 'азимут и высота первой лампы сохранены', { azimuth: migrated.azimuth, elevation: migrated.elevation });
+      check(JSON.stringify(migrated.primaryLight) === JSON.stringify(storedBefore.primaryLight) && JSON.stringify(migrated.secondLight) === JSON.stringify(storedBefore.secondLight), 'настройки обеих ламп сохранены при миграции', { primary: migrated.primaryLight, second: migrated.secondLight });
+      check(migrated.pitch === 5 && migrated.zoom === 1.37 && Math.abs(migrated.panX - 0.2) < 0.001 && Math.abs(migrated.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены', { pitch: migrated.pitch, zoom: migrated.zoom, panX: migrated.panX, panY: migrated.panY });
+      check(Math.abs(migrated.yaw - 48) > 1, 'поворот после жеста сохранён поверх мигрированных значений', { yaw: migrated.yaw });
+      await reloadScene(page);
+      const reloaded = await domInfo(page);
+      check(reloaded.attrs.canvasLabel === labelBefore, 'после reload мигрированный снимок v4 открывается с той же моделью');
+      check((await readState(page)).version === 4, 'после reload версия снимка остаётся 4');
+      record(section, 'migrationV3', { from: JSON.parse(before).version, to: migrated.version, subject: migrated.subject, azimuth: migrated.azimuth, elevation: migrated.elevation, zoom: migrated.zoom });
+    },
+  );
+
+  /* --- G. Совместимость: снимок v4 с прежним subject: 'aphrodite' показывает «Портрет модели» --- */
+  // Афродиту заменили на Фаустину (fix2), затем Фаустину убрали (fix4, 19.12.2026, вечер).
+  // Старый снимок v4 не должен терять свет, позу, лампы и кадр: при чтении 'aphrodite' (и 'faustina')
+  // → 'model_woman' — ближайшая новая женская голова (женщина с пучком). Первое же действие
+  // сохраняет актуальный subject. До действия сырые байты не тронуты.
+  const legacyAphroditeSeed = {
+    version: 4,
+    yaw: 48,
+    pitch: 5,
+    zoom: 1.37,
+    panX: 0.2,
+    panY: -0.1,
+    azimuth: 100,
+    elevation: 20,
+    primaryLight: { enabled: true, intensity: 85, color: 'warm' },
+    secondLight: { ...SECOND_LIGHT_DEFAULT, enabled: true, intensity: 70, color: 'warm', azimuth: 210, elevation: -15 },
+    subject: 'aphrodite',
+    hasRotated: true,
+  };
+  let legacyAphroditeScene = null;
+  await withSession({ viewport: PORTRAIT, seed: legacyAphroditeSeed }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, PORTRAIT, 'bottom');
+    checkClosedFresh(info, { rotated: true });
+    check(/пучк/.test(info.attrs.canvasLabel) && !/Афродит|Фаустин/.test(info.attrs.canvasLabel), 'снимок v4 с subject=aphrodite открывается с подписью «Портрета модели» (женщина с пучком)', { label: info.attrs.canvasLabel });
+    check((info.attrs.modelAriaLabel || '').includes('Портрет модели'), 'кнопка «Модель» для снимка с aphrodite называет «Портрет модели»', { label: info.attrs.modelAriaLabel });
+    check((await page.locator('#model-card-aphrodite').count()) === 0 && (await page.locator('#model-card-faustina').count()) === 0 && (await page.locator('#model-card-model_woman').count()) === 1, 'в панели только актуальные карточки: карточек aphrodite и faustina нет');
+    await openModelPanel(page);
+    modelPanelChecks(await domInfo(page), 'model_woman', 'снимок aphrodite: ');
+    await page.locator('#model-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(240);
+    const before = await readState(page);
+    check(before.subject === 'aphrodite' && before.azimuth === 100 && before.elevation === 20, 'до первого действия прежний снимок не переписан (subject=aphrodite, свет на месте)', { subject: before.subject, azimuth: before.azimuth, elevation: before.elevation });
+    legacyAphroditeScene = await sceneShot(page, 'stage6-15-woman-legacy-aphrodite-scene.png');
+    await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
+    const saved = await readStateAfterSave(page, 380);
+    check(saved.version === 4 && saved.subject === 'model_woman', 'после первого действия снимок сохраняет актуальный subject=model_woman', { version: saved.version, subject: saved.subject });
+    check(saved.azimuth === 100 && saved.elevation === 20, 'азимут и высота первой лампы сохранены при aphrodite→model_woman', { azimuth: saved.azimuth, elevation: saved.elevation });
+    check(JSON.stringify(saved.primaryLight) === JSON.stringify(before.primaryLight) && JSON.stringify(saved.secondLight) === JSON.stringify(before.secondLight), 'настройки обеих ламп сохранены при aphrodite→model_woman', { primary: saved.primaryLight, second: saved.secondLight });
+    check(saved.pitch === 5 && saved.zoom === 1.37 && Math.abs(saved.panX - 0.2) < 0.001 && Math.abs(saved.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены при aphrodite→model_woman', { pitch: saved.pitch, zoom: saved.zoom, panX: saved.panX, panY: saved.panY });
+    check(saved.hasRotated === true && Math.abs(saved.yaw - before.yaw) > 1, 'поворот после жеста сохранён поверх прежней позы', { yawBefore: before.yaw, yawAfter: saved.yaw });
+    await reloadScene(page);
+    const reloaded = await domInfo(page);
+    check(reloaded.attrs.canvasLabel.includes('пучк') && !/Афродит|Фаустин/.test(reloaded.attrs.canvasLabel), 'после reload снимок остаётся с «Портретом модели»', { label: reloaded.attrs.canvasLabel });
+    check((await readState(page)).subject === 'model_woman', 'после reload в localStorage subject=model_woman (а не aphrodite)');
+    record(section, 'legacyAphrodite', { savedSubject: saved.subject, azimuth: saved.azimuth, elevation: saved.elevation, yawBefore: before.yaw, yawAfter: saved.yaw, artifact: 'stage6-15-woman-legacy-aphrodite-scene.png' });
+  });
+  // Тот же снимок, но с явным subject: 'model_woman', даёт попиксельно тот же кадр.
+  await withSession({ viewport: PORTRAIT, seed: { ...legacyAphroditeSeed, subject: 'model_woman' } }, async ({ page }) => {
+    const explicitScene = await sceneShot(page, 'stage6-15-woman-explicit-scene.png');
+    const legacyVsExplicit = await diffShots(legacyAphroditeScene, explicitScene);
+    check(legacyVsExplicit.diffPixels === 0 && legacyVsExplicit.maxDiff === 0, 'снимок с прежним subject=aphrodite даёт попиксельно тот же кадр, что и явный subject=model_woman с теми же светом и позой', legacyVsExplicit);
+    record(section, 'legacyAphroditePixels', { diffPixels: legacyVsExplicit.diffPixels, maxDiff: legacyVsExplicit.maxDiff });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* main                                                                */
+/* ------------------------------------------------------------------ */
+
+async function main() {
+  fs.mkdirSync(OUT, { recursive: true });
+  log('START', `LAN URL: ${BASE_URL}; Edge: ${EDGE}`);
+  check(fs.existsSync(EDGE), 'исполняемый файл Edge найден', { EDGE });
+
+  await checkHttp();
+
+  browser = await chromium.launch({
+    executablePath: EDGE,
+    headless: true,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+  });
+  metrics.browser = await browser.version();
+  await createAnalyzer();
+
+  const shared = {};
+  const allSections = [
+    ['1. Портрет 820×1180', sectionPortraitFresh],
+    ['2. Альбом 1180×820', sectionLandscapeFresh],
+    ['3. Жесты и сохранение', sectionGestures],
+    ['4. Свет на анфас (820×1180)', sectionFrontLighting],
+    ['5. Управление светом', sectionLightControls],
+    ['6. Хранилище: сбои и восстановление', sectionStorageRobustness],
+    ['7. Отмена последнего изменения', sectionUndo],
+    ['8. Режим «Для рисования»', sectionDrawingMode],
+    ['9. Узкое окно 540×900', sectionNarrow],
+    ['10. Увеличенный текст 200%', sectionTextScale],
+    ['11. Снимок «В Фото» и запасной путь в «Файлы»', sectionPhotoSave],
+    ['12. Приближение и перемещение кадра', sectionZoomPanFix],
+    ['13. Второй источник (этап 4)', sectionSecondLight],
+    ['14. Поворот после работы со светом', sectionRotationAfterLight],
+    ['15. Выбор модели (этап 6)', sectionModelChoice],
+  ];
+  // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
+  const only = (process.env.E2E_ONLY || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (only.length > 0) metrics.partial = only;
+  for (const [name, fn] of allSections) {
+    if (only.length > 0 && !only.includes(name.split('.')[0].trim())) continue;
+    log(name, '— начинаю');
+    const before = checks;
+    await fn(shared);
+    metrics.sections[name] ??= {};
+    metrics.sections[name].checks = checks - before;
+    log(name, `— готово, проверок в разделе: ${checks - before}`);
+  }
+
+  metrics.finishedAt = new Date().toISOString();
+  metrics.checks = checks;
+  metrics.ok = only.length === 0;
+  metrics.totalChecks = checks;
+  fs.writeFileSync(path.join(OUT, only.length === 0 ? 'stage6-metrics.json' : 'stage6-metrics-partial.json'), JSON.stringify(metrics, null, 2));
+  console.log(
+    `\n${only.length === 0 ? 'ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ' : 'ЧАСТИЧНЫЙ ПРОГОН ЗАВЕРШЁН'}: ${checks} проверок. Метрики: tests-artifacts/${only.length === 0 ? 'stage6-metrics.json' : 'stage6-metrics-partial.json'}`,
+  );
+}
+
+try {
+  await main();
+} catch (error) {
+  metrics.ok = false;
+  metrics.error = error instanceof Error ? error.message : String(error);
+  metrics.checks = checks;
+  metrics.finishedAt = new Date().toISOString();
+  try {
+    fs.writeFileSync(path.join(OUT, 'stage6-metrics.json'), JSON.stringify(metrics, null, 2));
+  } catch {
+    /* ignore */
+  }
+  console.error(error instanceof Error ? error.stack || error.message : error);
+  process.exitCode = 1;
+} finally {
+  if (analyzer) await analyzer.close().catch(() => {});
+  if (browser) await browser.close().catch(() => {});
+}
