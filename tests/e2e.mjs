@@ -1965,8 +1965,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 36,
-    'в разметке ровно 36 элементов управления: пять верхних кнопок (включая «Модель»), панель модели (8 карточек fix4 и «Готово»), список ламп с выключателями, «Добавить свет», удаление второй лампы, два ползунка, три цвета, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
+    info.controlsCount === 37,
+    'в разметке ровно 37 элементов управления: пять верхних кнопок (включая «Модель»), панель модели (8 карточек fix4 и «Готово»), список ламп с выключателями, «Добавить свет», «Анимация» (fix5), удаление второй лампы, два ползунка, три цвета, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -2169,6 +2169,7 @@ function panelContentChecks(info, expected) {
     ...(canUndo ? ['undo'] : []),
     'drawing-start',
     'photo-save',
+    'light-animation',
     'light-done',
     'orbit',
     'lamp-select-1',
@@ -2182,7 +2183,7 @@ function panelContentChecks(info, expected) {
   ];
   check(
     JSON.stringify(info.focusables) === JSON.stringify(expectedFocusables),
-    'порядок фокуса при открытой панели: «Отменить» (если есть история), «Для рисования», «В Фото», «Готово», схема, лампа 01 и её выключатель, «Добавить свет», высота, яркость, три цвета',
+    'порядок фокуса при открытой панели: «Отменить» (если есть история), «Для рисования», «В Фото», «Анимация», «Готово», схема, лампа 01 и её выключатель, «Добавить свет», высота, яркость, три цвета',
     { focusables: info.focusables },
   );
   check(
@@ -4336,8 +4337,11 @@ async function sectionDrawingMode(shared) {
     await page.waitForSelector('#app[data-mode="drawing"]');
     await page.waitForTimeout(140);
     checkDrawingUi(await domInfo(page), PORTRAIT, 'клавиатурный вход: ');
+    // fix5: в «Для рисования» учебные маркеры источников света скрыты, поэтому
+    // кадр входа отличается от обычного ровно пропавшими маркерами; дальнейшие
+    // сравнения идут с кадром, снятым уже внутри режима.
     let cmpScene = await diffShots(scene0, await sceneShot(page));
-    check(cmpScene.diffPixels === 0 && cmpScene.maxDiff === 0, 'вход с клавиатуры (Enter): 3D-кадр не изменился ни на пиксель', cmpScene);
+    check(cmpScene.diffPixels > 0, 'вход с клавиатуры (Enter): маркеры источников света скрыты (fix5)', cmpScene);
     await page.keyboard.press('Space');
     await page.waitForSelector('#app[data-mode="normal"]');
     await page.waitForTimeout(200);
@@ -4354,15 +4358,26 @@ async function sectionDrawingMode(shared) {
     const drawInfo = await domInfo(page);
     checkDrawingUi(drawInfo, PORTRAIT, '');
     const drawingFull = await fullShot(page, 'stage6-05-drawing-portrait.png');
-    let cmp = await diffShots(scene0, await sceneShot(page));
-    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'вход в «Для рисования»: 3D-кадр попиксельно тот же, что до входа', cmp);
-    const outside = await diffOutside(full0, drawingFull, PORTRAIT.width, PORTRAIT.height, controlExclusions([info0, drawInfo]));
-    // Сам 3D-кадр (canvas) выше сверен попиксельно с 0 отличий. В полном снимке страницы
+    const drawSceneBase = await sceneShot(page);
+    let cmp = await diffShots(scene0, drawSceneBase);
+    check(cmp.diffPixels > 0, 'вход в «Для рисования» касанием: маркеры источников света скрыты (fix5)', cmp);
+    // Координаты маркеров исходной сцены (портрет 820×1180, zoom 1): ключ ~(260,235),
+    // рефлекс ~(646,541). Вне этих областей вход в режим не меняет ни пикселя.
+    const markerBoxes = [
+      [230, 205, 290, 265],
+      [624, 519, 668, 563],
+    ];
+    const outside = await diffOutside(full0, drawingFull, PORTRAIT.width, PORTRAIT.height, [
+      ...controlExclusions([info0, drawInfo]),
+      ...markerBoxes,
+    ]);
+    // Сам 3D-кадр (canvas) внутри режима дальше сверяется попиксельно с 0 отличий.
+    // Вход скрывает только маркеры (их области исключены). В полном снимке страницы
     // Chromium иногда перерисовывает градиент фона с разницей ±1 уровень на дизеринге —
     // это не изменение кадра, поэтому здесь допускается только такой шум композитинга.
     check(
       outside.outsideMaxDiff <= 1,
-      'вход в «Для рисования»: вне элементов управления кадр страницы тот же (отличия не больше ±1 уровня дизеринга, 3D-кадр — ровно 0)',
+      'вход в «Для рисования»: вне элементов управления и скрытых маркеров кадр страницы тот же (отличия не больше ±1 уровня дизеринга)',
       outside,
     );
     const rawDrawing = await page.evaluate((key) => localStorage.getItem(key), KEY);
@@ -4371,16 +4386,16 @@ async function sectionDrawingMode(shared) {
     // Попытки управлять сценой внутри режима: drag, pinch, колесо, клавиатура — всё игнорируется.
     await touchDrag(page, { x: 410, y: 440 }, { x: 570, y: 480 }, { steps: 12, hold: 14 });
     await page.waitForTimeout(140);
-    cmp = await diffShots(scene0, await sceneShot(page));
+    cmp = await diffShots(drawSceneBase, await sceneShot(page));
     check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'drag пальцем в «Для рисования» не меняет кадр (0 отличий)', cmp);
     await touchPinch(page, { x: 332, y: 520 }, { x: 492, y: 520 }, { x: 250, y: 500 }, { x: 570, y: 550 }, { steps: 10, hold: 14 });
     await page.waitForTimeout(140);
-    cmp = await diffShots(scene0, await sceneShot(page));
+    cmp = await diffShots(drawSceneBase, await sceneShot(page));
     check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'pinch в «Для рисования» не меняет масштаб и кадр (0 отличий)', cmp);
     await page.mouse.move(410, 440);
     await page.mouse.wheel(0, -500);
     await page.waitForTimeout(360);
-    cmp = await diffShots(scene0, await sceneShot(page));
+    cmp = await diffShots(drawSceneBase, await sceneShot(page));
     check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'колесо в «Для рисования» не меняет кадр (0 отличий)', cmp);
     for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Control+z', 'Meta+z']) {
       await page.keyboard.press(key);
@@ -4403,7 +4418,7 @@ async function sectionDrawingMode(shared) {
     }
     await page.touchscreen.tap(410, 900);
     await page.waitForTimeout(100);
-    cmp = await diffShots(scene0, await sceneShot(page));
+    cmp = await diffShots(drawSceneBase, await sceneShot(page));
     check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'после drag/pinch/колеса/клавиш/касаний кадр в «Для рисования» тот же (0 отличий)', cmp);
     const afterAttempts = await domInfo(page);
     check(afterAttempts.app.mode === 'drawing' && afterAttempts.visibleControls.join(',') === 'drawing-return', 'режим рисования не прервался от случайных касаний и клавиш');
@@ -4454,14 +4469,15 @@ async function sectionDrawingMode(shared) {
     const inInfo2 = await domInfo(page);
     checkDrawingUi(inInfo2, PORTRAIT, 'повторный вход: ');
     check(inInfo2.attrs.undoDisabled === false, 'повторный вход: скрытая «Отменить» помнит, что история не пуста');
-    cmp = await diffShots(sceneRot, await sceneShot(page));
-    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'повторный вход: кадр повёрнутой головы не изменился (0 отличий)', cmp);
+    const sceneRotDrawing = await sceneShot(page);
+    cmp = await diffShots(sceneRot, sceneRotDrawing);
+    check(cmp.diffPixels > 0, 'повторный вход: маркеры источников света снова скрыты (fix5)', cmp);
     // Внутри режима Ctrl+Z и колесо игнорируются, хотя история не пуста.
     await page.keyboard.press('Control+z');
     await page.keyboard.press('Meta+z');
     await page.mouse.wheel(0, -300);
     await page.waitForTimeout(250);
-    cmp = await diffShots(sceneRot, await sceneShot(page));
+    cmp = await diffShots(sceneRotDrawing, await sceneShot(page));
     check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'повторный вход: Ctrl+Z/⌘Z и колесо игнорируются, кадр не изменился', cmp);
     check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawRot, 'повторный вход: состояние в localStorage не изменилось');
     await page.keyboard.press('Escape');
@@ -4539,8 +4555,9 @@ async function sectionDrawingMode(shared) {
     check(inInfo.hidden.panel === true && inInfo.visible.panel === false, 'панель света закрыта при входе в режим рисования');
     check(inInfo.attrs.undoDisabled === false, 'скрытая «Отменить» помнит, что история не пуста');
     await waitFrames(page, 2);
-    let cmp = await diffShots(sceneBefore, await sceneShot(page));
-    check(cmp.diffPixels === 0 && cmp.maxDiff === 0, 'вход в «Для рисования» при открытой панели не изменил кадр (0 отличий)', cmp);
+    const sceneDrawingBase = await sceneShot(page);
+    let cmp = await diffShots(sceneBefore, sceneDrawingBase);
+    check(cmp.diffPixels > 0, 'вход в «Для рисования» при открытой панели скрывает маркеры источников света (fix5)', cmp);
     check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawBefore, 'вход в «Для рисования» не записал и не изменил localStorage');
     const shotDrawingOpen = await fullShot(page, 'stage6-15-drawing-from-panel.png');
 
@@ -4548,7 +4565,7 @@ async function sectionDrawingMode(shared) {
     await page.keyboard.press('Control+z');
     await page.waitForTimeout(150);
     check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawBefore, 'drag и Ctrl+Z в режиме рисования не изменили сохранённое состояние');
-    cmp = await diffShots(sceneBefore, await sceneShot(page));
+    cmp = await diffShots(sceneDrawingBase, await sceneShot(page));
     check(cmp.diffPixels === 0, 'после попыток ввода кадр в режиме рисования тот же (0 отличий)');
 
     await returnFromDrawing(page);
@@ -4699,6 +4716,7 @@ async function sectionNarrow(shared) {
         JSON.stringify([
           'drawing-start',
           'photo-save',
+          'light-animation',
           'light-done',
           'orbit',
           'lamp-select-1',
@@ -4710,7 +4728,7 @@ async function sectionNarrow(shared) {
           'color-warm',
           'color-cool',
         ]),
-      '540×900: порядок фокуса в открытой панели — кнопки, «Готово», схема, лампа 01 и выключатель, «Добавить свет», высота, яркость, три цвета',
+      '540×900: порядок фокуса в открытой панели — кнопки, «Анимация», «Готово», схема, лампа 01 и выключатель, «Добавить свет», высота, яркость, три цвета',
       { focusables: open.focusables },
     );
     const sceneOpen = await sceneShot(page);
@@ -4749,11 +4767,12 @@ async function sectionNarrow(shared) {
     await page.waitForTimeout(160);
     checkDrawingUi(await domInfo(page), NARROW, '540×900: ');
     const drawingNarrow = await fullShot(page, 'stage6-06-drawing-narrow.png');
-    const cmpDraw = await diffShots(scene, await sceneShot(page));
-    check(cmpDraw.diffPixels === 0 && cmpDraw.maxDiff === 0, '540×900: вход в «Для рисования» не меняет 3D-кадр (0 отличий)', cmpDraw);
+    const sceneNarrowDrawing = await sceneShot(page);
+    const cmpDraw = await diffShots(scene, sceneNarrowDrawing);
+    check(cmpDraw.diffPixels > 0, '540×900: вход в «Для рисования» скрывает маркеры источников света (fix5)', cmpDraw);
     await touchDrag(page, { x: 270, y: 300 }, { x: 420, y: 330 }, { steps: 10, hold: 14 });
     await page.waitForTimeout(120);
-    const cmpBlocked = await diffShots(scene, await sceneShot(page));
+    const cmpBlocked = await diffShots(sceneNarrowDrawing, await sceneShot(page));
     check(cmpBlocked.diffPixels === 0, '540×900: drag в «Для рисования» не меняет кадр', cmpBlocked);
     const rawNarrow = await page.evaluate((key) => localStorage.getItem(key), KEY);
     check(JSON.parse(rawNarrow).yaw === 26 && JSON.parse(rawNarrow).zoom === 1, '540×900: состояние не изменилось от drag в режиме рисования');
@@ -6770,7 +6789,7 @@ async function sectionSecondLight() {
     check(ui.attrs.lightNumber === '01' && ui.attrs.lampActive === 'primary', 'в панели одна лампа 01, она выбрана');
     check(ui.visible.lightAdd === true && ui.hidden.lampTile2 === true && ui.visible.lampTile2 === false, 'видны «Добавить свет» и одна лампа; вторая плитка скрыта');
     check(ui.attrs.orbitOtherHidden === true && ui.hidden.lightRemove === true, 'второй точки на схеме и удаления нет, пока второй лампы нет');
-    check(JSON.stringify(ui.focusables) === JSON.stringify(['drawing-start', 'photo-save', 'light-done', 'orbit', 'lamp-select-1', 'lamp-toggle-1', 'light-add', 'light-height', 'light-brightness', 'color-white', 'color-warm', 'color-cool']), 'порядок фокуса в панели с одной лампой корректен', { focusables: ui.focusables });
+    check(JSON.stringify(ui.focusables) === JSON.stringify(['drawing-start', 'photo-save', 'light-animation', 'light-done', 'orbit', 'lamp-select-1', 'lamp-toggle-1', 'light-add', 'light-height', 'light-brightness', 'color-white', 'color-warm', 'color-cool']), 'порядок фокуса в панели с одной лампой корректен', { focusables: ui.focusables });
     check((await page.evaluate((key) => localStorage.getItem(key), KEY)) === rawBefore, 'открытие панели не переписывает сохранение');
 
     // 1. Тёплый цвет первой лампы.
@@ -7810,9 +7829,14 @@ async function sectionModelChoice(shared) {
     check(sphereGrad && sphereGrad.contrastLuma >= 100, 'шар: светотеневой диапазон от блика до ядра тени ≥ 100 единиц яркости', sphereGrad && { contrastLuma: sphereGrad.contrastLuma, peakLuma: sphereGrad.peakLuma, shadowMinLuma: sphereGrad.shadowMinLuma });
     check(sphereGrad && sphereGrad.shadowMinLuma >= 30 && sphereGrad.shadowMinLuma <= sphereGrad.peakLuma - 100, 'шар: ядро собственной тени тёмное, но не провалено в чёрное (≥ 30)', sphereGrad && { shadowMinLuma: sphereGrad.shadowMinLuma, shadowMinT: sphereGrad.shadowMinT });
     check(sphereGrad && sphereGrad.shadowMinT >= 0.35 && sphereGrad.shadowMinT <= 0.75, 'шар: минимум яркости (ядро собственной тени) лежит между центром и теневым краем', sphereGrad && { shadowMinT: sphereGrad.shadowMinT });
+    // fix5: bounceFactor поднят 0.18 → 0.30. Порог 15 единиц / 25% — намеренно
+    // консервативный smoke-минимум: он подтверждает, что рефлекс на месте, но
+    // НЕ отличает 0.30 от 0.18 (на fix3 было 33.62 единицы и +54.9%). Для
+    // регрессии смотреть reflexRise/reflexRisePct в stage6-metrics.json и
+    // перемерить на машине художника; в этом окружении браузер не запускался.
     check(
-      sphereGrad && sphereGrad.reflexRise >= 8 && sphereGrad.reflexRisePct >= 15 && sphereGrad.reflexT - sphereGrad.shadowMinT >= 0.2,
-      'шар: у теневого края читается рефлекс — яркость заметно поднимается после ядра тени (≥ 8 единиц и ≥ 15%)',
+      sphereGrad && sphereGrad.reflexRise >= 15 && sphereGrad.reflexRisePct >= 25 && sphereGrad.reflexT - sphereGrad.shadowMinT >= 0.2,
+      'шар: у теневого края читается рефлекс — яркость заметно поднимается после ядра тени (≥ 15 единиц и ≥ 25%; консервативный smoke-минимум)',
       sphereGrad && { shadowMinT: sphereGrad.shadowMinT, shadowMinLuma: sphereGrad.shadowMinLuma, reflexT: sphereGrad.reflexT, reflexLuma: sphereGrad.reflexLuma, reflexRise: sphereGrad.reflexRise, reflexRisePct: sphereGrad.reflexRisePct },
     );
     check(sphereGrad && sphereGrad.bumps === 0 && sphereGrad.maxBump <= 0.6, 'шар: светлая сторона и полутон монотонны вдоль диаметра (нет обратных скачков > 0.6)', sphereGrad && { bumps: sphereGrad.bumps, maxBump: sphereGrad.maxBump });
@@ -7842,6 +7866,9 @@ async function sectionModelChoice(shared) {
     await page.locator('#drawing-start').tap();
     await page.waitForSelector('#app[data-mode="drawing"]');
     await page.waitForTimeout(220);
+    const sceneCubeDrawing = await sceneShot(page);
+    const cubeEnter = await diffShots(sceneCube, sceneCubeDrawing);
+    check(cubeEnter.diffPixels > 0, 'куб: вход в «Для рисования» скрывает маркеры источников света (fix5)', cubeEnter);
     const drawing = await domInfo(page);
     check(drawing.visibleControls.length === 1 && drawing.visibleControls[0] === 'drawing-return', 'в «Для рисования» видна только «Вернуться»');
     check(drawing.hidden.modelPanel === true && drawing.visible.modelPanel === false && drawing.visible.modelTrigger === false, 'панель «Модель» и кнопка «Модель» скрыты в «Для рисования»');
@@ -7849,7 +7876,7 @@ async function sectionModelChoice(shared) {
     const cubeStateBefore = await readState(page);
     await touchDrag(page, { x: 410, y: 360 }, { x: 560, y: 390 }, { steps: 8, hold: 14 });
     await page.waitForTimeout(140);
-    const drawingDiff = await diffShots(sceneCube, await sceneShot(page));
+    const drawingDiff = await diffShots(sceneCubeDrawing, await sceneShot(page));
     check(drawingDiff.diffPixels === 0 && drawingDiff.maxDiff === 0, 'касание в «Для рисования» не меняет кадр куба', drawingDiff);
     const cubeStateDuring = await readState(page);
     check(JSON.stringify(cubeStateDuring) === JSON.stringify(cubeStateBefore), 'состояние сцены в «Для рисования» не меняется');

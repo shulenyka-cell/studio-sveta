@@ -1002,6 +1002,57 @@ input {
   outline-offset: 2px;
 }
 
+/* fix5: «Анимация» — переключатель бега активной лампы вокруг модели.
+   Стоит в шапке панели рядом с «Готово»: под схемой в нижней раскладке
+   места нет (колонка схемы занимает всю высоту панели). */
+.light-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.light-animation {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.46);
+  border-radius: 14px;
+  background: rgba(56, 189, 248, 0.12);
+  color: #eaf7ff;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.light-animation[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.26);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
+  color: #ffffff;
+}
+
+.light-animation:active {
+  transform: scale(0.97);
+}
+
+.light-animation:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .orbit-caption {
   margin: 0;
   color: #b4bdc7;
@@ -1846,6 +1897,14 @@ input {
     filter: brightness(1.07);
   }
 
+  .light-animation:hover {
+    background: rgba(56, 189, 248, 0.2);
+  }
+
+  .light-animation[aria-pressed="true"]:hover {
+    background: rgba(56, 189, 248, 0.34);
+  }
+
   .lamp-select:hover,
   .lamp-toggle:hover {
     background: rgba(255, 255, 255, 0.07);
@@ -1902,6 +1961,7 @@ input {
   .pill-button,
   .return-button,
   .light-done,
+  .light-animation,
   .model-card,
   .model-check {
     transition: none;

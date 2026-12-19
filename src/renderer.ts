@@ -19,6 +19,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clampViewPan, computeFrame, computePhotoFrame } from './framing';
+import { LAMP_MARKER_SIZE, lampMarkers, type LampMarkerKind } from './lampVisuals';
 import { LIGHT_RADIUS, degToRad, lightPosition } from './lightMath';
 import { prefersTouchQuality, qualityFor, type SceneQuality } from './quality';
 import { createDefaultState, lightColorHex, type LightColorId, type SceneState } from './state';
@@ -28,7 +29,8 @@ import { getSubject, type SubjectId } from './subjects';
 export const MODEL_HEIGHT = 8;
 
 /**
- * Настройки света и гипса (fix3, 19.12.2026, вечер — «плавный переход и рефлекс»).
+ * Настройки света и гипса (fix3, 19.12.2026, вечер — «плавный переход и рефлекс»;
+ * fix5 — рефлекс усилен, добавлены шарики-маркеры источников света).
  *
  * Свет сцены — академическая постановка с гипсовым шаром:
  *  - ключевой прожектор `spotIntensity` (780 кд, decay 2, 15,5 ед. от центра);
@@ -40,9 +42,13 @@ export const MODEL_HEIGHT = 8;
  *    ниже (азимут ключа + 145°, высота −24°); его яркость — доля `bounceFactor`
  *    яркости ключевой лампы, цвет — цвет ключевой лампы. Он освещает только теневую
  *    сторону и даёт более светлую полосу у теневого края (рефлекс), не заливая свет.
+ *    fix5: доля поднята 0.18 → 0.30 — на шаре и гипсе рефлекс стал заметнее
+ *    (было почти незаметно у теневого края).
  *  - гипс остаётся матовым: `plasterRoughness` 0.86 (было 0.94) даёт лишь мягкий
  *    широкий блик, metalness 0; `dithering: true` добавляет субпиксельный шум перед
  *    выводом в 8-битный sRGB и убирает ступеньки/полосы на плавных полутонах.
+ *  - `markerOpacity` — прозрачность шариков-маркеров (визуализация ламп и рефлекса
+ *    в scene, см. lampVisuals.ts); на сам свет и снимки «В Фото» они не влияют.
  */
 export const LOOK = {
   exposure: 0.9,
@@ -54,7 +60,7 @@ export const LOOK = {
   ambientSky: 0xffffff,
   ambientGround: 0xbfb9b0,
   /** Доля яркости ключевой лампы, уходящая в отражённый свет (рефлекс). */
-  bounceFactor: 0.18,
+  bounceFactor: 0.3,
   /** Куда ставится отражённый свет относительно азимута ключа и на какой высоте. */
   bounceAzimuthOffsetDeg: 145,
   bounceElevationDeg: -24,
@@ -67,6 +73,8 @@ export const LOOK = {
   plasterColor: 0xc9c4ba,
   plasterRoughness: 0.86,
   dithering: true,
+  /** Непрозрачность шариков-маркеров источников света (только показ, не свет сцены). */
+  markerOpacity: 0.46,
 } as const;
 
 export type SceneErrorKind = 'webgl' | 'model';
@@ -103,6 +111,18 @@ export class StudioScene {
   private readonly secondSpot: THREE.SpotLight;
   private readonly bounce: THREE.PointLight;
   private readonly ambient: THREE.HemisphereLight;
+  /**
+   * Шарики-маркеры источников света (ключ, вторая лампа, рефлекс). Это только
+   * визуализация: свет сцены считается по-прежнему в applyLamp/applyBounce,
+   * а маркеры рисуются на уменьшенном радиусе, чтобы быть в кадре.
+   */
+  private readonly lampMarkersGroup = new THREE.Group();
+  private readonly lampMarkerMeshes: Record<
+    LampMarkerKind,
+    THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
+  >;
+  /** Учебные aids видны в обычной сцене; в «Для рисования» и в снимке — нет. */
+  private studyAidsVisible = true;
   private readonly loader = new GLTFLoader();
   private readonly resizeObserver: ResizeObserver;
   private readonly plaster: THREE.MeshStandardMaterial;
@@ -184,6 +204,39 @@ export class StudioScene {
     this.ambient = new THREE.HemisphereLight(LOOK.ambientSky, LOOK.ambientGround, LOOK.ambientIntensity);
     this.ambient.name = 'AmbientFill';
     this.scene.add(this.ambient);
+
+    // Маркеры источников света: маленькие полупрозрачные шарики поверх сцены
+    // (depthTest выключен — маркер виден, даже если лампа за головой). Материал
+    // не тонируется, цвет — цвет своей лампы; прозрачность < 0.5, чтобы
+    // полупрозрачные пиксели не попадали в маску силуэта (> 128).
+    this.lampMarkersGroup.name = 'LampMarkers';
+    const markerGeometry = new THREE.SphereGeometry(1, 24, 16);
+    const makeMarker = (
+      kind: LampMarkerKind,
+      name: string,
+    ): THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> => {
+      const material = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        toneMapped: false,
+        transparent: true,
+        opacity: LOOK.markerOpacity,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(markerGeometry, material);
+      mesh.name = name;
+      mesh.scale.setScalar(LAMP_MARKER_SIZE[kind]);
+      mesh.renderOrder = 10;
+      mesh.frustumCulled = false;
+      this.lampMarkersGroup.add(mesh);
+      return mesh;
+    };
+    this.lampMarkerMeshes = {
+      key: makeMarker('key', 'KeyLampMarker'),
+      second: makeMarker('second', 'SecondLampMarker'),
+      bounce: makeMarker('bounce', 'BounceLampMarker'),
+    };
+    this.scene.add(this.lampMarkersGroup);
 
     this.resizeObserver = new ResizeObserver(this.handleResize);
     this.resizeObserver.observe(canvas);
@@ -470,6 +523,41 @@ export class StudioScene {
       this.secondSpot.visible = false;
       this.secondSpot.castShadow = false;
     }
+    this.updateLampMarkers();
+  }
+
+  /**
+   * Переносит шарики-маркеры туда, где сейчас источники: ключ и вторая лампа —
+   * на своём направлении от центра, рефлекс — по тому же правилу, что
+   * applyBounce (азимут ключа + смещение, высота рефлекса). Погашенные лампы
+   * своих маркеров не показывают; без второй лампы её шарик скрыт.
+   */
+  private updateLampMarkers(): void {
+    const markers = lampMarkers(this.state, LOOK);
+    const present = new Set<LampMarkerKind>();
+    for (const marker of markers) {
+      present.add(marker.kind);
+      const mesh = this.lampMarkerMeshes[marker.kind];
+      mesh.visible = marker.visible;
+      mesh.position.set(marker.position.x, marker.position.y, marker.position.z);
+      mesh.material.color.setHex(marker.colorHex);
+    }
+    for (const kind of ['key', 'second', 'bounce'] as const) {
+      if (!present.has(kind)) this.lampMarkerMeshes[kind].visible = false;
+    }
+  }
+
+  /**
+   * Включает или выключает показ маркеров источников света, не меняя ни
+   * состояние сцены, ни сам свет. Так «Для рисования» остаётся чистой
+   * картинкой без учебных aids; при выходе маркеры возвращаются.
+   */
+  setStudyAidsVisible(visible: boolean): void {
+    const next = visible === true;
+    if (this.studyAidsVisible === next) return;
+    this.studyAidsVisible = next;
+    this.lampMarkersGroup.visible = next;
+    this.requestRender();
   }
 
   /**
@@ -608,12 +696,17 @@ export class StudioScene {
     photoCamera.lookAt(-pan.x, pan.y, 0);
     photoCamera.updateMatrixWorld();
 
-    this.renderer.setPixelRatio(1);
-    this.renderer.setSize(w, h, false);
     const snapshot = document.createElement('canvas');
     snapshot.width = w;
     snapshot.height = h;
+    // Снимок «В Фото» — только модель и свет: учебные маркеры источников в
+    // него не попадают. Прячем группу на время рендера и возвращаем как было
+    // перед перерисовкой экранного кадра.
+    const markersWereVisible = this.lampMarkersGroup.visible;
+    this.lampMarkersGroup.visible = false;
     try {
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(w, h, false);
       this.renderer.render(this.scene, photoCamera);
       const context = snapshot.getContext('2d');
       if (!context) throw new Error('Браузер не дал скопировать снимок');
@@ -621,6 +714,7 @@ export class StudioScene {
       context.drawImage(this.renderer.domElement, 0, 0);
     } finally {
       // Возвращаем экранный холст в исходное состояние при любом исходе.
+      this.lampMarkersGroup.visible = markersWereVisible;
       this.renderer.setPixelRatio(this.pixelRatio);
       this.renderer.setSize(this.width, this.height, false);
       this.updateCamera();
@@ -657,6 +751,11 @@ export class StudioScene {
     }
     this.activeSubject = null;
     this.activeEntry = null;
+    this.scene.remove(this.lampMarkersGroup);
+    for (const mesh of Object.values(this.lampMarkerMeshes)) {
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
     this.plaster.dispose();
     this.renderer.dispose();
   }
