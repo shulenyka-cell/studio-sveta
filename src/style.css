@@ -1010,7 +1010,7 @@ input {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
   margin-left: auto;
 }
 
@@ -1022,7 +1022,9 @@ input {
   justify-content: center;
   flex: none;
   min-height: 44px;
-  padding: 9px 12px;
+  /* 10 px, а не 12: в боковой панели 332 px шапка «Света» помещается в одну
+     строку с заголовком и «Готово» с запасом (~6 px), не перенося «Готово». */
+  padding: 9px 10px;
   border: 1px solid rgba(56, 189, 248, 0.46);
   border-radius: 14px;
   background: rgba(56, 189, 248, 0.12);
