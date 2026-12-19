@@ -403,8 +403,9 @@ GLB. Если iPad не потянет — снижать стоимость к�
 Фактуры «Портрета модели» и «Ильи» шероховатые (исходник), «Анатомия женщины» — с сомкнутыми
 веками. У «portrait of model 2.0» фактически 998 446 тр. (не 999 853 из API Sketchfab).
 
-**Архив:** `tests-artifacts/stage7-people.zip` — 71 636 673 Б, SHA-256 CC76B06291BDD9630EC637FF944724E200D67682F174B7349496415BCF8042FD; файл `stage7-people.zip.sha256`. Прежние `stage6.zip`,
-`stage6-fix1.zip`, `stage6-fix2.zip`, `stage6-fix3.zip` не перезаписывались.
+**fix4-fix1 (вёрстка боковой панели, 19.12.2026, вечер):** лид нашёл дефект на `stage6-15-model-1180x820.png` — подпись Давида «Микеланджело» переносилась «Микеланджел / о». В `src/style.css` только для `.app[data-layout="side"]`: `.model-card` padding 6px 4px 8px (боковые 6→4 px), `.model-kind` font-size 0.65625rem (11→10,5 px). «Микеланджело» теперь 76 px в области 83 px — одна строка; остальные раскладки и кегли не менялись, при 200% имена 28 px, подписи 22 px, прокрутка допустима. В `tests/e2e.mjs` добавлены `modelLabelMetrics`, `summarizeLabels`, `labelsHealthy` и 6 проверок раздела 15 (портрет; три раскладки; отдельно «Микеланджело» в 1180×820 одной строкой; 200%): слова не разрываются, на строке ≥2 символов, нет горизонтальной обрезки. `pnpm test` — 244/244; полный E2E — **6113 проверок, `ok: true`, 7 мин 35,5 с (455,5 с)**; раздел 15 — **932** (было 926). `dist`: `index.html` 27561 Б, `assets/index-DjRbCuEo.js` 683040 Б, `assets/index-BU1Vs8Ap.css` 28948 Б, `CREDITS.md` 58456 Б. В `CREDITS.md` исправлены «Две головы прежней линейки (Гудон, Давид)» и в разделе 1 — линия глаз с остальными головами линейки + шероховатость 0,86 со ссылкой на раздел fix3. Исправленный скриншот — `tests-artifacts/stage6-15-model-1180x820.png` (обновлён прогоном); обновлены также `-820x1180`, `-540x900`, `-text200`.
+
+**Архив:** актуальный — `tests-artifacts/stage7-people-fix1.zip` (71 641 179 Б, SHA-256 4C7D1ACFEA0DDCA780B262C8FA67DF5B8A8BCE02BDF8AA0F701BC0309EEC1168), файл `stage7-people-fix1.zip.sha256`. Прежний `stage7-people.zip` (71 636 673 Б, SHA-256 `CC76B06291BDD9630EC637FF944724E200D67682F174B7349496415BCF8042FD`) и архивы `stage6.zip`, `stage6-fix1.zip`, `stage6-fix2.zip`, `stage6-fix3.zip` не перезаписывались.
 
 ## 4. История fix1: возврат детализации голов (19.12.2026, вечер)
 
@@ -547,8 +548,9 @@ GLB. Если iPad не потянет — снижать стоимость к�
   остаются в `tests-artifacts/stage6.zip`, полные версии с Афродитой — в
   `tests-artifacts/stage6-fix1.zip`; все контрольные суммы, лицензии и ссылки — в
   `CREDITS.md`.
-- `stage6.zip`, `stage6-fix1.zip`, `stage6-fix2.zip`, `stage6-fix3.zip` не изменялись; актуальный архив —
-  `tests-artifacts/stage7-people.zip` (71 636 673 Б, SHA-256 CC76B06291BDD9630EC637FF944724E200D67682F174B7349496415BCF8042FD), файл контрольной
-  суммы — `tests-artifacts/stage7-people.zip.sha256`. Прежние: `stage6-fix3.zip` (8 921 733 Б, SHA-256
+- `stage6.zip`, `stage6-fix1.zip`, `stage6-fix2.zip`, `stage6-fix3.zip`, `stage7-people.zip` не изменялись; актуальный архив —
+  `tests-artifacts/stage7-people-fix1.zip` (71 641 179 Б, SHA-256 4C7D1ACFEA0DDCA780B262C8FA67DF5B8A8BCE02BDF8AA0F701BC0309EEC1168), файл контрольной
+  суммы — `tests-artifacts/stage7-people-fix1.zip.sha256`. Прежние: `stage7-people.zip` (71 636 673 Б, SHA-256
+  CC76B06291BDD9630EC637FF944724E200D67682F174B7349496415BCF8042FD), `stage6-fix3.zip` (8 921 733 Б, SHA-256
   85637E76CB324DE0AFF9B4F4A08BC8EB431FC0599F032AF507493178A78A69E6), `stage6-fix2.zip` (8 907 543 Б,
   SHA-256 `3DF1A1FAB3B3D681ABA53285EC306ACED4EAD42DD7C9A542B12AE113F015ED14`).

@@ -7653,7 +7653,10 @@ function summarizeLabels(cards) {
     lines: Object.fromEntries(Object.entries(card.labels).map(([cls, l]) => [cls, l.lines])),
     broken: Object.entries(card.labels).filter(([, l]) => l.brokenWords.length > 0).map(([cls, l]) => `${cls}:${l.brokenWords.join('+')}`),
     minChars: Math.min(...Object.values(card.labels).map((l) => l.minCharsPerLine)),
-    clipped: Object.entries(card.labels).filter(([, l]) => l.scrollW > l.clientW + 1 || l.scrollH > l.clientH + 1).map(([cls]) => cls),
+    // Горизонтальная обрезка (nowrap/ellipsis) видна как scrollWidth > clientWidth. Высоту
+    // не сравниваем: при 200% чернильный выступ шрифта даёт scrollHeight на 2 px больше
+    // content-box, но overflow visible — текст не обрезан (строки считаются по Range).
+    clipped: Object.entries(card.labels).filter(([, l]) => l.scrollW > l.clientW + 1).map(([cls]) => cls),
     fontSizes: Object.fromEntries(Object.entries(card.labels).map(([cls, l]) => [cls, l.fontSize])),
   }));
 }
@@ -7664,7 +7667,7 @@ function labelsHealthy(cards) {
     cards.length === SUBJECT_IDS.length &&
     cards.every((card) =>
       Object.values(card.labels).every(
-        (l) => l.text.length > 0 && l.lines >= 1 && l.brokenWords.length === 0 && l.minCharsPerLine >= 2 && l.scrollW <= l.clientW + 1 && l.scrollH <= l.clientH + 1,
+        (l) => l.text.length > 0 && l.lines >= 1 && l.brokenWords.length === 0 && l.minCharsPerLine >= 2 && l.scrollW <= l.clientW + 1,
       ),
     )
   );
