@@ -60,6 +60,8 @@ export interface LightPanelCallbacks {
   onAddLight(): void;
   /** Нажато удаление второй лампы. */
   onRemoveLight(): void;
+  /** Нажата «Анимация»: main.ts запускает или останавливает бег активной лампы. */
+  onAnimationToggle(): void;
   /**
    * Начало непрерывной операции пальцем/мышью. Панель сообщает о границах
    * жеста, а main.ts делает из всего жеста один шаг истории.
@@ -93,6 +95,7 @@ interface LightPanelDom {
   tiles: Record<LampSlot, LampTileDom>;
   add: HTMLButtonElement;
   remove: HTMLButtonElement;
+  animation: HTMLButtonElement;
   colorButtons: HTMLButtonElement[];
 }
 
@@ -130,6 +133,7 @@ function readDom(panel: HTMLElement): LightPanelDom {
     },
     add: need<HTMLButtonElement>(panel, '#light-add'),
     remove: need<HTMLButtonElement>(panel, '#light-remove'),
+    animation: need<HTMLButtonElement>(panel, '#light-animation'),
     colorButtons: Array.from(panel.querySelectorAll<HTMLButtonElement>('#light-colors .color-chip')),
   };
 }
@@ -195,9 +199,19 @@ export class LightPanel {
     for (const button of this.dom.colorButtons) {
       button.addEventListener('click', () => this.onColorClick(button));
     }
+    this.dom.animation.addEventListener('click', () => this.callbacks.onAnimationToggle());
     window.addEventListener('blur', this.onWindowBlur);
     need<HTMLButtonElement>(panel, '#light-done').addEventListener('click', this.onDoneClick);
     this.sync(initialState, activeLamp);
+  }
+
+  /**
+   * Отмечает кнопку «Анимация» нажатой (бег лампы идёт) или отпущенной.
+   * Состояние анимации живёт в main.ts, поэтому sync() эту кнопку не трогает:
+   * её меняет только этот метод, когда анимация запускается или останавливается.
+   */
+  setAnimationActive(active: boolean): void {
+    this.dom.animation.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
 
   /** Обновляет список ламп, схему, подписи, ползунки и цвета под текущее состояние. */

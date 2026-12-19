@@ -16,6 +16,12 @@
  *  - каждый шаг клавиатуры (стрелки/Home/End/PageUp/PageDown) — отдельный шаг;
  *  - открытие/закрытие панели, вход/выход «Для рисования» и нулевые жесты
  *    историю не меняют.
+ *
+ * fix5: кнопка «Анимация» в панели света запускает равномерный обход модели
+ * выбранной лампой (15°/с); весь пробег — один шаг истории, любое ручное
+ * действие, отмена, закрытие панели и «Для рисования» его останавливают.
+ * Шарики-маркеры источников света (renderer.ts) в «Для рисования» и в снимке
+ * «В Фото» не показываются.
  */
 
 import './style.css';
@@ -42,6 +48,7 @@ import {
 } from './drawingMode';
 import { SceneHistory, sceneValuesEqual } from './history';
 import { LightPanel, type LightOperationKind } from './light';
+import { nextAzimuth } from './lightAnimation';
 import {
   PNG_MIME_TYPE,
   canSharePngFile,
@@ -59,8 +66,10 @@ import { StudioScene, type SceneErrorKind } from './renderer';
 import { getSubject, isSubjectId, type SubjectId } from './subjects';
 import {
   getBrowserStorage,
+  getLamp,
   loadSceneState,
   saveSceneState,
+  withAzimuth,
   withAddedSecondLight,
   withHasRotated,
   withRemovedSecondLight,
@@ -94,7 +103,7 @@ const DRAWING_MODE_CANVAS_LABEL =
 
 const LIVE_UNDO = 'Изменение отменено';
 
-type OperationSource = LightOperationKind | 'canvas';
+type OperationSource = LightOperationKind | 'canvas' | 'animation';
 /** Какая панель открыта сейчас: «Свет» или «Модель». Одновременно только одна. */
 type PanelKind = 'light' | 'model';
 
@@ -162,6 +171,12 @@ let saveTimer: number | null = null;
 
 const history = new SceneHistory();
 let drawingMode: DrawingModeState = NORMAL_DRAWING_MODE;
+/**
+ * Идущая анимация света: какую лампу ведём (выбрана в момент запуска и до
+ * конца пробега не меняется), идентификатор кадра requestAnimationFrame и
+ * время предыдущего кадра. null — анимация не идёт.
+ */
+let lightAnimation: { slot: LampSlot; rafId: number; lastTickMs: number } | null = null;
 
 /** Активные непрерывные операции (холст, лампа, ползунок). Одна — один шаг истории. */
 const activeSources = new Set<OperationSource>();
@@ -509,6 +524,9 @@ function renderUi(): void {
 }
 
 function showFatal(kind: SceneErrorKind): void {
+  // Бег лампы не должен пережить фатальную ошибку: останавливаем и фиксируем
+  // накопленный шаг истории (если он есть), затем гасим всё остальное.
+  stopLightAnimation();
   fatalShown = true;
   ready = false;
   pendingSave = null;
@@ -628,6 +646,10 @@ function undoLast(): void {
   if (drawingMode.active || fatalShown || !ready) return;
   // Незавершённые группы сначала закрываются, чтобы отмена сняла ровно последнее изменение.
   flushWheelGroup();
+  // Отмена во время бега лампы сначала останавливает анимацию (её шаг
+  // фиксируется), а следующий history.undo возвращает состояние до запуска:
+  // иначе следующий же кадр rAF затёр бы восстановленный азимут.
+  if (lightAnimation) stopLightAnimation();
   finalizeActiveOperations(true);
   const previous = history.undo(state);
   if (!previous) {
@@ -822,8 +844,13 @@ function onWheelZoom(factor: number): void {
   }, WHEEL_GROUP_MS);
 }
 
-function onPanelChange(next: SceneState): void {
+function onPanelChange(next: SceneState, source: 'panel' | 'animation' = 'panel'): void {
   if (drawingMode.active || fatalShown) return;
+  // Любое ручное изменение (панель, клавиатура, выбор модели, добавление или
+  // удаление лампы) останавливает бег лампы до сравнения состояний: даже
+  // клик по уже выбранному цвету — намерение художника остановить анимацию.
+  // Собственные тики анимации приходят с source='animation' и её не трогают.
+  if (lightAnimation && source !== 'animation') stopLightAnimation();
   if (sceneValuesEqual(next, state)) return;
   const before = state;
   // Дискретное изменение (клавиатура, ввод без pointerdown) — отдельный шаг:
@@ -838,6 +865,78 @@ function onPanelChange(next: SceneState): void {
 }
 
 /* ------------------------------------------------------------------ */
+/* Анимация света                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Включает равномерный обход модели лампой, выбранной для настройки в момент
+ * нажатия «Анимация»: 15°/с, полный круг за 24 секунды. Какую лампу ведём —
+ * запоминается в lightAnimation.slot и дальше не зависит от activeLamp:
+ * выбор другой лампы остановит бег, а не перенаправит его.
+ *
+ * Все тики идут как одна непрерывная операция истории ('animation'):
+ * остановка (повторное нажатие, «Готово», ручное изменение, отмена, режим
+ * «Для рисования») фиксирует ровно один шаг. Запуск невозможен до готовности
+ * сцены, при фатальной ошибке и в «Для рисования» — те же запреты, что у
+ * beginContinuous; поэтому регистрация источника проверяется до первого тика.
+ */
+function startLightAnimation(): void {
+  if (lightAnimation || drawingMode.active || fatalShown || !ready) return;
+  const slot: LampSlot = activeLamp;
+  if (!getLamp(state, slot)) return;
+  beginContinuous('animation');
+  if (!activeSources.has('animation')) return;
+  lightAnimation = { slot, rafId: 0, lastTickMs: performance.now() };
+  lightPanel?.setAnimationActive(true);
+  lightAnimation.rafId = requestAnimationFrame(tickLightAnimation);
+  announce('Анимация света включена: лампа обходит модель по кругу.');
+}
+
+/**
+ * Один кадр анимации. Шаг считается от реального времени, прошедшего с
+ * прошлого кадра (nextAzimuth сам ограничивает скачок 250 мс), и применяется
+ * к той лампе, с которой анимация была запущена. Тик передаёт
+ * source='animation', чтобы onPanelChange не остановил сам себя.
+ */
+function tickLightAnimation(now: number): void {
+  const animation = lightAnimation;
+  if (!animation) return;
+  const lamp = getLamp(state, animation.slot);
+  if (!lamp) {
+    stopLightAnimation();
+    return;
+  }
+  const dt = now - animation.lastTickMs;
+  animation.lastTickMs = now;
+  const next = withAzimuth(state, nextAzimuth(lamp.azimuth, dt), animation.slot);
+  onPanelChange(next, 'animation');
+  if (lightAnimation === animation) {
+    animation.rafId = requestAnimationFrame(tickLightAnimation);
+  }
+}
+
+/**
+ * Останавливает анимацию (если она идёт): отменяет кадр, закрывает
+ * непрерывную операцию 'animation' (один шаг истории за весь пробег),
+ * отпускает кнопку и озвучивает остановку. Повторный вызов безопасен.
+ */
+function stopLightAnimation(): void {
+  const animation = lightAnimation;
+  if (!animation) return;
+  lightAnimation = null;
+  cancelAnimationFrame(animation.rafId);
+  endContinuous('animation');
+  lightPanel?.setAnimationActive(false);
+  announce('Анимация света остановлена.');
+}
+
+/** Кнопка «Анимация»: первый щелчок запускает бег, второй — останавливает. */
+function onAnimationToggle(): void {
+  if (lightAnimation) stopLightAnimation();
+  else startLightAnimation();
+}
+
+/* ------------------------------------------------------------------ */
 /* Панель света                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -846,6 +945,9 @@ function selectLamp(slot: LampSlot): void {
   if (drawingMode.active || fatalShown) return;
   if (slot === 'second' && !state.secondLight) return;
   if (activeLamp === slot) return;
+  // Переключение лампы — ручное действие: бег прежней лампы прекращается
+  // (один шаг истории), новая лампа стоит на месте, пока её не запустят.
+  if (lightAnimation) stopLightAnimation();
   activeLamp = slot;
   lightPanel?.sync(state, activeLamp);
 }
@@ -884,6 +986,8 @@ function openPanelKind(kind: PanelKind): void {
 
 function closePanel(returnFocus = true): void {
   if (!panelOpen) return;
+  // «Готово»/Escape закрывают панель — анимация не должна идти без неё.
+  if (lightAnimation) stopLightAnimation();
   const closed = openedPanel;
   panelOpen = false;
   renderUi();
@@ -908,9 +1012,14 @@ function chooseSubject(id: SubjectId): void {
 
 function enterDrawingMode(): void {
   if (!ready || fatalShown || drawingMode.active) return;
+  // Бег лампы — часть обычного режима: вход в «Для рисования» останавливает
+  // его (накопленный шаг истории фиксируется), а сами учебные маркеры
+  // источников скрываются, чтобы кадр для рисования остался без aids.
+  if (lightAnimation) stopLightAnimation();
   // Незаконченные жесты и серия колеса не теряются: они становятся шагами истории.
   flushWheelGroup();
   finalizeActiveOperations(false);
+  scene?.setStudyAidsVisible(false);
   gestures?.reset();
   hideToast();
   hideSaveNotice();
@@ -926,6 +1035,7 @@ function enterDrawingMode(): void {
 
 function exitDrawingMode(): void {
   if (!drawingMode.active) return;
+  scene?.setStudyAidsVisible(true);
   const reopenPanel = panelAfterDrawing(drawingMode, panelOpen);
   drawingMode = stopDrawingMode(drawingMode);
   panelOpen = reopenPanel && ready && !fatalShown;
@@ -1047,6 +1157,7 @@ function boot(): void {
     onSelectLamp: selectLamp,
     onAddLight: addSecondLight,
     onRemoveLight: removeSecondLight,
+    onAnimationToggle,
     onOperationStart: beginContinuous,
     onOperationEnd: endContinuous,
     onClose: () => closePanel(),
