@@ -162,7 +162,8 @@
 
 **Просьба художника:** убрать из моделей «Илью» и девушку с пучком. Работа выполнена в
 отдельном worktree `.worktrees/studio-sveta-remove-ilya-model-woman`, ветка
-`feature/remove-ilya-model-woman` (в `main` не сливалась; свежий `main` `caa0356` влит в ветку).
+`feature/remove-ilya-model-woman`; свежий `main` `caa0356` влит в ветку, затем ветка влита в
+`main` fast-forward 21.12.2026, production-сборка `dist` в `main` пересобрана.
 
 - **Линейка:** ровно шесть моделей в прежнем порядке: `houdon` (по умолчанию), `david`,
   `female_anatomy`, `male_anatomy`, `cube`, `sphere`.
