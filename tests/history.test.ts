@@ -251,7 +251,7 @@ describe('SceneHistory: пустая история и commit', () => {
       (s) => withRemovedSecondLight(s),
       (s) => withAddedSecondLight(s),
       (s) => withSubject(s, 'david'),
-      (s) => withSubject(s, 'model_woman'),
+      (s) => withSubject(s, 'female_anatomy'),
       (s) => withSubject(s, 'cube'),
       (s) => withSubject(s, 'sphere'),
       (s) => withSubject(s, 'houdon'),
@@ -333,14 +333,14 @@ describe('SceneHistory: отмена', () => {
     expect(history.undo(withSecond)).toBeNull();
   });
 
-  it('отмена возвращает прежнюю модель: выбор Давида и модели — отдельные шаги', () => {
+  it('отмена возвращает прежнюю модель: выбор Давида и анатомии женщины — отдельные шаги', () => {
     const history = new SceneHistory();
     const houdon = createDefaultState();
     const david = withSubject(houdon, 'david');
-    const faustina = withSubject(david, 'model_woman');
+    const anatomy = withSubject(david, 'female_anatomy');
     expect(history.commit(houdon, david)).toBe(true);
-    expect(history.commit(david, faustina)).toBe(true);
-    const backToDavid = history.undo(faustina)!;
+    expect(history.commit(david, anatomy)).toBe(true);
+    const backToDavid = history.undo(anatomy)!;
     expect(backToDavid.subject).toBe('david');
     expect(sceneValuesEqual(backToDavid, david)).toBe(true);
     const backToHoudon = history.undo(backToDavid)!;
@@ -351,11 +351,11 @@ describe('SceneHistory: отмена', () => {
 
   it('снимок истории хранит выбранную модель независимо от последующих изменений состояния', () => {
     const history = new SceneHistory();
-    const before = withSubject(createDefaultState(), 'model_woman');
+    const before = withSubject(createDefaultState(), 'female_anatomy');
     const after = withRotation(before, 30, 0);
     history.commit(before, after);
     before.subject = 'sphere';
-    expect(history.undo(after)!.subject).toBe('model_woman');
+    expect(history.undo(after)!.subject).toBe('female_anatomy');
   });
 
   it('hasRotated не откатывается: подсказка первого поворота не возвращается после отмены', () => {

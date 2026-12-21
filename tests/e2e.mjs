@@ -16,20 +16,22 @@
  * hairVisible удалены из кода и сборки. Прежние проверки волос — в архиве
  * пятого этапа (tests-artifacts, файлы с префиксом stage5).
  *
- * Этап 6 (раздел 15): вместо бюста Вашингтона — восемь моделей: обрубовка по
+ * Этап 6 (раздел 15): вместо бюста Вашингтона — шесть моделей: обрубовка по
  * Гудону (по умолчанию), голова Давида, анатомия женщины, анатомия мужчины,
- * портрет модели (женщина с пучком), Илья, куб и шар. Панель «Модель» с
- * восемью карточками (role=group, aria-pressed, зоны ≥44×44): выбор мышью,
- * пальцем и клавиатурой, один шаг отмены, reload, «Для рисования», «В Фото»,
- * раскладки 820×1180 / 1180×820 / 540×900 и текст 200%. Состояние версии 4:
- * поле subject, миграции v1/v2/v3→v4 с сохранением света/позы/кадра/ламп и
- * отбрасыванием hairVisible. Старые GLB (Вашингтон, причёска) — 404.
+ * куб и шар. Панель «Модель» с шестью карточками (role=group, aria-pressed,
+ * зоны ≥44×44): выбор мышью, пальцем и клавиатурой, один шаг отмены, reload,
+ * «Для рисования», «В Фото», раскладки 820×1180 / 1180×820 / 540×900 и текст
+ * 200%. Состояние версии 4: поле subject, миграции v1/v2/v3→v4 с сохранением
+ * света/позы/кадра/ламп и отбрасыванием hairVisible. Старые GLB (Вашингтон,
+ * причёска, Афродита, Фаустина) — 404.
  * 19.12.2026 (вечер, fix2): Афродита заменена на Фаустину Младшую.
  * 19.12.2026 (вечер, fix4): Фаустина убрана; по решению художника — Гудон, Давид,
  * анатомия женщины, анатомия мужчины, портрет модели (женщина с пучком), Илья, куб, шар.
- * Прежние subject: 'aphrodite' и 'faustina' читаются как model_woman (пиксельно тот же
- * кадр, что и у явного model_woman), новые снимки сохраняют model_woman; файлы Афродиты
- * и Фаустины — 404.
+ * 21.12.2026 (по просьбе художника): «Портрет модели» (женщина с пучком, model_woman)
+ * и «Илья» (ilya) убраны из линейки, public, dist, UI и состояния. Прежние subject
+ * 'aphrodite', 'faustina' и 'model_woman' читаются как female_anatomy, 'ilya' — как
+ * male_anatomy (пиксельно тот же кадр, что и у явного актуального id), новые снимки
+ * сохраняют только актуальные id; файлы всех удалённых моделей — 404.
  */
 
 import { chromium } from 'playwright-core';
@@ -45,29 +47,28 @@ const BASE_URL = (process.env.BASE_URL || 'http://192.168.2.121:4173/').replace(
 const KEY = 'studio-sveta.scene.v1';
 const DPR = 2;
 /**
- * Шесть голов актуальной линейки fix4 — полные сетки (19.12.2026, вечер):
- * файл, SHA-256, размер в байтах, число треугольников и вершин, разрядность индексов
- * (фактические public/models). Все шесть — полные сетки исходников без упрощения.
+ * Четыре головы актуальной линейки (21.12.2026: «Портрет модели» и «Илья» убраны
+ * по просьбе художника) — полные сетки: файл, SHA-256, размер в байтах, число
+ * треугольников и вершин, разрядность индексов (фактические public/models).
+ * Все четыре — полные сетки исходников без упрощения.
  */
 const HEAD_MODELS = [
   { id: 'houdon', file: 'models/houdon_blockin.glb', sha256: 'E58FFDE42A5B813829D1D159E9C330D670B2E198C96AD437EF262D7186ECDE8C', bytes: 5242132, triangles: 218364, vertices: 109182, indexType: 5125 },
   { id: 'david', file: 'models/david_head.glb', sha256: '2A665A1CEA8C4A9CA49F2C0FB1D9C02D46F72F10459999005BBA5C9EAA658316', bytes: 1801292, triangles: 100000, vertices: 49996, indexType: 5123 },
   { id: 'female_anatomy', file: 'models/female_anatomy.glb', sha256: 'A44334C2F534945A588C903867A001899D8A08BC13D58B258A1B8F5EC0A1102F', bytes: 22460564, triangles: 935804, vertices: 467904, indexType: 5125 },
   { id: 'male_anatomy', file: 'models/male_anatomy.glb', sha256: '710DC13075CC79393FC68AEC52953D5F5029F353D59329F1C3773667532C1179', bytes: 54361428, triangles: 2264768, vertices: 1132624, indexType: 5125 },
-  { id: 'model_woman', file: 'models/model_woman.glb', sha256: '6840AE08DC9D8A705F59EE13361197D6F9C1840F44203E641914F2DAF0F735BF', bytes: 24547328, triangles: 998446, vertices: 523531, indexType: 5125 },
-  { id: 'ilya', file: 'models/ilya.glb', sha256: '54B765318DFDCCEE76E9549B2B3BF56E56D9B0292FF864849055178EF54A6195', bytes: 11373320, triangles: 473261, vertices: 237207, indexType: 5125 },
 ];
 /**
  * Приложению больше не нужен бюджет 60 000 треугольников: художник забраковал
  * упрощённые головы (пропали черты лица, пошли артефакты при повороте). Теперь
  * проверяется, что детализация не деградировала: каждая голова — не меньше
- * 90 000 треугольников, а сумма по шести головам равна 4 990 643 (218 364 + 100 000
- * + 935 804 + 2 264 768 + 998 446 + 473 261). Полные сетки занимают ~119,79 МБ
- * (≈114,24 МиБ) файлов; в памяти GPU одновременно
+ * 90 000 треугольников, а сумма по четырём головам равна 3 518 936 (218 364 + 100 000
+ * + 935 804 + 2 264 768). Полные сетки занимают ~83,87 МБ (≈79,98 МиБ) файлов;
+ * в памяти GPU одновременно
  * остаётся только активная голова (кэш на одну модель в src/renderer.ts).
  */
 const MIN_HEAD_TRIANGLES = 90000;
-const TOTAL_HEAD_TRIANGLES = 4990643;
+const TOTAL_HEAD_TRIANGLES = 3518936;
 /** Голова по умолчанию — обрубовка по Гудону. */
 const MODEL_FILE = HEAD_MODELS[0].file;
 const MODEL_SHA = HEAD_MODELS[0].sha256;
@@ -84,11 +85,16 @@ const REMOVED_MODELS = [
   'models/faustina_head.glb',
   'ui/models/faustina.png',
   'ui/models/faustina.jpg',
+  // «Портрет модели» (женщина с пучком) и «Илья» убраны по просьбе художника 21.12.2026.
+  'models/model_woman.glb',
+  'models/ilya.glb',
+  'ui/models/model_woman.png',
+  'ui/models/ilya.png',
 ];
-/** Миниатюры восьми карточек панели «Модель». */
-const SUBJECT_THUMBS = ['ui/models/houdon.png', 'ui/models/david.png', 'ui/models/female_anatomy.png', 'ui/models/male_anatomy.png', 'ui/models/model_woman.png', 'ui/models/ilya.png', 'ui/models/cube.png', 'ui/models/sphere.png'];
+/** Миниатюры шести карточек панели «Модель». */
+const SUBJECT_THUMBS = ['ui/models/houdon.png', 'ui/models/david.png', 'ui/models/female_anatomy.png', 'ui/models/male_anatomy.png', 'ui/models/cube.png', 'ui/models/sphere.png'];
 /** Идентификаторы карточек в порядке разметки. */
-const SUBJECT_IDS = ['houdon', 'david', 'female_anatomy', 'male_anatomy', 'model_woman', 'ilya', 'cube', 'sphere'];
+const SUBJECT_IDS = ['houdon', 'david', 'female_anatomy', 'male_anatomy', 'cube', 'sphere'];
 /** Облегчённый сенсорный профиль (pointer: coarse в мобильном контексте Playwright). */
 const TOUCH_DPR = 1.5;
 const PORTRAIT = { width: 820, height: 1180 };
@@ -1717,9 +1723,22 @@ async function checkHttp() {
   const html = await index.text();
   check(html.includes('<canvas'), 'HTML содержит canvas сцены');
   check(html.includes('Проведи пальцем, чтобы повернуть модель'), 'HTML содержит текст подсказки этапа 6');
-    for (const needle of ['Отменить', 'Для рисования', 'Вернуться', 'В Фото', 'Файлы', 'Добавить свет', 'Яркость', 'Цвет', 'Модель', 'Гудон', 'Давид', 'Анатомия женщины', 'Анатомия мужчины', 'Портрет модели', 'женщина с пучком', 'Илья', 'мужской портрет', 'учебный этюд', 'Куб', 'Шар']) {
+    for (const needle of ['Отменить', 'Для рисования', 'Вернуться', 'В Фото', 'Файлы', 'Добавить свет', 'Яркость', 'Цвет', 'Модель', 'Гудон', 'Давид', 'Анатомия женщины', 'Анатомия мужчины', 'учебный этюд', 'Куб', 'Шар']) {
     check(html.includes(needle), `HTML этапа 6 содержит «${needle}»`);
   }
+  for (const removedText of ['Портрет модели', 'женщина с пучком', 'мужской портрет', 'Илья']) {
+    check(!html.includes(removedText), `HTML не содержит удалённой модели «${removedText}»`);
+  }
+  for (const removedId of ['model_woman', 'ilya']) {
+    check(
+      !html.includes(`id="model-card-${removedId}"`) &&
+        !html.includes(`data-subject="${removedId}"`) &&
+        !html.includes(`data-thumb="ui/models/${removedId}.png"`),
+      `в HTML нет карточки, data-subject и миниатюры удалённой модели ${removedId}`,
+    );
+  }
+  const modelCardCount = (html.match(/class="model-card"/g) || []).length;
+  check(modelCardCount === 6 && SUBJECT_IDS.length === 6, 'в HTML ровно шесть карточек моделей', { modelCardCount });
   check(
     html.includes('id="undo"') &&
       html.includes('id="drawing-start"') &&
@@ -1839,7 +1858,7 @@ async function checkHttp() {
   }
   check(
     totalHeadTriangles === TOTAL_HEAD_TRIANGLES,
-    `суммарная детализация шести голов не деградировала: ${TOTAL_HEAD_TRIANGLES} треугольников (218 364 + 100 000 + 935 804 + 2 264 768 + 998 446 + 473 261)`,
+    `суммарная детализация четырёх голов не деградировала: ${TOTAL_HEAD_TRIANGLES} треугольников (218 364 + 100 000 + 935 804 + 2 264 768)`,
     { totalHeadTriangles, expected: TOTAL_HEAD_TRIANGLES },
   );
   for (const thumb of SUBJECT_THUMBS) {
@@ -1967,8 +1986,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 37,
-    'в разметке ровно 37 элементов управления: пять верхних кнопок (включая «Модель»), панель модели (8 карточек fix4 и «Готово»), список ламп с выключателями, «Добавить свет», «Анимация» (fix5), удаление второй лампы, два ползунка, три цвета, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
+    info.controlsCount === 35,
+    'в разметке ровно 35 элементов управления: пять верхних кнопок (включая «Модель»), панель модели (6 карточек и «Готово»), список ламп с выключателями, «Добавить свет», «Анимация» (fix5), удаление второй лампы, два ползунка, три цвета, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -7634,10 +7653,10 @@ async function sectionRotationAfterLight(shared) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 15. Выбор модели: 8 моделей fix4 (Гудон, Давид, 4 головы, куб, шар) */
+/* 15. Выбор модели: 6 моделей (Гудон, Давид, 2 анатомические головы, куб, шар) */
 /* ------------------------------------------------------------------ */
 
-const SUBJECT_CARDS = ['model-card-houdon', 'model-card-david', 'model-card-female_anatomy', 'model-card-male_anatomy', 'model-card-model_woman', 'model-card-ilya', 'model-card-cube', 'model-card-sphere'];
+const SUBJECT_CARDS = ['model-card-houdon', 'model-card-david', 'model-card-female_anatomy', 'model-card-male_anatomy', 'model-card-cube', 'model-card-sphere'];
 
 /** Дождаться, пока выбранная модель загрузится/построится и кадр отрисуется. */
 async function waitSubjectSettled(page) {
@@ -7707,17 +7726,17 @@ function modelPanelChecks(info, expectedSubject, label = '') {
   );
   check(
     info.attrs.modelCardLabels.length === SUBJECT_IDS.length && info.attrs.modelCardLabels.every((x) => typeof x === 'string' && x.length > 3),
-    `${label}у всех восьми карточек есть доступные имена`,
+    `${label}у всех шести карточек есть доступные имена`,
     info.attrs.modelCardLabels,
   );
   check(
     info.rects.modelCards.length === SUBJECT_IDS.length && info.rects.modelCards.every((r) => r.width >= 44 && r.height >= 44),
-    `${label}все восемь карточек — зоны не меньше 44×44`,
+    `${label}все шесть карточек — зоны не меньше 44×44`,
     info.rects.modelCards,
   );
   check(
     Array.isArray(info.attrs.modelThumbsReady) && info.attrs.modelThumbsReady.length === SUBJECT_IDS.length && info.attrs.modelThumbsReady.every(Boolean),
-    `${label}все восемь миниатюр загрузились (naturalWidth > 0)`,
+    `${label}все шесть миниатюр загрузились (naturalWidth > 0)`,
     info.attrs.modelThumbsReady,
   );
   const inside = (r) => r.left >= p.left - 0.5 && r.right <= p.right + 0.5 && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
@@ -7817,7 +7836,7 @@ function summarizeLabels(cards) {
   }));
 }
 
-/** Все 8 карточек: обе подписи непусты, не обрезаны, без разрыва слов и строк из одной буквы. */
+/** Все 6 карточек: обе подписи непусты, не обрезаны, без разрыва слов и строк из одной буквы. */
 function labelsHealthy(cards) {
   return (
     cards.length === SUBJECT_IDS.length &&
@@ -7849,7 +7868,7 @@ async function sectionModelChoice(shared) {
     const labelsPortrait = await modelLabelMetrics(page);
     check(
       labelsHealthy(labelsPortrait),
-      'портрет 820×1180: все 8 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет',
+      'портрет 820×1180: все 6 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет',
       summarizeLabels(labelsPortrait),
     );
     record(section, 'labels_820x1180', { ok: labelsHealthy(labelsPortrait), cards: summarizeLabels(labelsPortrait) });
@@ -7917,32 +7936,32 @@ async function sectionModelChoice(shared) {
     const open = await domInfo(page);
     modelPanelChecks(open, 'david', 'reload: ');
 
-    // Клавиатура: фокус на карточку «Портрет модели» (женщина с пучком), Space выбирает.
-    await page.locator('#model-card-model_woman').focus();
+    // Клавиатура: фокус на карточку «Анатомия женщины», Space выбирает.
+    await page.locator('#model-card-female_anatomy').focus();
     await page.keyboard.press('Space');
     await waitSubjectSettled(page);
-    const stateFaustina = await readStateAfterSave(page, 320);
-    assertState(stateFaustina, { ...DEFAULT_STATE, subject: 'model_woman', hasRotated: true }, 0.001, 'после выбора «Портрета модели» с клавиатуры');
-    const afterFaustina = await domInfo(page);
-    modelPanelChecks(afterFaustina, 'model_woman', 'клавиатура: ');
-    check(afterFaustina.activeElement === 'model-card-model_woman', 'фокус остаётся на выбранной карточке', { active: afterFaustina.activeElement });
-    check(afterFaustina.attrs.liveStatus.includes('портрет модели'), 'выбор «Портрета модели» озвучен', { live: afterFaustina.attrs.liveStatus });
-    check(/пучк/.test(afterFaustina.attrs.canvasLabel) && !/Афродит|Фаустин/.test(afterFaustina.attrs.canvasLabel), 'подпись холста описывает женщину с пучком (без прежних имён)', { label: afterFaustina.attrs.canvasLabel });
-    check((afterFaustina.attrs.modelAriaLabel || '').includes('Портрет модели'), 'имя кнопки «Модель» содержит «Портрет модели»', { label: afterFaustina.attrs.modelAriaLabel });
-    check(!/Афродит|Фаустин/i.test(afterFaustina.bodyText) && !/античн[а-я]* голова/i.test(afterFaustina.bodyText), 'в тексте страницы с выбранной моделью нет прежних подписей Афродиты и Фаустины', { text: afterFaustina.bodyText });
-    check(afterFaustina.attrs.undoDisabled === false, 'выбор с клавиатуры — шаг отмены');
-    const sceneFaustina = await sceneShot(page, 'stage6-15-woman-scene.png');
-    const faustinaVsDavid = await diffShots(sceneDavid, sceneFaustina);
-    check(faustinaVsDavid.diffPixels > 30000, 'кадр «Портрета модели» заметно отличается от Давида', { diffPixels: faustinaVsDavid.diffPixels });
-    await fullShot(page, 'stage6-15-woman-panel.png');
+    const stateAnatomy = await readStateAfterSave(page, 320);
+    assertState(stateAnatomy, { ...DEFAULT_STATE, subject: 'female_anatomy', hasRotated: true }, 0.001, 'после выбора «Анатомии женщины» с клавиатуры');
+    const afterAnatomy = await domInfo(page);
+    modelPanelChecks(afterAnatomy, 'female_anatomy', 'клавиатура: ');
+    check(afterAnatomy.activeElement === 'model-card-female_anatomy', 'фокус остаётся на выбранной карточке', { active: afterAnatomy.activeElement });
+    check(afterAnatomy.attrs.liveStatus.includes('анатомия женщины'), 'выбор «Анатомии женщины» озвучен', { live: afterAnatomy.attrs.liveStatus });
+    check(/анатомическ[а-я]* голова женщины/.test(afterAnatomy.attrs.canvasLabel) && !/Афродит|Фаустин|пучк|Иль[яи]/.test(afterAnatomy.attrs.canvasLabel), 'подпись холста описывает анатомическую голову женщины (без удалённых моделей и прежних имён)', { label: afterAnatomy.attrs.canvasLabel });
+    check((afterAnatomy.attrs.modelAriaLabel || '').includes('Анатомия женщины'), 'имя кнопки «Модель» содержит «Анатомия женщины»', { label: afterAnatomy.attrs.modelAriaLabel });
+    check(!/Афродит|Фаустин|пучк|Портрет модели|Иль[яи]/i.test(afterAnatomy.bodyText) && !/античн[а-я]* голова/i.test(afterAnatomy.bodyText), 'в тексте страницы с выбранной моделью нет удалённых моделей и прежних подписей Афродиты и Фаустины', { text: afterAnatomy.bodyText });
+    check(afterAnatomy.attrs.undoDisabled === false, 'выбор с клавиатуры — шаг отмены');
+    const sceneAnatomy = await sceneShot(page, 'stage6-15-anatomy-scene.png');
+    const anatomyVsDavid = await diffShots(sceneDavid, sceneAnatomy);
+    check(anatomyVsDavid.diffPixels > 30000, 'кадр «Анатомии женщины» заметно отличается от Давида', { diffPixels: anatomyVsDavid.diffPixels });
+    await fullShot(page, 'stage6-15-anatomy-panel.png');
 
-    // reload сохраняет Фаустину и тот же кадр.
+    // reload сохраняет «Анатомию женщины» и тот же кадр.
     await reloadScene(page);
     const reloaded = await domInfo(page);
-    check(reloaded.attrs.canvasLabel.includes('пучк'), 'после reload остаётся «Портрет модели» (женщина с пучком)', { label: reloaded.attrs.canvasLabel });
-    check((await readState(page)).subject === 'model_woman', 'после reload subject=model_woman в localStorage');
-    const reloadDiff = await diffShots(sceneFaustina, await sceneShot(page));
-    check(reloadDiff.diffPixels === 0 && reloadDiff.maxDiff === 0, 'после reload кадр «Портрета модели» попиксельно тот же', reloadDiff);
+    check(reloaded.attrs.canvasLabel.includes('анатомическая голова женщины'), 'после reload остаётся «Анатомия женщины»', { label: reloaded.attrs.canvasLabel });
+    check((await readState(page)).subject === 'female_anatomy', 'после reload subject=female_anatomy в localStorage');
+    const reloadDiff = await diffShots(sceneAnatomy, await sceneShot(page));
+    check(reloadDiff.diffPixels === 0 && reloadDiff.maxDiff === 0, 'после reload кадр «Анатомии женщины» попиксельно тот же', reloadDiff);
 
     // Enter на карточке куба, затем шара.
     await openModelPanel(page);
@@ -7988,12 +8007,13 @@ async function sectionModelChoice(shared) {
     await fullShot(page, 'stage6-15-sphere-panel.png');
 
     record(section, 'keyboardReload', {
-      womanTail: stateFaustina.subject,
+      anatomyTail: stateAnatomy.subject,
       cubeAlpha: cubeSingle.alpha.count,
       sphereAlpha: sphereSingle.alpha.count,
       cubeSphereDiff: cubeSphere.diffPixels,
       reloadDiff: reloadDiff.diffPixels,
-      artifacts: ['stage6-15-woman-scene.png', 'stage6-15-woman-panel.png', 'stage6-15-cube-scene.png', 'stage6-15-sphere-scene.png'],
+      anatomyVsDavidDiff: anatomyVsDavid.diffPixels,
+      artifacts: ['stage6-15-anatomy-scene.png', 'stage6-15-anatomy-panel.png', 'stage6-15-cube-scene.png', 'stage6-15-sphere-scene.png'],
     });
   });
 
@@ -8062,7 +8082,7 @@ async function sectionModelChoice(shared) {
       const labelsOk = labelsHealthy(labelMetrics);
       check(
         labelsOk,
-        `${name} ${viewport.width}×${viewport.height}: все 8 подписей (имена и пояснения) не обрезаны, переносятся только целыми словами, без строк из одной буквы`,
+        `${name} ${viewport.width}×${viewport.height}: все 6 подписей (имена и пояснения) не обрезаны, переносятся только целыми словами, без строк из одной буквы`,
         labelSummary,
       );
       if (name === 'альбом') {
@@ -8096,7 +8116,7 @@ async function sectionModelChoice(shared) {
     const labelsLarge = await modelLabelMetrics(page);
     check(
       labelsHealthy(labelsLarge),
-      'текст 200%: все 8 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет; вертикальная прокрутка панели допустима',
+      'текст 200%: все 6 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет; вертикальная прокрутка панели допустима',
       summarizeLabels(labelsLarge),
     );
     record(section, 'labels_200pct', { ok: labelsHealthy(labelsLarge), cards: summarizeLabels(labelsLarge) });
@@ -8178,11 +8198,13 @@ async function sectionModelChoice(shared) {
     },
   );
 
-  /* --- G. Совместимость: снимок v4 с прежним subject: 'aphrodite' показывает «Портрет модели» --- */
-  // Афродиту заменили на Фаустину (fix2), затем Фаустину убрали (fix4, 19.12.2026, вечер).
-  // Старый снимок v4 не должен терять свет, позу, лампы и кадр: при чтении 'aphrodite' (и 'faustina')
-  // → 'model_woman' — ближайшая новая женская голова (женщина с пучком). Первое же действие
-  // сохраняет актуальный subject. До действия сырые байты не тронуты.
+  /* --- G. Совместимость: снимок v4 с прежним subject: 'aphrodite' показывает «Анатомию женщины» --- */
+  // Афродиту заменили на Фаустину (fix2), затем Фаустину убрали (fix4, 19.12.2026, вечер),
+  // а 21.12.2026 по просьбе художника убрали «Портрет модели» (model_woman) и «Илью» (ilya).
+  // Старый снимок v4 не должен терять свет, позу, лампы и кадр: при чтении 'aphrodite',
+  // 'faustina' и 'model_woman' → 'female_anatomy' («Анатомия женщины»), 'ilya' → 'male_anatomy'
+  // («Анатомия мужчины»). Первое же действие сохраняет актуальный subject. До действия
+  // сырые байты не тронуты.
   const legacyAphroditeSeed = {
     version: 4,
     yaw: 48,
@@ -8202,36 +8224,91 @@ async function sectionModelChoice(shared) {
     const info = await domInfo(page);
     checkShell(info, PORTRAIT, 'bottom');
     checkClosedFresh(info, { rotated: true });
-    check(/пучк/.test(info.attrs.canvasLabel) && !/Афродит|Фаустин/.test(info.attrs.canvasLabel), 'снимок v4 с subject=aphrodite открывается с подписью «Портрета модели» (женщина с пучком)', { label: info.attrs.canvasLabel });
-    check((info.attrs.modelAriaLabel || '').includes('Портрет модели'), 'кнопка «Модель» для снимка с aphrodite называет «Портрет модели»', { label: info.attrs.modelAriaLabel });
-    check((await page.locator('#model-card-aphrodite').count()) === 0 && (await page.locator('#model-card-faustina').count()) === 0 && (await page.locator('#model-card-model_woman').count()) === 1, 'в панели только актуальные карточки: карточек aphrodite и faustina нет');
+    check(/анатомическ[а-я]* голова женщины/.test(info.attrs.canvasLabel) && !/Афродит|Фаустин|пучк|Иль[яи]/.test(info.attrs.canvasLabel), 'снимок v4 с subject=aphrodite открывается как «Анатомия женщины» (без удалённых моделей и прежних имён)', { label: info.attrs.canvasLabel });
+    check((info.attrs.modelAriaLabel || '').includes('Анатомия женщины'), 'кнопка «Модель» для снимка с aphrodite называет «Анатомия женщины»', { label: info.attrs.modelAriaLabel });
+    for (const removedId of ['aphrodite', 'faustina', 'model_woman', 'ilya']) {
+      check((await page.locator(`#model-card-${removedId}`).count()) === 0, `в панели нет карточки удалённой модели ${removedId}`);
+    }
+    check((await page.locator('#model-card-female_anatomy').count()) === 1, 'в панели есть карточка female_anatomy');
     await openModelPanel(page);
-    modelPanelChecks(await domInfo(page), 'model_woman', 'снимок aphrodite: ');
+    modelPanelChecks(await domInfo(page), 'female_anatomy', 'снимок aphrodite: ');
     await page.locator('#model-done').tap();
     await page.waitForSelector('#app[data-panel="closed"]');
     await page.waitForTimeout(240);
     const before = await readState(page);
     check(before.subject === 'aphrodite' && before.azimuth === 100 && before.elevation === 20, 'до первого действия прежний снимок не переписан (subject=aphrodite, свет на месте)', { subject: before.subject, azimuth: before.azimuth, elevation: before.elevation });
-    legacyAphroditeScene = await sceneShot(page, 'stage6-15-woman-legacy-aphrodite-scene.png');
+    legacyAphroditeScene = await sceneShot(page, 'stage6-15-anatomy-legacy-aphrodite-scene.png');
     await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
     const saved = await readStateAfterSave(page, 380);
-    check(saved.version === 4 && saved.subject === 'model_woman', 'после первого действия снимок сохраняет актуальный subject=model_woman', { version: saved.version, subject: saved.subject });
-    check(saved.azimuth === 100 && saved.elevation === 20, 'азимут и высота первой лампы сохранены при aphrodite→model_woman', { azimuth: saved.azimuth, elevation: saved.elevation });
-    check(JSON.stringify(saved.primaryLight) === JSON.stringify(before.primaryLight) && JSON.stringify(saved.secondLight) === JSON.stringify(before.secondLight), 'настройки обеих ламп сохранены при aphrodite→model_woman', { primary: saved.primaryLight, second: saved.secondLight });
-    check(saved.pitch === 5 && saved.zoom === 1.37 && Math.abs(saved.panX - 0.2) < 0.001 && Math.abs(saved.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены при aphrodite→model_woman', { pitch: saved.pitch, zoom: saved.zoom, panX: saved.panX, panY: saved.panY });
+    check(saved.version === 4 && saved.subject === 'female_anatomy', 'после первого действия снимок сохраняет актуальный subject=female_anatomy', { version: saved.version, subject: saved.subject });
+    check(saved.azimuth === 100 && saved.elevation === 20, 'азимут и высота первой лампы сохранены при aphrodite→female_anatomy', { azimuth: saved.azimuth, elevation: saved.elevation });
+    check(JSON.stringify(saved.primaryLight) === JSON.stringify(before.primaryLight) && JSON.stringify(saved.secondLight) === JSON.stringify(before.secondLight), 'настройки обеих ламп сохранены при aphrodite→female_anatomy', { primary: saved.primaryLight, second: saved.secondLight });
+    check(saved.pitch === 5 && saved.zoom === 1.37 && Math.abs(saved.panX - 0.2) < 0.001 && Math.abs(saved.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены при aphrodite→female_anatomy', { pitch: saved.pitch, zoom: saved.zoom, panX: saved.panX, panY: saved.panY });
     check(saved.hasRotated === true && Math.abs(saved.yaw - before.yaw) > 1, 'поворот после жеста сохранён поверх прежней позы', { yawBefore: before.yaw, yawAfter: saved.yaw });
     await reloadScene(page);
     const reloaded = await domInfo(page);
-    check(reloaded.attrs.canvasLabel.includes('пучк') && !/Афродит|Фаустин/.test(reloaded.attrs.canvasLabel), 'после reload снимок остаётся с «Портретом модели»', { label: reloaded.attrs.canvasLabel });
-    check((await readState(page)).subject === 'model_woman', 'после reload в localStorage subject=model_woman (а не aphrodite)');
-    record(section, 'legacyAphrodite', { savedSubject: saved.subject, azimuth: saved.azimuth, elevation: saved.elevation, yawBefore: before.yaw, yawAfter: saved.yaw, artifact: 'stage6-15-woman-legacy-aphrodite-scene.png' });
+    check(reloaded.attrs.canvasLabel.includes('анатомическая голова женщины') && !/Афродит|Фаустин|пучк|Иль[яи]/.test(reloaded.attrs.canvasLabel), 'после reload снимок остаётся с «Анатомией женщины»', { label: reloaded.attrs.canvasLabel });
+    check((await readState(page)).subject === 'female_anatomy', 'после reload в localStorage subject=female_anatomy (а не aphrodite)');
+    record(section, 'legacyAphrodite', { savedSubject: saved.subject, azimuth: saved.azimuth, elevation: saved.elevation, yawBefore: before.yaw, yawAfter: saved.yaw, artifact: 'stage6-15-anatomy-legacy-aphrodite-scene.png' });
   });
-  // Тот же снимок, но с явным subject: 'model_woman', даёт попиксельно тот же кадр.
-  await withSession({ viewport: PORTRAIT, seed: { ...legacyAphroditeSeed, subject: 'model_woman' } }, async ({ page }) => {
-    const explicitScene = await sceneShot(page, 'stage6-15-woman-explicit-scene.png');
+  // Тот же снимок, но с явным subject: 'female_anatomy', даёт попиксельно тот же кадр.
+  await withSession({ viewport: PORTRAIT, seed: { ...legacyAphroditeSeed, subject: 'female_anatomy' } }, async ({ page }) => {
+    const explicitScene = await sceneShot(page, 'stage6-15-anatomy-explicit-scene.png');
     const legacyVsExplicit = await diffShots(legacyAphroditeScene, explicitScene);
-    check(legacyVsExplicit.diffPixels === 0 && legacyVsExplicit.maxDiff === 0, 'снимок с прежним subject=aphrodite даёт попиксельно тот же кадр, что и явный subject=model_woman с теми же светом и позой', legacyVsExplicit);
+    check(legacyVsExplicit.diffPixels === 0 && legacyVsExplicit.maxDiff === 0, 'снимок с прежним subject=aphrodite даёт попиксельно тот же кадр, что и явный subject=female_anatomy с теми же светом и позой', legacyVsExplicit);
     record(section, 'legacyAphroditePixels', { diffPixels: legacyVsExplicit.diffPixels, maxDiff: legacyVsExplicit.maxDiff });
+  });
+  // Снимок v4 с удалённым subject: 'model_woman' читается так же, как aphrodite → female_anatomy.
+  await withSession({ viewport: PORTRAIT, seed: { ...legacyAphroditeSeed, subject: 'model_woman' } }, async ({ page }) => {
+    const info = await domInfo(page);
+    check(/анатомическ[а-я]* голова женщины/.test(info.attrs.canvasLabel) && (info.attrs.modelAriaLabel || '').includes('Анатомия женщины') && !/пучк|Портрет модели/.test(info.attrs.canvasLabel + info.attrs.modelAriaLabel), 'снимок v4 с subject=model_woman открывается как «Анатомия женщины»', { label: info.attrs.canvasLabel, aria: info.attrs.modelAriaLabel });
+    const before = await readState(page);
+    check(before.subject === 'model_woman' && before.azimuth === 100 && before.elevation === 20, 'до первого действия снимок с model_woman не переписан', { subject: before.subject });
+    const scene = await sceneShot(page);
+    const same = await diffShots(legacyAphroditeScene, scene);
+    check(same.diffPixels === 0 && same.maxDiff === 0, 'снимок с subject=model_woman даёт попиксельно тот же кадр, что и aphrodite → female_anatomy', same);
+    record(section, 'legacyModelWoman', { savedSubject: before.subject, diffPixels: same.diffPixels, maxDiff: same.maxDiff });
+  });
+
+  // Снимок v4 с удалённым subject: 'ilya' читается как «Анатомия мужчины» (male_anatomy):
+  // подпись, карточки, свет, поза, обе лампы и кадр сохраняются, первое действие пишет male_anatomy.
+  let legacyIlyaScene = null;
+  await withSession({ viewport: PORTRAIT, seed: { ...legacyAphroditeSeed, subject: 'ilya' } }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, PORTRAIT, 'bottom');
+    checkClosedFresh(info, { rotated: true });
+    check(/анатомическ[а-я]* голова мужчины/.test(info.attrs.canvasLabel) && !/Афродит|Фаустин|пучк|Иль[яи]/.test(info.attrs.canvasLabel), 'снимок v4 с subject=ilya открывается как «Анатомия мужчины» (без удалённых моделей и прежних имён)', { label: info.attrs.canvasLabel });
+    check((info.attrs.modelAriaLabel || '').includes('Анатомия мужчины'), 'кнопка «Модель» для снимка с ilya называет «Анатомия мужчины»', { label: info.attrs.modelAriaLabel });
+    check((await page.locator('#model-card-ilya').count()) === 0 && (await page.locator('#model-card-model_woman').count()) === 0 && (await page.locator('#model-card-male_anatomy').count()) === 1, 'в панели только актуальные карточки: карточек ilya и model_woman нет');
+    await openModelPanel(page);
+    modelPanelChecks(await domInfo(page), 'male_anatomy', 'снимок ilya: ');
+    await page.locator('#model-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(240);
+    const before = await readState(page);
+    check(before.subject === 'ilya' && before.azimuth === 100 && before.elevation === 20, 'до первого действия прежний снимок с ilya не переписан (свет на месте)', { subject: before.subject, azimuth: before.azimuth, elevation: before.elevation });
+    legacyIlyaScene = await sceneShot(page, 'stage6-15-anatomy-legacy-ilya-scene.png');
+    const legacyIlyaImage = await analyzeSingle(legacyIlyaScene, PORTRAIT.width, PORTRAIT.height);
+    check(legacyIlyaImage.alpha.count > 40000 && legacyIlyaImage.interior.p95 - legacyIlyaImage.interior.p05 >= 40, '«Анатомия мужчины» из снимка с ilya отрисована: заметный силуэт и светотень', { alpha: legacyIlyaImage.alpha.count, interior: [legacyIlyaImage.interior.p05, legacyIlyaImage.interior.p95] });
+    await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
+    const saved = await readStateAfterSave(page, 380);
+    check(saved.version === 4 && saved.subject === 'male_anatomy', 'после первого действия снимок с ilya сохраняет актуальный subject=male_anatomy', { version: saved.version, subject: saved.subject });
+    check(saved.azimuth === 100 && saved.elevation === 20, 'азимут и высота первой лампы сохранены при ilya→male_anatomy', { azimuth: saved.azimuth, elevation: saved.elevation });
+    check(JSON.stringify(saved.primaryLight) === JSON.stringify(before.primaryLight) && JSON.stringify(saved.secondLight) === JSON.stringify(before.secondLight), 'настройки обеих ламп сохранены при ilya→male_anatomy', { primary: saved.primaryLight, second: saved.secondLight });
+    check(saved.pitch === 5 && saved.zoom === 1.37 && Math.abs(saved.panX - 0.2) < 0.001 && Math.abs(saved.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены при ilya→male_anatomy', { pitch: saved.pitch, zoom: saved.zoom, panX: saved.panX, panY: saved.panY });
+    check(saved.hasRotated === true && Math.abs(saved.yaw - before.yaw) > 1, 'поворот после жеста сохранён поверх прежней позы (ilya)', { yawBefore: before.yaw, yawAfter: saved.yaw });
+    await reloadScene(page);
+    const reloaded = await domInfo(page);
+    check(reloaded.attrs.canvasLabel.includes('анатомическая голова мужчины') && !/Афродит|Фаустин|пучк|Иль[яи]/.test(reloaded.attrs.canvasLabel), 'после reload снимок остаётся с «Анатомией мужчины»', { label: reloaded.attrs.canvasLabel });
+    check((await readState(page)).subject === 'male_anatomy', 'после reload в localStorage subject=male_anatomy (а не ilya)');
+    record(section, 'legacyIlya', { savedSubject: saved.subject, azimuth: saved.azimuth, elevation: saved.elevation, yawBefore: before.yaw, yawAfter: saved.yaw, alpha: legacyIlyaImage.alpha.count, artifact: 'stage6-15-anatomy-legacy-ilya-scene.png' });
+  });
+  // Тот же снимок с явным subject: 'male_anatomy' даёт попиксельно тот же кадр.
+  await withSession({ viewport: PORTRAIT, seed: { ...legacyAphroditeSeed, subject: 'male_anatomy' } }, async ({ page }) => {
+    const explicitScene = await sceneShot(page, 'stage6-15-anatomy-explicit-ilya-scene.png');
+    const legacyVsExplicit = await diffShots(legacyIlyaScene, explicitScene);
+    check(legacyVsExplicit.diffPixels === 0 && legacyVsExplicit.maxDiff === 0, 'снимок с прежним subject=ilya даёт попиксельно тот же кадр, что и явный subject=male_anatomy с теми же светом и позой', legacyVsExplicit);
+    record(section, 'legacyIlyaPixels', { diffPixels: legacyVsExplicit.diffPixels, maxDiff: legacyVsExplicit.maxDiff });
   });
 }
 

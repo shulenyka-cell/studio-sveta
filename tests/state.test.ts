@@ -741,9 +741,10 @@ describe('версия формата сохранения', () => {
 });
 
 describe('выбор учебной модели (этап 6)', () => {
-  it('по умолчанию показана обрубовка по Гудону; все восемь моделей допустимы', () => {
+  it('по умолчанию показана обрубовка по Гудону; все шесть моделей допустимы в прежнем порядке', () => {
     expect(createDefaultState().subject).toBe('houdon');
-    expect(SUBJECT_IDS).toEqual(['houdon', 'david', 'female_anatomy', 'male_anatomy', 'model_woman', 'ilya', 'cube', 'sphere']);
+    expect(DEFAULT_SUBJECT).toBe('houdon');
+    expect(SUBJECT_IDS).toEqual(['houdon', 'david', 'female_anatomy', 'male_anatomy', 'cube', 'sphere']);
     for (const subject of SUBJECT_IDS) {
       const state = validState({ subject });
       expect(validateState(state)?.subject).toBe(subject);
@@ -795,26 +796,35 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe('sphere');
   });
 
-  it('прежние aphrodite и faustina не актуальны, но при чтении нормализуются в model_woman — ближайшую новую женскую голову', () => {
-    for (const legacy of ['aphrodite', 'faustina']) {
+  it('удалённые aphrodite, faustina, model_woman и ilya не актуальны, но при чтении нормализуются в оставшиеся анатомические головы', () => {
+    for (const legacy of ['aphrodite', 'faustina', 'model_woman']) {
       expect(isSubjectId(legacy)).toBe(false);
-      expect(normalizeSubject(legacy)).toBe('model_woman');
+      expect(normalizeSubject(legacy)).toBe('female_anatomy');
     }
-    expect(isSubjectId('model_woman')).toBe(true);
+    expect(isSubjectId('ilya')).toBe(false);
+    expect(normalizeSubject('ilya')).toBe('male_anatomy');
+    expect(isSubjectId('female_anatomy')).toBe(true);
+    expect(isSubjectId('male_anatomy')).toBe(true);
     expect(isSubjectId('faustina')).toBe(false);
-    expect(LEGACY_SUBJECT_ALIASES).toEqual({ aphrodite: 'model_woman', faustina: 'model_woman' });
+    expect(LEGACY_SUBJECT_ALIASES).toEqual({
+      aphrodite: 'female_anatomy',
+      faustina: 'female_anatomy',
+      model_woman: 'female_anatomy',
+      ilya: 'male_anatomy',
+    });
     for (const subject of SUBJECT_IDS) expect(normalizeSubject(subject)).toBe(subject);
-    for (const bad of ['faustina2', 'APHRODITE', 'Афродита', 'Фаустина', 'washington', '', ' aphrodite', 'faustina ', null, undefined, 0, {}, ['faustina'], 'Model_Woman', 'female-anatomy']) {
+    for (const bad of ['faustina2', 'APHRODITE', 'Афродита', 'Фаустина', 'washington', '', ' aphrodite', 'faustina ', null, undefined, 0, {}, ['faustina'], 'Model_Woman', 'female-anatomy', 'Ilya', 'ILYA', ' ilya', 'ilya ', 'ilya2', 'model_woman ', 'modelwoman', 'Портрет модели', 'Илья']) {
       expect(normalizeSubject(bad)).toBeNull();
     }
     const state = createDefaultState();
     // Новые действия с прежними идентификаторами невозможны: withSubject их игнорирует.
     expect(withSubject(state, 'aphrodite' as never)).toBe(state);
     expect(withSubject(state, 'faustina' as never)).toBe(state);
-    expect(withSubject(state, 'model_woman').subject).toBe('model_woman');
+    expect(withSubject(state, 'model_woman' as never)).toBe(state);
+    expect(withSubject(state, 'ilya' as never)).toBe(state);
   });
 
-  it('снимок v4 с subject: aphrodite или faustina читается как model_woman и сохраняет свет, позу, кадр и обе лампы', () => {
+  it('снимок v4 с subject: aphrodite, faustina или model_woman читается как female_anatomy, а с ilya — как male_anatomy, и сохраняет свет, позу, кадр и обе лампы', () => {
     const saved = {
       version: 4,
       yaw: 48,
@@ -829,35 +839,142 @@ describe('выбор учебной модели (этап 6)', () => {
       subject: 'aphrodite',
       hasRotated: true,
     };
-    const expected = { ...saved, subject: 'model_woman', secondLight: { ...saved.secondLight } };
+    const expected = { ...saved, subject: 'female_anatomy', secondLight: { ...saved.secondLight } };
+    const expectedMale = { ...saved, subject: 'male_anatomy', secondLight: { ...saved.secondLight } };
     // validateState и parseSceneState возвращают уже нормализованное состояние.
     expect(validateState(saved)).toEqual(expected);
-    expect(validateState(saved)?.subject).toBe('model_woman');
+    expect(validateState(saved)?.subject).toBe('female_anatomy');
     expect(validateState({ ...saved, subject: 'faustina' })).toEqual(expected);
+    expect(validateState({ ...saved, subject: 'model_woman' })).toEqual(expected);
+    expect(validateState({ ...saved, subject: 'ilya' })).toEqual(expectedMale);
     expect(parseSceneState(JSON.stringify(saved))).toEqual(expected);
     expect(parseSceneState(JSON.stringify({ ...saved, subject: 'faustina' }))).toEqual(expected);
-    // loadSceneState из localStorage: прежние снимки открываются как «Портрет модели».
-    const storage = new MemoryStorage();
-    storage.data.set(STORAGE_KEY, JSON.stringify(saved));
-    const loaded = loadSceneState(storage);
-    expect(loaded).toEqual(expected);
-    // Первое сохранение пишет уже актуальный идентификатор model_woman.
-    expect(saveSceneState(storage, loaded)).toBe(true);
-    expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe('model_woman');
-    expect(loadSceneState(storage).subject).toBe('model_woman');
+    expect(parseSceneState(JSON.stringify({ ...saved, subject: 'model_woman' }))).toEqual(expected);
+    expect(parseSceneState(JSON.stringify({ ...saved, subject: 'ilya' }))).toEqual(expectedMale);
+    // loadSceneState из localStorage: прежние снимки открываются как оставшиеся анатомические головы,
+    // свет, поза, кадр и обе лампы сохраняются.
+    const seeds: Array<{ legacy: string; canonical: 'female_anatomy' | 'male_anatomy' }> = [
+      { legacy: 'aphrodite', canonical: 'female_anatomy' },
+      { legacy: 'faustina', canonical: 'female_anatomy' },
+      { legacy: 'model_woman', canonical: 'female_anatomy' },
+      { legacy: 'ilya', canonical: 'male_anatomy' },
+    ];
+    for (const { legacy, canonical } of seeds) {
+      const seed = { ...saved, subject: legacy };
+      const storage = new MemoryStorage();
+      storage.data.set(STORAGE_KEY, JSON.stringify(seed));
+      const loaded = loadSceneState(storage);
+      expect(loaded).toEqual({ ...saved, subject: canonical, secondLight: { ...saved.secondLight } });
+      expect(loaded.subject).toBe(canonical);
+      expect(loaded.yaw).toBe(48);
+      expect(loaded.pitch).toBe(5);
+      expect(loaded.zoom).toBe(1.37);
+      expect(loaded.panX).toBe(0.2);
+      expect(loaded.panY).toBe(-0.1);
+      expect(loaded.azimuth).toBe(100);
+      expect(loaded.elevation).toBe(20);
+      expect(loaded.primaryLight).toEqual({ enabled: true, intensity: 85, color: 'warm' });
+      expect(loaded.secondLight).toEqual({ enabled: true, intensity: 70, color: 'cool', azimuth: 210, elevation: -15 });
+      expect(loaded.hasRotated).toBe(true);
+      // Первое сохранение пишет уже актуальный идентификатор, а не прежний.
+      expect(saveSceneState(storage, loaded)).toBe(true);
+      expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe(canonical);
+      expect(loadSceneState(storage)).toEqual(loaded);
+    }
+    // До первого действия сырые байты старого снимка в localStorage не переписываются.
+    const untouched = new MemoryStorage();
+    untouched.data.set(STORAGE_KEY, JSON.stringify(saved));
+    expect(loadSceneState(untouched).subject).toBe('female_anatomy');
+    expect(JSON.parse(untouched.data.get(STORAGE_KEY) as string).subject).toBe('aphrodite');
+    expect(untouched.writes).toBe(0);
+    const loaded = loadSceneState(untouched);
     // Последующие действия работают с актуальными id.
     expect(withSubject(loaded, 'david').subject).toBe('david');
     expect(JSON.parse(JSON.stringify(withSubject(loaded, 'cube'))).subject).toBe('cube');
   });
 
+  it('снимок v4 с subject: model_woman открывается как female_anatomy, сохраняет свет, позу, камеру и обе лампы, а первое сохранение пишет female_anatomy', () => {
+    const snapshot = {
+      version: 4,
+      yaw: 63,
+      pitch: -9,
+      zoom: 1.25,
+      panX: -0.15,
+      panY: 0.3,
+      azimuth: 132,
+      elevation: 34,
+      primaryLight: { enabled: true, intensity: 110, color: 'cool' },
+      secondLight: { enabled: true, intensity: 65, color: 'warm', azimuth: 240, elevation: -28 },
+      subject: 'model_woman',
+      hasRotated: true,
+    };
+    const expected = { ...snapshot, subject: 'female_anatomy', secondLight: { ...snapshot.secondLight } };
+    expect(validateState(snapshot)).toEqual(expected);
+    expect(parseSceneState(JSON.stringify(snapshot))).toEqual(expected);
+    const storage = new MemoryStorage();
+    storage.data.set(STORAGE_KEY, JSON.stringify(snapshot));
+    const loaded = loadSceneState(storage);
+    expect(loaded).toEqual(expected);
+    expect(loaded.yaw).toBe(63);
+    expect(loaded.pitch).toBe(-9);
+    expect(loaded.zoom).toBe(1.25);
+    expect(loaded.panX).toBe(-0.15);
+    expect(loaded.panY).toBe(0.3);
+    expect(loaded.azimuth).toBe(132);
+    expect(loaded.elevation).toBe(34);
+    expect(loaded.primaryLight).toEqual(snapshot.primaryLight);
+    expect(loaded.secondLight).toEqual(snapshot.secondLight);
+    expect(saveSceneState(storage, loaded)).toBe(true);
+    expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe('female_anatomy');
+    expect(loadSceneState(storage)).toEqual(expected);
+  });
+
+  it('снимок v4 с subject: ilya открывается как male_anatomy, сохраняет свет, позу, камеру и обе лампы, а первое сохранение пишет male_anatomy', () => {
+    const snapshot = {
+      version: 4,
+      yaw: 323,
+      pitch: 14,
+      zoom: 1.52,
+      panX: 0.4,
+      panY: -0.25,
+      azimuth: 58,
+      elevation: -41,
+      primaryLight: { enabled: false, intensity: 90, color: 'warm' },
+      secondLight: { enabled: true, intensity: 75, color: 'cool', azimuth: 199, elevation: 12 },
+      subject: 'ilya',
+      hasRotated: true,
+    };
+    const expected = { ...snapshot, subject: 'male_anatomy', secondLight: { ...snapshot.secondLight } };
+    expect(validateState(snapshot)).toEqual(expected);
+    expect(parseSceneState(JSON.stringify(snapshot))).toEqual(expected);
+    const storage = new MemoryStorage();
+    storage.data.set(STORAGE_KEY, JSON.stringify(snapshot));
+    const loaded = loadSceneState(storage);
+    expect(loaded).toEqual(expected);
+    expect(loaded.yaw).toBe(323);
+    expect(loaded.pitch).toBe(14);
+    expect(loaded.zoom).toBe(1.52);
+    expect(loaded.panX).toBe(0.4);
+    expect(loaded.panY).toBe(-0.25);
+    expect(loaded.azimuth).toBe(58);
+    expect(loaded.elevation).toBe(-41);
+    expect(loaded.primaryLight).toEqual(snapshot.primaryLight);
+    expect(loaded.secondLight).toEqual(snapshot.secondLight);
+    expect(saveSceneState(storage, loaded)).toBe(true);
+    expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe('male_anatomy');
+    expect(loadSceneState(storage)).toEqual(expected);
+  });
+
   it('битые и неизвестные subject по-прежнему отклоняются целиком, даже если остальные поля валидны', () => {
     const base = validState({ subject: 'female_anatomy' });
-    for (const bad of ['faustina2', 'APHRODITE', 'Афродита', 'Фаустина', 'washington', '', 7, null, {}, ['aphrodite'], ' aphrodite', 'Model_Woman', 'ilya ']) {
+    for (const bad of ['faustina2', 'APHRODITE', 'Афродита', 'Фаустина', 'washington', '', 7, null, {}, ['aphrodite'], ' aphrodite', 'Model_Woman', 'ilya ', 'Ilya', 'ILYA', ' ilya', 'ilya2', 'model_woman ', 'modelwoman', 'Портрет модели', 'Илья']) {
       expect(validateState({ ...base, subject: bad })).toBeNull();
       expect(parseSceneState(JSON.stringify({ ...base, subject: bad }))).toBeNull();
     }
     // Прежние идентификаторы не «портят» снимок, но и не остаются в нём после чтения.
-    expect(validateState({ ...base, subject: 'aphrodite' })?.subject).toBe('model_woman');
-    expect(validateState({ ...base, subject: 'faustina' })?.subject).toBe('model_woman');
+    expect(validateState({ ...base, subject: 'aphrodite' })?.subject).toBe('female_anatomy');
+    expect(validateState({ ...base, subject: 'faustina' })?.subject).toBe('female_anatomy');
+    expect(validateState({ ...base, subject: 'model_woman' })?.subject).toBe('female_anatomy');
+    expect(validateState({ ...base, subject: 'ilya' })?.subject).toBe('male_anatomy');
   });
 });
