@@ -13,6 +13,8 @@ import {
   validateState,
   withAddedSecondLight,
   withAzimuth,
+  withBackdrop,
+  withBackdropColor,
   withElevation,
   withHasRotated,
   withLightColor,
@@ -21,6 +23,8 @@ import {
   withRemovedSecondLight,
   withRotation,
   withSubject,
+  withSurface,
+  withSurfaceColor,
   withZoomFactor,
   type SceneState,
 } from '../src/state';
@@ -99,7 +103,7 @@ describe('чистые помощники истории', () => {
     state = withLightIntensity(withLightColor(state, 'primary', 'warm'), 'primary', 120);
     const values = sceneValues(state);
     expect(values).toEqual({
-      version: 4,
+      version: 5,
       yaw: 12,
       pitch: 4,
       zoom: 1.3,
@@ -110,10 +114,13 @@ describe('чистые помощники истории', () => {
       primaryLight: { enabled: true, intensity: 120, color: 'warm' },
       secondLight: { enabled: true, intensity: 70, color: 'cool', azimuth: 210, elevation: 15 },
       subject: 'houdon',
+      backdrop: null,
+      surface: null,
     });
     expect('hasRotated' in values).toBe(false);
     expect(Object.keys(values).sort()).toEqual([
       'azimuth',
+      'backdrop',
       'elevation',
       'panX',
       'panY',
@@ -121,6 +128,7 @@ describe('чистые помощники истории', () => {
       'primaryLight',
       'secondLight',
       'subject',
+      'surface',
       'version',
       'yaw',
       'zoom',
@@ -168,7 +176,7 @@ describe('чистые помощники истории', () => {
     );
     const next = withSceneValues(current, sceneValues(wanted));
     expect(next).toEqual({ ...wanted, hasRotated: true });
-    expect(next.version).toBe(4);
+    expect(next.version).toBe(5);
     expect(next.hasRotated).toBe(true);
     expect(current.yaw).toBe(26); // исходный объект не изменён
     expect(current.primaryLight.color).toBe('white');
@@ -356,6 +364,73 @@ describe('SceneHistory: отмена', () => {
     history.commit(before, after);
     before.subject = 'sphere';
     expect(history.undo(after)!.subject).toBe('model_woman');
+  });
+
+  it('снимок истории глубоко копирует фон и поверхность и сравнивает их id и цвет', () => {
+    let a = withAddedSecondLight(stateWith({ yaw: 10 }));
+    a = withBackdropColor(withBackdrop(a, 'velvet'), '#AABBCC');
+    a = withSurfaceColor(withSurface(a, 'pedestal_marble'), '#112233');
+    const b = copySceneState(a);
+    expect(b).toEqual(a);
+    expect(b.backdrop).not.toBe(a.backdrop);
+    expect(b.surface).not.toBe(a.surface);
+    expect(sceneValuesEqual(a, b)).toBe(true);
+    // Мутация копии не меняет исходник и наоборот.
+    b.backdrop!.color = '#000000';
+    b.surface!.id = 'marble';
+    expect(a.backdrop?.color).toBe('#aabbcc');
+    expect(a.surface?.id).toBe('pedestal_marble');
+    const variants: Array<SceneState> = [
+      withBackdropColor(a, '#aabbcd'),
+      withBackdrop(a, 'satin'),
+      withBackdrop(a, null),
+      withSurfaceColor(a, '#112234'),
+      withSurface(a, 'wood_light'),
+      withSurface(a, null),
+    ];
+    for (const variant of variants) expect(sceneValuesEqual(a, variant)).toBe(false);
+  });
+
+  it('выбор фона, смена цвета и поверхности — отдельные шаги отмены', () => {
+    const history = new SceneHistory();
+    const start = createDefaultState();
+    const withBg = withBackdrop(start, 'plaster');
+    const withColor = withBackdropColor(withBg, '#c07a5e');
+    const withTable = withSurface(withColor, 'wood_dark');
+    const withTableColor = withSurfaceColor(withTable, '#3f2d24');
+    for (const [before, after] of [
+      [start, withBg],
+      [withBg, withColor],
+      [withColor, withTable],
+      [withTable, withTableColor],
+    ] as const) {
+      expect(history.commit(before, after)).toBe(true);
+    }
+    // Повтор шага ничего не добавляет.
+    expect(history.commit(withTableColor, withSurfaceColor(withTableColor, '#3f2d24'))).toBe(false);
+    expect(history.size).toBe(4);
+    let current = withTableColor;
+    current = history.undo(current)!;
+    expect(current.surface).toEqual({ id: 'wood_dark', color: '#6b452c' });
+    current = history.undo(current)!;
+    expect(current.surface).toBeNull();
+    expect(current.backdrop).toEqual({ id: 'plaster', color: '#c07a5e' });
+    current = history.undo(current)!;
+    expect(current.backdrop).toEqual({ id: 'plaster', color: '#e6dfd2' });
+    current = history.undo(current)!;
+    expect(current.backdrop).toBeNull();
+    expect(sceneValuesEqual(current, start)).toBe(true);
+    expect(history.canUndo).toBe(false);
+    // Снимок в истории не зависит от последующего изменения исходного объекта.
+    const history2 = new SceneHistory();
+    const first = withBackdrop(createDefaultState(), 'curtain');
+    history2.commit(first, withSubject(first, 'david'));
+    first.backdrop!.color = '#000000';
+    first.backdrop = null;
+    expect(history2.undo(withSubject(first, 'david'))!.backdrop).toEqual({
+      id: 'curtain',
+      color: '#e2d8c4',
+    });
   });
 
   it('hasRotated не откатывается: подсказка первого поворота не возвращается после отмены', () => {

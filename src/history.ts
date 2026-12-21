@@ -9,8 +9,9 @@
  * не попадают.
  *
  * Снимок хранит все параметры сцены, кроме флага hasRotated: поворот головы,
- * масштаб и сдвиг кадра, положение, включение, яркость и цвет обеих ламп, а
- * также выбранная учебная модель (этап 6).
+ * масштаб и сдвиг кадра, положение, включение, яркость и цвет обеих ламп,
+ * выбранная учебная модель (этап 6), а также выбранные фон и поверхность с их
+ * цветами (этап 7).
  * hasRotated не откатывается: подсказка первого поворота не должна возвращаться
  * после отмены (правило этапа 1). История живёт в памяти; после перезагрузки
  * она пуста, а сама сцена восстанавливается из localStorage как обычно.
@@ -37,6 +38,8 @@ function cloneSceneValues(state: SceneValues): SceneValues {
     primaryLight: { ...state.primaryLight },
     secondLight: state.secondLight ? { ...state.secondLight } : null,
     subject: state.subject,
+    backdrop: state.backdrop ? { ...state.backdrop } : null,
+    surface: state.surface ? { ...state.surface } : null,
   };
 }
 
@@ -46,6 +49,14 @@ export function sceneValues(state: SceneState): SceneValues {
 
 function lightsEqual(a: SceneValues['primaryLight'], b: SceneValues['primaryLight']): boolean {
   return a.enabled === b.enabled && a.intensity === b.intensity && a.color === b.color;
+}
+
+function choicesEqual(
+  a: { id: string; color: string } | null,
+  b: { id: string; color: string } | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.id === b.id && a.color === b.color;
 }
 
 export function valuesEqual(a: SceneValues, b: SceneValues): boolean {
@@ -59,6 +70,8 @@ export function valuesEqual(a: SceneValues, b: SceneValues): boolean {
     a.azimuth !== b.azimuth ||
     a.elevation !== b.elevation ||
     a.subject !== b.subject ||
+    !choicesEqual(a.backdrop, b.backdrop) ||
+    !choicesEqual(a.surface, b.surface) ||
     !lightsEqual(a.primaryLight, b.primaryLight)
   ) {
     return false;

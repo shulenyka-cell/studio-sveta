@@ -63,6 +63,8 @@ import {
   type PhotoRatioId,
 } from './photoExport';
 import { StudioScene, type SceneErrorKind } from './renderer';
+import { ScenePanel } from './scenePanel';
+import { getBackdrop, getSurface } from './environment';
 import { getSubject, isSubjectId, type SubjectId } from './subjects';
 import {
   getBrowserStorage,
@@ -97,13 +99,25 @@ const SAVE_NOTICE_MS = 3600;
  * Вернуться к прежнему порогу 4,0 нельзя: куб (≈ 4,28) оказался бы выше границы.
  */
 const SILHOUETTE_TOP = 4.6;
+/**
+ * Самая низкая опора среди восьми моделей в системе pivot (Давид, −4.39).
+ * Нужна, чтобы в нижней раскладке ограничить высоту панели «Сцена»: её верх
+ * не поднимается выше силуэта модели, а длинные вкладки прокручиваются внутри.
+ */
+const SILHOUETTE_BOTTOM = -4.39;
+/**
+ * Наибольший подъём pivot при наклоне ±24° на активной поверхности (куб:
+ * ≈ 1.53). Учитывается в верхнем отступе кадра только когда поверхность
+ * выбрана; без неё прежний расчёт и кадр не меняются.
+ */
+const MAX_ENV_LIFT = 1.55;
 
 const DRAWING_MODE_CANVAS_LABEL =
   'Объёмная гипсовая модель. Режим для рисования: кадр заблокирован. Нажмите «Вернуться», чтобы возобновить управление.';
 
 const LIVE_UNDO = 'Изменение отменено';
 
-type OperationSource = LightOperationKind | 'canvas' | 'animation';
+type OperationSource = LightOperationKind | 'canvas' | 'animation' | 'picker';
 /** Какая панель открыта сейчас: «Свет» или «Модель». Одновременно только одна. */
 type PanelKind = 'light' | 'model';
 
@@ -157,6 +171,7 @@ const storage: StateStorage | null = getBrowserStorage();
 let state: SceneState = loadSceneState(storage);
 let scene: StudioScene | null = null;
 let lightPanel: LightPanel | null = null;
+let scenePanel: ScenePanel | null = null;
 let gestures: SceneGesturesHandle | null = null;
 /** Какая лампа выбрана для настройки. Только интерфейс: не история и не localStorage. */
 let activeLamp: LampSlot = 'primary';
@@ -278,8 +293,15 @@ function syncSubjectUi(): void {
   for (const card of modelCards) {
     card.setAttribute('aria-pressed', card.dataset.subject === state.subject ? 'true' : 'false');
   }
-  modelTrigger.setAttribute('aria-label', `Модель: ${subject.name}. Выбрать голову, куб или шар`);
+  const backdropName = state.backdrop ? `фон — ${getBackdrop(state.backdrop.id).name}` : 'без фона';
+  const surfaceName = state.surface ? `поверхность — ${getSurface(state.surface.id).name}` : 'без поверхности';
+  modelTrigger.setAttribute(
+    'aria-label',
+    `Сцена: ${subject.name}, ${backdropName}, ${surfaceName}. Выбрать модель, фон и поверхность`,
+  );
   modelPanel.dataset.subject = state.subject;
+  modelPanel.dataset.activeBackdrop = state.backdrop?.id ?? 'none';
+  modelPanel.dataset.activeSurface = state.surface?.id ?? 'none';
 }
 
 /* ------------------------------------------------------------------ */
@@ -527,6 +549,7 @@ function showFatal(kind: SceneErrorKind): void {
   // Бег лампы не должен пережить фатальную ошибку: останавливаем и фиксируем
   // накопленный шаг истории (если он есть), затем гасим всё остальное.
   stopLightAnimation();
+  scenePanel?.endAllPickers();
   fatalShown = true;
   ready = false;
   pendingSave = null;
@@ -561,6 +584,7 @@ function markReady(): void {
   app.dataset.ready = 'true';
   scene?.apply(state);
   syncSubjectUi();
+  scenePanel?.sync(state);
   renderUi();
   updateUndoHistoryUi();
   refreshLayout();
@@ -656,13 +680,16 @@ function undoLast(): void {
     updateUndoHistoryUi();
     return;
   }
+  const hadSurface = state.surface !== null;
   state = previous;
   if (activeLamp === 'second' && !state.secondLight) activeLamp = 'primary';
   if (activeSources.size > 0) operationBase = state;
   // Синхронно: 3D-сцена, панель (точка лампы, ползунок, aria), кнопка и localStorage.
   scene?.apply(state);
   lightPanel?.sync(state, activeLamp);
+  scenePanel?.sync(state);
   syncSubjectUi();
+  if (hadSurface !== (state.surface !== null)) refreshLayout();
   if (saveTimer !== null) {
     window.clearTimeout(saveTimer);
     saveTimer = null;
@@ -687,14 +714,18 @@ function computeTopReserve(width: number, height: number, controlsBottom: number
   if (!(controlsBottom > 0)) return 0;
   const layout = layoutInfo(width, height);
   const base = computeFrame(width, height, 1, 0);
-  const headTop = base.centerY - SILHOUETTE_TOP * base.pxPerUnit;
+  // На активной поверхности наклон поднимает модель (supportLift) — в тесных
+  // раскладках с крупным текстом закладываем максимальный подъём, чтобы
+  // кнопки не коснулись макушки. Без поверхности формула прежняя.
+  const silhouetteTop = SILHOUETTE_TOP + (state.surface !== null ? MAX_ENV_LIFT : 0);
+  const headTop = base.centerY - silhouetteTop * base.pxPerUnit;
   const desired = controlsBottom + 12;
   if (headTop >= desired) return 0;
   let reserve = Math.max(0, desired - headTop);
   const maxReserve = Math.max(0, height - layout.reserveBottom - 140);
   for (let i = 0; i < 14; i += 1) {
     const frame = computeFrame(width, height, 1, reserve);
-    const top = frame.centerY - SILHOUETTE_TOP * frame.pxPerUnit;
+    const top = frame.centerY - silhouetteTop * frame.pxPerUnit;
     if (top >= desired) return Math.ceil(reserve);
     reserve += (desired - top) * 1.2;
     if (reserve >= maxReserve) return Math.floor(maxReserve);
@@ -739,6 +770,18 @@ function refreshLayout(): void {
   }
   scene?.setTopReserve(reserveTop);
   app.style.setProperty('--reserve-top', `${reserveTop}px`);
+
+  // Верхняя граница высоты панели «Сцена» в нижней раскладке: панель не должна
+  // наезжать на модель (её нижняя точка — самая низкая опора моделей). Высота
+  // пересчитывается при смене reserveTop/раскладки; длинный контент вкладок
+  // прокручивается внутри панели.
+  if (layout.mode === 'bottom') {
+    const baseFrame = computeFrame(width, height, 1, reserveTop);
+    const silhouetteBottom =
+      height / 2 - (SILHOUETTE_BOTTOM - baseFrame.cameraY) * baseFrame.pxPerUnit;
+    const panelMax = Math.max(160, Math.floor(height - 12 - silhouetteBottom - 4));
+    app.style.setProperty('--scene-panel-max', `${panelMax}px`);
+  }
 
   // Светлое пятно фона следует за центром свободной области, где стоит голова.
   // Всё это не зависит от открытой панели: при её появлении фон не меняется.
@@ -856,10 +899,13 @@ function onPanelChange(next: SceneState, source: 'panel' | 'animation' = 'panel'
   // Дискретное изменение (клавиатура, ввод без pointerdown) — отдельный шаг:
   // незакрытая серия колеса должна попасть в историю раньше него.
   if (activeSources.size === 0) flushWheelGroup();
+  const envPresenceChanged = (before.surface !== null) !== (next.surface !== null);
   state = next;
   scene?.apply(state);
   lightPanel?.sync(state, activeLamp);
+  scenePanel?.sync(state);
   syncSubjectUi();
+  if (envPresenceChanged) refreshLayout();
   scheduleSave();
   if (activeSources.size === 0) commitOperation(before, state);
 }
@@ -979,6 +1025,7 @@ function openPanelKind(kind: PanelKind): void {
   openedPanel = kind;
   renderUi();
   lightPanel?.sync(state, activeLamp);
+  scenePanel?.sync(state);
   syncSubjectUi();
   // Передаём фокус самой панели (не сцене): кадр и свет при этом не меняются.
   (kind === 'model' ? modelPanel : panel).focus({ preventScroll: true });
@@ -988,6 +1035,7 @@ function closePanel(returnFocus = true): void {
   if (!panelOpen) return;
   // «Готово»/Escape закрывают панель — анимация не должна идти без неё.
   if (lightAnimation) stopLightAnimation();
+  scenePanel?.endAllPickers();
   const closed = openedPanel;
   panelOpen = false;
   renderUi();
@@ -1012,6 +1060,7 @@ function chooseSubject(id: SubjectId): void {
 
 function enterDrawingMode(): void {
   if (!ready || fatalShown || drawingMode.active) return;
+  scenePanel?.endAllPickers();
   // Бег лампы — часть обычного режима: вход в «Для рисования» останавливает
   // его (накопленный шаг истории фиксируется), а сами учебные маркеры
   // источников скрываются, чтобы кадр для рисования остался без aids.
@@ -1046,6 +1095,7 @@ function exitDrawingMode(): void {
   operationBase = null;
   renderUi();
   lightPanel?.sync(state, activeLamp);
+  scenePanel?.sync(state);
   refreshLayout();
   if (panelOpen) (openedPanel === 'model' ? modelPanel : panel).focus({ preventScroll: true });
   else if (ready && !fatalShown) drawingStart.focus({ preventScroll: true });
@@ -1163,6 +1213,18 @@ function boot(): void {
     onClose: () => closePanel(),
   });
   lightPanel.sync(state, activeLamp);
+
+  scenePanel = new ScenePanel(modelPanel, state, {
+    getState: () => state,
+    onChange: (next, message) => {
+      onPanelChange(next);
+      if (message) announce(message);
+    },
+    onOperationStart: (kind) => beginContinuous(kind),
+    onOperationEnd: (kind) => endContinuous(kind),
+    onClose: () => closePanel(),
+  });
+  scenePanel.sync(state);
   syncSubjectUi();
 
   gestures = attachSceneGestures(canvas, {
