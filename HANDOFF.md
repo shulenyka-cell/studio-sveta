@@ -1,8 +1,81 @@
-# HANDOFF: «Студия света» — этапы 6–7 (этап 6 «Учебные модели»: fix1–fix5; 21.12.2026 по просьбе художника убраны «Портрет модели» и «Илья» — актуальная линейка из 6 моделей; этап 7 — фон и поверхность, ветка `feature/backdrop-surface`, 21.12.2026)
+# HANDOFF: «Студия света» — этапы 6–7: шесть учебных моделей, фон и поверхность, три источника света (версия состояния 6, 21.12.2026)
 
 Передача следующей сессии. Полные подробности — в `README.md`, `ПРОГРЕСС.md`, `CREDITS.md`.
 
-## 0. Этап 7 — фон и поверхность (21.12.2026, ветка `feature/backdrop-surface`)
+## 0. Итог объединения (21.12.2026, `main`)
+
+**Ветка `main` собрана из трёх линий работ:**
+
+- удаление «Портрета модели» и «Ильи» — `fe8f1c0`, уже в `main` (`11b78dd` через `40cdd37`):
+  шесть моделей (`houdon`, `david`, `female_anatomy`, `male_anatomy`, `cube`, `sphere`),
+  `LEGACY_SUBJECT_ALIASES` (`aphrodite`/`faustina`/`model_woman` → `female_anatomy`, `ilya` →
+  `male_anatomy`), удалены 4 файла моделей/миниатюр;
+- `feature/backdrop-surface` (`89bdc61`) влита merge-коммитом **`3de04ac`**: 9 фонов, 8 столешниц,
+  3 постамента, PBR-фактуры, циклорама/складки/посадочные поверхности, отражённый свет
+  окружения, панель **«Сцена»** с вкладками **«Модель / Фон / Поверхность»**;
+- `feature/light-types-rgb-third-source` (`7848ecc`, `d4df569`) влита merge-коммитом **`a5384f5`**:
+  третья независимая лампа (`thirdLight`), произвольный RGB-цвет каждой лампы (`#rrggbb` +
+  пресеты), тип света (`window|sun|bulb|spot`), насадка (`none|octabox|softbox|beauty`),
+  `src/lightTypes.ts` / `resolveLampOptics` (пара `window`+`none` точно равна прежним `LOOK`),
+  третий `SpotLight`, третий маркер и два «других» кружка на схеме.
+
+**Ключевое решение при слиянии — `STATE_VERSION = 6`.** Обе ветки независимо подняли версию до 5,
+но их снимки v5 несовместимы: у ветки света есть `thirdLight` и лампы с `type`/`modifier`/hex,
+но нет `backdrop`/`surface`; у ветки фона есть `backdrop`/`surface`, но старые две лампы без
+`type`/`modifier` и нет `thirdLight`. В `src/state.ts`:
+
+- `STATE_VERSION = 6`; актуальный снимок содержит три лампы, `subject`, `backdrop`, `surface`;
+- `migrateVersion5` распознаёт форму по составу ключей: снимок ветки света (`thirdLight` без
+  `backdrop`/`surface`) → v6 с `backdrop: null`, `surface: null`; снимок ветки фона (`backdrop` и
+  `surface` без `thirdLight`, цвета ламп только пресеты) → v6 с `type: 'window'`,
+  `modifier: 'none'` у старых ламп и `thirdLight: null`; смешанные/неполные v5 отклоняются;
+- `migrateVersion1..4` → v6: прежние поля сохраняются, лампам добавляются `type: 'window'`,
+  `modifier: 'none'`, `thirdLight: null`, `backdrop: null`, `surface: null`; цвет до v5 — только
+  пресет; `aphrodite`/`faustina`/`model_woman`/`ilya` нормализуются в актуальные анатомические id;
+- `src/history.ts` клонирует и сравнивает три лампы (включая `type`, `modifier`, hex) и
+  `backdrop`/`surface`;
+- семантический проход: `src/renderer.ts` `applyEnvBounce` теперь учитывает и третью лампу, а цвет
+  каждой лампы для отражённого света берёт через `lightColorCss` (поэтому произвольный RGB
+  работает и на окружении, а не только на гипсе); `applyLightAndPose` применяет третью лампу,
+  затем `applyEnvBounce()` и маркеры; `dispose` освобождает `thirdSpot` и окружение.
+
+**Проверки в этой сессии (воркер, `studio-sveta`, код `a5384f5`):**
+
+- `vitest` через sandbox-конфиг: **432/432 теста, 15 файлов** — зелёные; добавлены тесты миграции
+  обеих форм v5 (включая отказ смешанным/битым снимкам), шестимодельные алиасы и история;
+- `tsc --noEmit` — exit 0; `node --check tests/e2e.mjs` — exit 0;
+- production-совместимая сборка Vite в `dist/` выполнена sandbox-safe конфигом
+  `.tmp\worker\vite.build.config.mjs` (вне репозитория; без esbuild, поэтому бандл не минифицирован:
+  `index.html` ~35 КБ, JS ~1.95 МБ, CSS ~68 КБ). Канонический `pnpm build` в этой песочнице
+  падает на `esbuild spawn EPERM` — это ограничение песочницы, не кода (ранее канонический
+  `pnpm build` на `main` проходил);
+- HTTP-гейт кандидата (`http://192.168.2.121:4217/`, preview из `dist` текущего `main`): `/` — 200;
+  в отданном HTML ровно 6 `model-name`, нет «Илья»/«Портрет модели», есть «Сцена», «Фон»,
+  «Поверхность», `lamp-state-3`, «Тип света», «Насадка»; `/models/houdon_blockin.glb` — 200
+  `model/gltf-binary`; `/models/ilya.glb`, `/models/model_woman.glb`, `/ui/models/ilya.png`,
+  `/ui/models/model_woman.png` не отдаются как файлы (Vite preview возвращает HTML-заглушку
+  `text/html`; E2E считает такой ответ отсутствием файла наряду с 404);
+- **полный браузерный E2E не выполнен**: запуск Edge из песочницы воркера и ведущего падает
+  `browserType.launch: spawn EPERM`; прямой запуск `msedge.exe` — `Отказано в доступе` на
+  crashpad/mojo. E2E-ожидания в `tests/e2e.mjs` обновлены под версию 6, 68 контролов, шесть
+  моделей, слияние секций 17 (фон/поверхность) и 18 (свет), но фактический браузерный прогон
+  остаётся за машиной с полноценным доступом к Edge. Реальный iPad также не проверялся.
+
+**Состояние сервера на момент передачи.** Порты 4173 (PID 15532), 4187 (PID 2068) и 4193
+(PID 16236) заняты старыми процессами, невидимыми/неубиваемыми из песочницы (`Stop-Process` →
+«процесс не найден»); 4187 до перезапуска раздаёт устаревшую сборку. Кандидат на 4217 поднят
+воркером из `dist` текущего `main`. Чтобы выдать художнику всё по ссылке `http://192.168.2.121:4187/`,
+нужно остановить старый процесс на 4187 и запустить preview из `studio-sveta`:
+
+```powershell
+cd C:\Users\user\Documents\deepseek-harness\default-workspace\studio-sveta
+& $node .\node_modules\vite\bin\vite.js preview --host 0.0.0.0 --port 4187 --strictPort
+```
+
+После этого повторить HTTP-гейт уже на 4187 (в HTML должны быть `lamp-state-3`, «Тип света»,
+«Насадка» и шесть карточек; старый 4187 их не содержит).
+
+## 0а. История ветки `feature/backdrop-surface` (21.12.2026; влита в `main` коммитом `3de04ac`)
 
 Работа велась в отдельном worktree `.worktrees\studio-sveta-backdrop-surface` (HEAD `b503e7f`);
 commit/merge/push не делались. Основной каталог `studio-sveta` не менялся.
