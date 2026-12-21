@@ -3530,6 +3530,141 @@ async function sectionLightControls(shared) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 16. Анимация света (fix5)                                           */
+/* ------------------------------------------------------------------ */
+
+async function sectionLightAnimation() {
+  const section = '16. Анимация света (fix5)';
+  // Свежая сессия без seed: localStorage пуст, пока первое действие не сохранит
+  // снимок (readState → null до первой отложенной записи). Стартовый азимут —
+  // исходный 322° из DEFAULTS (src/state.ts).
+  await withSession({ viewport: PORTRAIT }, async ({ page }) => {
+    const animationPressed = () => page.locator('#light-animation').getAttribute('aria-pressed');
+    const whitePressed = () => page.locator('#color-white').getAttribute('aria-pressed');
+    // announce() очищает live-регион сразу и выставляет текст через setTimeout(30 мс),
+    // поэтому после каждого действия статус перечитывается заново, а не кэшируется.
+    const settleAnnounce = () => page.waitForTimeout(120);
+    // Ограниченный опрос сохранения: до первого тика readState отдаёт null, затем
+    // отложенная запись (140 мс) пишет сдвинутый азимут. Бюджет 32 × 300 мс ≈ 9,6 с.
+    // Скорость 15°/с по секундомеру здесь не проверяется (rAF на SwiftShader
+    // нестабилен по времени) — правило шага покрыто tests/lightAnimation.test.ts.
+    const waitAzimuthMoved = async (label) => {
+      let saved = await readStateAfterSave(page, 300);
+      let polls = 1;
+      while (polls < 32 && (saved === null || saved.azimuth === 322)) {
+        saved = await readStateAfterSave(page, 300);
+        polls += 1;
+      }
+      check(saved !== null && saved.azimuth !== 322, `${label}: сохранённый азимут отличается от исходных 322°`, {
+        polls,
+        azimuth: saved === null ? null : saved.azimuth,
+      });
+      return { saved, polls };
+    };
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await waitPanelOpaque(page);
+    const opened = await domInfo(page);
+    check(opened.app.panelKind === 'light', 'открыта панель «Свет» (data-panel-kind="light")', { panelKind: opened.app.panelKind });
+
+    /* --- а. До запуска «Анимация» отпущена --- */
+    const initialPressed = await animationPressed();
+    check(initialPressed === 'false', 'до запуска «Анимация» отпущена (aria-pressed="false")', { pressed: initialPressed });
+
+    /* --- б. Запуск: кнопка нажата, включение озвучено --- */
+    await page.locator('#light-animation').tap();
+    await settleAnnounce();
+    const started = await domInfo(page);
+    const startedPressed = await animationPressed();
+    check(startedPressed === 'true', 'после нажатия «Анимация» нажата (aria-pressed="true")', { pressed: startedPressed });
+    check(started.attrs.liveStatus.includes('Анимация света включена: лампа обходит модель по кругу.'), 'включение анимации озвучено', {
+      live: started.attrs.liveStatus,
+    });
+
+    /* --- в. Лампа идёт: сохранённый азимут уходит от 322° --- */
+    const firstRun = await waitAzimuthMoved('первый запуск «Анимация»');
+
+    /* --- г. Нажатие на уже выбранный «Белый» останавливает бег, не меняя цвет --- */
+    await page.locator('#color-white').tap();
+    await settleAnnounce();
+    const stopped = await domInfo(page);
+    const stoppedPressed = await animationPressed();
+    const whiteStillPressed = await whitePressed();
+    check(stoppedPressed === 'false', 'ручной выбор уже выбранного цвета отпускает «Анимацию» (aria-pressed="false")', { pressed: stoppedPressed });
+    check(stopped.attrs.liveStatus === 'Анимация света остановлена.', 'остановка анимации озвучена', { live: stopped.attrs.liveStatus });
+    check(whiteStillPressed === 'true', '«Белый» остаётся выбранным цветом (aria-pressed="true" у #color-white)', { pressed: whiteStillPressed });
+    const settledA = await readStateAfterSave(page, 400);
+    const settledB = await readStateAfterSave(page, 400);
+    const settledAzimuthA = settledA?.azimuth ?? null;
+    const settledAzimuthB = settledB?.azimuth ?? null;
+    assertNear(settledAzimuthB, settledAzimuthA, 0.01, 'после остановки сохранённый азимут не меняется (два замера с разницей ≈400 мс)');
+
+    /* --- д. Одна «Отменить» возвращает азимут 322° и белый цвет --- */
+    await page.locator('#undo').tap();
+    const afterColorUndo = await readStateAfterSave(page, 340);
+    const colorUndoAzimuth = afterColorUndo?.azimuth ?? null;
+    const colorUndoColor = afterColorUndo?.primaryLight.color ?? null;
+    check(colorUndoAzimuth === 322, 'после остановки ручным выбором цвета одна «Отменить» возвращает сохранённый азимут 322°', {
+      azimuth: colorUndoAzimuth,
+    });
+    check(colorUndoColor === 'white', 'после отмены цвет ключевой лампы остаётся white', { color: colorUndoColor });
+
+    /* --- е. «Готово» во время бега останавливает его; «Отменить» возвращает 322° --- */
+    await page.locator('#light-animation').tap();
+    await settleAnnounce();
+    const secondRunPressed = await animationPressed();
+    check(secondRunPressed === 'true', 'повторный запуск: «Анимация» снова нажата', { pressed: secondRunPressed });
+    const secondRun = await waitAzimuthMoved('повторный запуск «Анимация»');
+    await page.locator('#light-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await settleAnnounce();
+    const afterDone = await domInfo(page);
+    const donePressed = await animationPressed();
+    check(donePressed === 'false', '«Готово» во время бега отпускает «Анимацию» (aria-pressed="false")', { pressed: donePressed });
+    check(afterDone.attrs.liveStatus === 'Анимация света остановлена.', 'остановка через «Готово» озвучена', { live: afterDone.attrs.liveStatus });
+    await page.locator('#undo').tap();
+    const afterDoneUndo = await readStateAfterSave(page, 340);
+    const doneUndoAzimuth = afterDoneUndo?.azimuth ?? null;
+    check(doneUndoAzimuth === 322, 'после «Готово» одна «Отменить» возвращает сохранённый азимут 322°', { azimuth: doneUndoAzimuth });
+
+    /* --- ж. Вход в «Для рисования» с клавиатуры останавливает бег; после возврата «Отменить» возвращает 322° --- */
+    await page.locator('#light-trigger').tap();
+    await page.waitForSelector('#app[data-panel="open"]');
+    await waitPanelOpaque(page);
+    await page.locator('#light-animation').tap();
+    await settleAnnounce();
+    const thirdRunPressed = await animationPressed();
+    check(thirdRunPressed === 'true', 'третий запуск: «Анимация» снова нажата', { pressed: thirdRunPressed });
+    const thirdRun = await waitAzimuthMoved('запуск перед «Для рисования»');
+    await page.locator('#drawing-start').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await settleAnnounce();
+    const drawingPressed = await animationPressed();
+    check(drawingPressed === 'false', 'Enter на «Для рисования» во время бега отпускает «Анимацию» (aria-pressed="false")', { pressed: drawingPressed });
+    // В режиме рисования «Отменить» скрыта и undoLast не работает (drawingMode.active),
+    // поэтому сначала возвращаемся кнопкой «Вернуться», и только затем отменяем шаг бега.
+    await returnFromDrawing(page);
+    await page.waitForTimeout(320);
+    await page.locator('#undo').tap();
+    const afterDrawingUndo = await readStateAfterSave(page, 340);
+    const drawingUndoAzimuth = afterDrawingUndo?.azimuth ?? null;
+    check(drawingUndoAzimuth === 322, 'после «Для рисования» одна «Отменить» возвращает сохранённый азимут 322°', { azimuth: drawingUndoAzimuth });
+
+    serialize(section, {
+      initialPressed,
+      started: { pressed: startedPressed, live: started.attrs.liveStatus },
+      firstRun: { polls: firstRun.polls, azimuth: firstRun.saved?.azimuth ?? null },
+      stoppedByColor: { pressed: stoppedPressed, live: stopped.attrs.liveStatus, whitePressed: whiteStillPressed, azimuths: [settledAzimuthA, settledAzimuthB] },
+      undoAfterColor: { azimuth: colorUndoAzimuth, color: colorUndoColor },
+      done: { pressed: donePressed, live: afterDone.attrs.liveStatus, azimuthBeforeUndo: secondRun.saved?.azimuth ?? null, undoAzimuth: doneUndoAzimuth },
+      drawing: { pressed: drawingPressed, azimuthBeforeUndo: thirdRun.saved?.azimuth ?? null, undoAzimuth: drawingUndoAzimuth },
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* 6. Повреждённое и недоступное хранилище                              */
 /* ------------------------------------------------------------------ */
 
@@ -8136,6 +8271,7 @@ async function main() {
     ['13. Второй источник (этап 4)', sectionSecondLight],
     ['14. Поворот после работы со светом', sectionRotationAfterLight],
     ['15. Выбор модели (этап 6)', sectionModelChoice],
+    ['16. Анимация света (fix5)', sectionLightAnimation],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')

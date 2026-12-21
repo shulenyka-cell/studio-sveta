@@ -124,6 +124,17 @@
   `reflexRise`/`reflexRisePct` и скриншоты маркеров НЕ выполнялись (Edge в песочнице воркера
   не стартует); журнал и метрики в `tests-artifacts/` пока относятся к fix4-fix1. После
   мерджа fix5 в `dist` этой сессии собрана актуальная сборка.
+- **fix5-followup (21.12.2026): E2E-раздел 16 и перепроверка в песочнице.** В `tests/e2e.mjs`
+  добавлен раздел «16. Анимация света (fix5)» (`sectionLightAnimation`, строка в `allSections`
+  сразу после раздела 15; подробности — §3г). В песочнице без браузера перепроверено:
+  `pnpm exec tsc --noEmit` — код 0; строгий `tsc --noEmit` по всем 10 файлам
+  `tests/*.test.ts` — код 0; `node --check tests/e2e.mjs` — код 0; Node-24 type-stripping
+  проба (`nextAzimuth`, `lampMarkers`, `validateState`) — exit 0, все утверждения прошли;
+  статически в `index.html` и `dist/index.html` по 37 элементов управления (тот же набор,
+  что ждёт E2E), id и тексты озвучки нового раздела на месте, мёртвого селектора
+  `data-panel="light"` нет. **Полный браузерный E2E, `pnpm test`, `pnpm build` в этой
+  перепроверке по-прежнему НЕ выполнялись** (piped-spawn `EPERM`); команды для машины
+  художника — §3г. `src/`, `public/`, `dist/` не менялись, сборка не пересобиралась.
 - **Артефакты и архив:** `tests-artifacts/stage7-people-<id>-{1920x1080,1640x2360}.png` — 16
   контрольных кадров; `.tmp-fix-heads/people-clean/` — clean-кадры. Актуальный архив —
   `tests-artifacts/stage7-people-fix1.zip` (71 641 179 Б, SHA-256
@@ -500,6 +511,88 @@ worktree `studio-sveta-light`, влита в `main`.
 6. Нажать «Для рисования»: **маркеров и анимации нет**, кадр модели не меняется после
    входа; после «Вернуться» маркеры снова на месте. «В Фото» → любой формат → в снимке
    **нет цветных шариков**.
+
+### fix5-followup: E2E-раздел 16 для анимации света и перепроверка в песочнице (21.12.2026)
+
+- **Добавлено в `tests/e2e.mjs` (в браузере не прогонялось):** раздел **«16. Анимация света
+  (fix5)»** (`async function sectionLightAnimation()` после `sectionLightControls`; в
+  `allSections` строка `['16. Анимация света (fix5)', sectionLightAnimation]` сразу после
+  раздела 15 — числовой префикс сохраняет фильтр `E2E_ONLY`). Прежние разделы, пороги и
+  порядок не тронуты (diff — только вставки). Сценарий в свежей портретной сессии 820×1180
+  без seed (`localStorage` пуст, `readState` → `null` до первого сохранения):
+  - открытие панели «Свет»: `#light-trigger` → `#app[data-panel="open"]` → `waitPanelOpaque`;
+    `data-panel` бывает только `open`/`closed`, вид панели проверяется как
+    `app.panelKind === 'light'` (`data-panel-kind`), селектора `data-panel="light"` нет;
+  - (а) до запуска `#light-animation` имеет `aria-pressed="false"`;
+  - (б) после нажатия — `aria-pressed="true"`, live-статус содержит «Анимация света включена:
+    лампа обходит модель по кругу.»;
+  - (в) ограниченный опрос `readStateAfterSave` (до 32 × 300 мс ≈ 9,6 с; условие продолжения
+    `state === null || state.azimuth === 322`) до сохранённого азимута, отличного от 322°;
+    без секундомера на 15°/с (правило шага — в `tests/lightAnimation.test.ts`);
+  - (г) нажатие на уже выбранный `#color-white` останавливает бег: `#light-animation` →
+    `aria-pressed="false"`, live-статус «Анимация света остановлена.», сам `#color-white`
+    остаётся `"true"`; два замера сохранения с разницей ≈400 мс дают одинаковый азимут
+    (допуск 0,01);
+  - (д) одна «Отменить» (`#undo` видима при открытой панели) возвращает сохранённый азимут
+    ровно 322° и цвет ключевой лампы `white`;
+  - (е) повторный запуск → «Готово» (`#light-done`) отпускает кнопку и озвучивает остановку,
+    «Отменить» → сохранённый азимут 322°;
+  - (ж) третий запуск (панель открывается заново через `#light-trigger`) → Enter на
+    `#drawing-start` останавливает бег (`aria-pressed="false"`), затем `returnFromDrawing`
+    (в режиме рисования только `#drawing-return`, `#undo` скрыта, `undoLast` выходит по
+    `drawingMode.active`) и «Отменить» → 322°.
+  Live-статус (`announce()` выставляет текст через `setTimeout(30 мс)`) перечитывается
+  `domInfo` после каждого действия, а не кэшируется. По коду раздел добавляет 21 проверку
+  (20 в сценарии + 1 «в консоли и сети нет ошибок» из `withSession`); фактическое число
+  проверок в браузере не измерялось.
+- **Перепроверено в песочнице (21.12.2026, без браузера):**
+  - `pnpm exec tsc --noEmit` — exit 0;
+  - строгий `tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --lib
+    ES2022,DOM,DOM.Iterable --strict --noUnusedLocals --noUnusedParameters
+    --noFallthroughCasesInSwitch --skipLibCheck --isolatedModules --types node` по всем 10
+    файлам `tests/*.test.ts` — exit 0;
+  - `node --check tests/e2e.mjs` — exit 0;
+  - Node-24 type-stripping проба (ESM-хук `registerHooks` дописывает `.ts` относительным
+    импортам; скрипты — в игнорируемом `.tmp/e2e16-verify/`) на `src/lightAnimation.ts`,
+    `src/state.ts`, `src/lampVisuals.ts` — exit 0: `nextAzimuth(300,1000)=303.75`,
+    `nextAzimuth(359.9,1000)=3.65` (в пределах 1e-9), `nextAzimuth(10,-50)=10`,
+    `nextAzimuth(10,99999)=13.75`; `lampMarkers` с `withLightEnabled(s,'primary',false)` →
+    `key:false, second:true, bounce:false`, с выключенной второй лампой →
+    `key:true, second:false, bounce:true`; `validateState` на форме `legacyAphroditeSeed`
+    (`subject:'aphrodite'` и `'faustina'`) → `subject:'model_woman'` (свет, поза и кадр
+    сохранены), неизвестный id → `null`;
+  - статическая согласованность (`.tmp/e2e16-verify/`): по runtime-селектору `domInfo`
+    (`button, input, [role="slider"], a, select, textarea`) в `index.html` и `dist/index.html`
+    по **37** элементов (34 `<button>` + 2 `<input>` + `<svg id="orbit" role="slider">`);
+    id `#light-animation`, `#color-white`, `#light-trigger`, `#light-done`, `#undo`,
+    `#drawing-start` — по одному вхождению в обеих разметках; начальные `aria-pressed`
+    (`#light-animation` `"false"`, `#color-white` `"true"`) и тексты озвучки совпадают с
+    `src/main.ts`; `data-panel="light"` в `tests/e2e.mjs` отсутствует (HEAD и рабочее дерево);
+    `allSections` — 16 разделов в порядке 1…16; в `dist` JS-бандл
+    `assets/index-DRxHqbjW.js` содержит логику и тексты анимации света.
+- **НЕ выполнялось (причина):** полный браузерный `node tests/e2e.mjs`, `pnpm test` (vitest) и
+  `pnpm build` (vite) — в песочнице дочерний процесс с piped stdio падает с `EPERM`
+  (`spawnSync(..., {stdio:'pipe'})` → `EPERM`, `stdio:'inherit'` → 0; esbuild запускает
+  сервис с `stdio: ["pipe","pipe","inherit"]` в
+  `node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/lib/main.js:2272`). Поэтому раздел 16
+  в браузере не прогонялся, итоговое число проверок E2E для fix5 не измерено, `reflexRise` /
+  `reflexRisePct` и скриншоты маркеров после 0.30 по-прежнему не перемерялись. Затронуты
+  только `tests/e2e.mjs`, `ПРОГРЕСС.md`, `README.md`, `HANDOFF.md`; `src/`, `public/`, `dist/`
+  не менялись.
+- **Команды для машины художника / лида (из каталога `studio-sveta`):**
+
+```powershell
+pnpm install          # если зависимости ещё не установлены
+pnpm test             # vitest run: 10 файлов, 267 тестов
+pnpm build            # tsc --noEmit && vite build (обновит dist)
+pnpm preview          # окно 1: http://192.168.2.121:4173/ (порт 4173)
+node tests/e2e.mjs    # окно 2, пока запущен preview: полный браузерный E2E
+```
+
+  Только новый раздел: `$env:E2E_ONLY="16"; node tests/e2e.mjs` (PowerShell) или
+  `set E2E_ONLY=16 && node tests/e2e.mjs` (cmd). Другой адрес preview:
+  `$env:BASE_URL="http://127.0.0.1:4173/"`. Мягкий режим: `$env:E2E_SOFT="1"`. Другой путь к
+  Edge: `$env:EDGE_PATH="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"`.
 
 ## 4. История fix1: возврат детализации голов (19.12.2026, вечер)
 
