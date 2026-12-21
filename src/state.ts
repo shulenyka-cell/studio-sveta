@@ -1,6 +1,12 @@
 /**
  * Состояние сцены «Студии света» и его безопасное сохранение в localStorage.
  *
+ * Версия 5 (этап 7): добавлены выбранные фон и поверхность под моделью —
+ * `backdrop` и `surface` (id из каталога environment.ts + цвет `#rrggbb`).
+ * По умолчанию оба равны null: «Без фона» / «Без поверхности», сцена выглядит
+ * и ведёт себя точно так же, как в версии 4. Снимки версий 1–4 переводятся в
+ * версию 5 с сохранением всех прежних полей; фон и поверхность у них пустые.
+ *
  * Версия 4 (этап 6): съёмная причёска и её переключатель убраны совсем; на
  * голове по умолчанию — обрубовка по Гудону. В состояние добавлена выбранная
  * учебная модель `subject` (шесть моделей: Гудон, Давид, анатомия женщины,
@@ -19,9 +25,18 @@
  */
 
 import { DEFAULT_SUBJECT, isSubjectId, normalizeSubject, type SubjectId } from './subjects';
+import {
+  getBackdrop,
+  getSurface,
+  isBackdropId,
+  isSurfaceId,
+  normalizeHexColor,
+  type BackdropId,
+  type SurfaceId,
+} from './environment';
 
 export const STORAGE_KEY = 'studio-sveta.scene.v1';
-export const STATE_VERSION = 4;
+export const STATE_VERSION = 5;
 
 export const LIMITS = {
   /** Наклон головы вокруг собственной оси X, градусы. */
@@ -137,8 +152,18 @@ export interface SceneState {
   secondLight: SecondLight | null;
   /** Выбранная учебная модель сцены (этап 6). */
   subject: SubjectId;
+  /** Выбранный фон (этап 7); null — «Без фона», прежний серый градиент. */
+  backdrop: EnvironmentChoice<BackdropId> | null;
+  /** Выбранная поверхность под моделью (этап 7); null — «Без поверхности». */
+  surface: EnvironmentChoice<SurfaceId> | null;
   /** Был ли уже первый поворот головы (после него подсказка не возвращается). */
   hasRotated: boolean;
+}
+
+/** Выбор фона или поверхности: идентификатор записи каталога и цвет `#rrggbb`. */
+export interface EnvironmentChoice<Id extends string> {
+  id: Id;
+  color: string;
 }
 
 /** Минимальный контракт хранилища, совместимый с window.localStorage. */
@@ -185,6 +210,8 @@ export function createDefaultState(): SceneState {
     primaryLight: { ...PRIMARY_LIGHT_DEFAULTS },
     secondLight: null,
     subject: DEFAULT_SUBJECT,
+    backdrop: null,
+    surface: null,
     hasRotated: false,
   };
 }
@@ -213,7 +240,10 @@ function readSecondLight(raw: unknown): SecondLight | null {
   };
 }
 
-/** Снимок версии 1 (один белый источник, без второй лампы, сдвига кадра и выбора модели). */
+/**
+ * Снимок версии 1 (один белый источник, без второй лампы, сдвига кадра и выбора
+ * модели) переводится сразу в актуальную версию: фон и поверхность пустые.
+ */
 function migrateVersion1(raw: Record<string, unknown>): SceneState | null {
   if (raw.version !== 1) return null;
   if (
@@ -241,33 +271,75 @@ function migrateVersion1(raw: Record<string, unknown>): SceneState | null {
     primaryLight: { ...PRIMARY_LIGHT_DEFAULTS },
     secondLight: null,
     subject: DEFAULT_SUBJECT,
+    backdrop: null,
+    surface: null,
     hasRotated: raw.hasRotated,
   };
 }
 
 /**
- * Снимок версии 2 (две лампы и сдвиг кадра) переводится в версию 4:
- * проверяем все поля прежней версии, а моделью ставим обрубовку по Гудону.
+ * Снимок версии 2 (две лампы и сдвиг кадра) переводится в актуальную версию:
+ * проверяем все поля прежней версии, моделью ставим обрубовку по Гудону, а фон
+ * и поверхность оставляем пустыми (в версии 2 их не было).
  */
 function migrateVersion2(raw: Record<string, unknown>): SceneState | null {
-  return validateState({ ...raw, version: STATE_VERSION, subject: DEFAULT_SUBJECT });
+  return validateState({
+    ...raw,
+    version: STATE_VERSION,
+    subject: DEFAULT_SUBJECT,
+    backdrop: null,
+    surface: null,
+  });
 }
 
 /**
- * Снимок версии 3 (появилась съёмная причёска) переводится в версию 4:
+ * Снимок версии 3 (появилась съёмная причёска) переводится в актуальную версию:
  * hairVisible из старого снимка отбрасывается, остальные поля проверяются,
- * моделью становится обрубовка.
+ * моделью становится обрубовка, фон и поверхность пустые.
  */
 function migrateVersion3(raw: Record<string, unknown>): SceneState | null {
   if (raw.version !== 3) return null;
-  return validateState({ ...raw, version: STATE_VERSION, subject: DEFAULT_SUBJECT });
+  return validateState({
+    ...raw,
+    version: STATE_VERSION,
+    subject: DEFAULT_SUBJECT,
+    backdrop: null,
+    surface: null,
+  });
 }
 
 /**
- * Строгая проверка снимка текущей версии 4. Любое несоответствие (версия,
- * типы, NaN, бесконечность, выход за диапазон) означает «снимка нет» —
- * вызывающий код возьмёт значения по умолчанию. Углы поворота и азимута
- * нормализуются.
+ * Снимок версии 4 (восемь учебных моделей) переводится в версию 5: все прежние
+ * поля (свет, поза, кадр, модель) проверяются и сохраняются, а фон и
+ * поверхность становятся пустыми — старый снимок выглядит как раньше.
+ */
+function migrateVersion4(raw: Record<string, unknown>): SceneState | null {
+  if (raw.version !== 4) return null;
+  return validateState({ ...raw, version: STATE_VERSION, backdrop: null, surface: null });
+}
+
+/** Читает выбор фона/поверхности из снимка версии 5: только null или {id, color}. */
+function readEnvironmentChoice<Id extends string>(
+  raw: unknown,
+  isId: (value: unknown) => value is Id,
+): EnvironmentChoice<Id> | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  if (!isId(value.id)) return undefined;
+  const color = normalizeHexColor(value.color);
+  if (color === null) return undefined;
+  // Неизвестные поля не мешают, но в состояние попадает только пара id + color.
+  return { id: value.id, color };
+}
+
+/**
+ * Строгая проверка снимка текущей версии 5. Любое несоответствие (версия,
+ * типы, NaN, бесконечность, выход за диапазон, неизвестный id фона или
+ * поверхности, битый цвет) означает «снимка нет» — вызывающий код возьмёт
+ * значения по умолчанию. Углы поворота и азимута нормализуются, цвет фона и
+ * поверхности приводится к нижнему регистру. Свой цвет (не из палитры)
+ * разрешён: палитра — только рекомендации.
  */
 export function validateState(raw: unknown): SceneState | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
@@ -301,6 +373,10 @@ export function validateState(raw: unknown): SceneState | null {
     secondLight = readSecondLight(value.secondLight);
     if (!secondLight) return null;
   }
+  const backdrop = readEnvironmentChoice(value.backdrop, isBackdropId);
+  if (backdrop === undefined) return null;
+  const surface = readEnvironmentChoice(value.surface, isSurfaceId);
+  if (surface === undefined) return null;
   const zoomed = value.zoom > 1;
   return {
     version: STATE_VERSION,
@@ -314,6 +390,8 @@ export function validateState(raw: unknown): SceneState | null {
     primaryLight,
     secondLight,
     subject,
+    backdrop,
+    surface,
     hasRotated: value.hasRotated,
   };
 }
@@ -328,6 +406,7 @@ export function parseSceneState(serialized: string | null): SceneState | null {
     if (version === 1) return migrateVersion1(parsed as Record<string, unknown>);
     if (version === 2) return migrateVersion2(parsed as Record<string, unknown>);
     if (version === 3) return migrateVersion3(parsed as Record<string, unknown>);
+    if (version === 4) return migrateVersion4(parsed as Record<string, unknown>);
     return validateState(parsed);
   } catch {
     return null;
@@ -490,4 +569,40 @@ export function withHasRotated(state: SceneState): SceneState {
 export function withSubject(state: SceneState, subject: SubjectId): SceneState {
   if (!isSubjectId(subject) || subject === state.subject) return state;
   return { ...state, subject };
+}
+
+/**
+ * Выбирает фон. Новый id получает цвет по умолчанию из каталога; повтор того
+ * же id (в том числе со своим цветом) ничего не меняет; null убирает фон.
+ */
+export function withBackdrop(state: SceneState, id: BackdropId | null): SceneState {
+  if (id === null) return state.backdrop === null ? state : { ...state, backdrop: null };
+  if (!isBackdropId(id) || state.backdrop?.id === id) return state;
+  return { ...state, backdrop: { id, color: getBackdrop(id).defaultColor } };
+}
+
+/**
+ * Меняет цвет выбранного фона. Без фона, с битым или повторяющимся цветом
+ * возвращается тот же объект состояния.
+ */
+export function withBackdropColor(state: SceneState, color: string): SceneState {
+  if (state.backdrop === null) return state;
+  const normalized = normalizeHexColor(color);
+  if (normalized === null || normalized === state.backdrop.color) return state;
+  return { ...state, backdrop: { ...state.backdrop, color: normalized } };
+}
+
+/** Выбирает поверхность под моделью (новый id — цвет по умолчанию, повтор — без изменений). */
+export function withSurface(state: SceneState, id: SurfaceId | null): SceneState {
+  if (id === null) return state.surface === null ? state : { ...state, surface: null };
+  if (!isSurfaceId(id) || state.surface?.id === id) return state;
+  return { ...state, surface: { id, color: getSurface(id).defaultColor } };
+}
+
+/** Меняет цвет выбранной поверхности; без поверхности и при ошибке — тот же объект. */
+export function withSurfaceColor(state: SceneState, color: string): SceneState {
+  if (state.surface === null) return state;
+  const normalized = normalizeHexColor(color);
+  if (normalized === null || normalized === state.surface.color) return state;
+  return { ...state, surface: { ...state.surface, color: normalized } };
 }

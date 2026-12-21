@@ -83,13 +83,14 @@
             type="button"
             aria-controls="model-panel"
             aria-expanded="false"
-            aria-label="Модель — выбрать голову, куб или шар"
+            aria-label="Сцена: модель, фон и поверхность"
           >
             <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <circle cx="12" cy="8.1" r="4.1" />
-              <path d="M4.4 20.4c.7-3.7 3.7-5.9 7.6-5.9s6.9 2.2 7.6 5.9" />
+              <path d="M12 3.8 3.8 8.2 12 12.6l8.2-4.4L12 3.8Z" />
+              <path d="M3.8 12.2 12 16.6l8.2-4.4" />
+              <path d="M3.8 16.2 12 20.6l8.2-4.4" />
             </svg>
-            <span class="button-label">Модель</span>
+            <span class="button-label">Сцена</span>
           </button>
 
           <button
@@ -225,129 +226,230 @@
 
       <aside
         id="model-panel"
-        class="model-panel"
+        class="model-panel scene-panel"
         role="dialog"
         aria-labelledby="model-title"
         aria-modal="false"
         tabindex="-1"
         hidden
       >
-        <header class="model-head">
-          <div class="model-heading">
-            <span class="model-heading-mark" aria-hidden="true"></span>
-            <h2 id="model-title" class="model-title">Модель</h2>
-          </div>
-          <button id="model-done" class="light-done" type="button">Готово</button>
-        </header>
-        <div class="model-body">
-          <p id="model-note" class="model-note">Выберите, что рисуете. Ракурс и свет сохранятся.</p>
-          <div id="model-grid" class="model-grid" role="group" aria-labelledby="model-note">
-            <button
-              id="model-card-houdon"
-              class="model-card"
-              type="button"
-              data-subject="houdon"
-              aria-pressed="true"
-              aria-label="Гудон — обрубовка по Гудону"
-            >
-              <span class="model-thumb">
-                <img data-thumb="ui/models/houdon.png" alt="" width="160" height="120" draggable="false" decoding="async" />
-              </span>
-              <span class="model-name">Гудон</span>
-              <span class="model-kind">обрубовка</span>
-              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M5 12.5l4.2 4.2L19 6.8" />
-              </svg>
-            </button>
-            <button
-              id="model-card-david"
-              class="model-card"
-              type="button"
-              data-subject="david"
-              aria-pressed="false"
-              aria-label="Давид — голова Микеланджело"
-            >
-              <span class="model-thumb">
-                <img data-thumb="ui/models/david.png" alt="" width="160" height="120" draggable="false" decoding="async" />
-              </span>
-              <span class="model-name">Давид</span>
-              <span class="model-kind">Микеланджело</span>
-              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M5 12.5l4.2 4.2L19 6.8" />
-              </svg>
-            </button>
-            <button
-              id="model-card-female_anatomy"
-              class="model-card"
-              type="button"
-              data-subject="female_anatomy"
-              aria-pressed="false"
-              aria-label="Анатомия женщины — учебный этюд"
-            >
-              <span class="model-thumb">
-                <img data-thumb="ui/models/female_anatomy.png" alt="" width="160" height="120" draggable="false" decoding="async" />
-              </span>
-              <span class="model-name">Анатомия женщины</span>
-              <span class="model-kind">учебный этюд</span>
-              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M5 12.5l4.2 4.2L19 6.8" />
-              </svg>
-            </button>
-            <button
-              id="model-card-male_anatomy"
-              class="model-card"
-              type="button"
-              data-subject="male_anatomy"
-              aria-pressed="false"
-              aria-label="Анатомия мужчины — учебный этюд"
-            >
-              <span class="model-thumb">
-                <img data-thumb="ui/models/male_anatomy.png" alt="" width="160" height="120" draggable="false" decoding="async" />
-              </span>
-              <span class="model-name">Анатомия мужчины</span>
-              <span class="model-kind">учебный этюд</span>
-              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M5 12.5l4.2 4.2L19 6.8" />
-              </svg>
-            </button>
-            <button
-              id="model-card-cube"
-              class="model-card"
-              type="button"
-              data-subject="cube"
-              aria-pressed="false"
-              aria-label="Куб — простая форма"
-            >
-              <span class="model-thumb">
-                <img data-thumb="ui/models/cube.png" alt="" width="160" height="120" draggable="false" decoding="async" />
-              </span>
-              <span class="model-name">Куб</span>
-              <span class="model-kind">геометрия</span>
-              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M5 12.5l4.2 4.2L19 6.8" />
-              </svg>
-            </button>
-            <button
-              id="model-card-sphere"
-              class="model-card"
-              type="button"
-              data-subject="sphere"
-              aria-pressed="false"
-              aria-label="Шар — простая форма"
-            >
-              <span class="model-thumb">
-                <img data-thumb="ui/models/sphere.png" alt="" width="160" height="120" draggable="false" decoding="async" />
-              </span>
-              <span class="model-name">Шар</span>
-              <span class="model-kind">геометрия</span>
-              <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M5 12.5l4.2 4.2L19 6.8" />
-              </svg>
-            </button>
-          </div>
+        <div class="scene-top">
+          <header class="model-head scene-head">
+            <div class="model-heading">
+              <span class="model-heading-mark" aria-hidden="true"></span>
+              <h2 id="model-title" class="model-title">Сцена</h2>
+            </div>
+            <button id="model-done" class="light-done" type="button">Готово</button>
+              <div class="scene-tabs" role="tablist" aria-label="Что настроить в сцене">
+              <button
+                id="scene-tab-model"
+                class="scene-tab"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="scene-pane-model"
+                tabindex="0"
+                data-scene-tab="model"
+              >Модель</button>
+              <button
+                id="scene-tab-backdrop"
+                class="scene-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="scene-pane-backdrop"
+                tabindex="-1"
+                data-scene-tab="backdrop"
+              >Фон</button>
+              <button
+                id="scene-tab-surface"
+                class="scene-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="scene-pane-surface"
+                tabindex="-1"
+                data-scene-tab="surface"
+              >Поверхность</button>
+
+          </header>
+        </div>
+        <div id="scene-pane-model" class="scene-pane model-body" role="tabpanel" aria-labelledby="scene-tab-model">
+            <p id="model-note" class="model-note">Выберите, что рисуете. Ракурс и свет сохранятся.</p>
+            <div id="model-grid" class="model-grid" role="group" aria-labelledby="model-note">
+              <button
+                id="model-card-houdon"
+                class="model-card"
+                type="button"
+                data-subject="houdon"
+                aria-pressed="true"
+                aria-label="Гудон — обрубовка по Гудону"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/houdon.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Гудон</span>
+                <span class="model-kind">обрубовка</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-david"
+                class="model-card"
+                type="button"
+                data-subject="david"
+                aria-pressed="false"
+                aria-label="Давид — голова Микеланджело"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/david.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Давид</span>
+                <span class="model-kind">Микеланджело</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-female_anatomy"
+                class="model-card"
+                type="button"
+                data-subject="female_anatomy"
+                aria-pressed="false"
+                aria-label="Анатомия женщины — учебный этюд"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/female_anatomy.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Анатомия женщины</span>
+                <span class="model-kind">учебный этюд</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-male_anatomy"
+                class="model-card"
+                type="button"
+                data-subject="male_anatomy"
+                aria-pressed="false"
+                aria-label="Анатомия мужчины — учебный этюд"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/male_anatomy.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Анатомия мужчины</span>
+                <span class="model-kind">учебный этюд</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-cube"
+                class="model-card"
+                type="button"
+                data-subject="cube"
+                aria-pressed="false"
+                aria-label="Куб — простая форма"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/cube.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Куб</span>
+                <span class="model-kind">геометрия</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-sphere"
+                class="model-card"
+                type="button"
+                data-subject="sphere"
+                aria-pressed="false"
+                aria-label="Шар — простая форма"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/sphere.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Шар</span>
+                <span class="model-kind">геометрия</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+            </div>
+
+        </div>
+        <div
+          id="scene-pane-backdrop"
+          class="scene-pane scene-choices"
+          role="tabpanel"
+          aria-labelledby="scene-tab-backdrop"
+          hidden
+        >
+          <p id="backdrop-note" class="model-note">
+            Выберите задник за моделью. Цвет фона и свет сцены сохранятся.
+          </p>
+          <div id="backdrop-grid" class="scene-choice-grid" role="group" aria-labelledby="backdrop-note"></div>
+          <section id="backdrop-color" class="scene-color" aria-labelledby="backdrop-color-title" hidden>
+            <div class="scene-color-head">
+              <h3 id="backdrop-color-title" class="scene-color-title">Цвет фона</h3>
+              <p id="backdrop-current" class="scene-color-current" aria-live="off"></p>
+            </div>
+            <div id="backdrop-palette" class="scene-palette" role="group" aria-label="Палитра цвета фона"></div>
+            <label class="scene-custom-color" for="backdrop-color-picker">
+              <span class="scene-custom-label">Свой цвет</span>
+              <input
+                id="backdrop-color-picker"
+                class="scene-color-input"
+                type="color"
+                value="#ece5d8"
+                aria-label="Свой цвет фона"
+              />
+            </label>
+          </section>
+        </div>
+        <div
+          id="scene-pane-surface"
+          class="scene-pane scene-choices"
+          role="tabpanel"
+          aria-labelledby="scene-tab-surface"
+          hidden
+        >
+          <p id="surface-note" class="model-note">
+            Выберите, на чём стоит модель: широкий стол, ткань или постамент. Ракурс и свет сохранятся.
+          </p>
+          <div id="surface-none-row" class="scene-none-row"></div>
+          <h3 id="surface-planes-title" class="scene-group-title">Стол или плоскость</h3>
+          <div id="surface-grid-planes" class="scene-choice-grid" role="group" aria-labelledby="surface-planes-title"></div>
+          <h3 id="surface-pedestals-title" class="scene-group-title">Постамент</h3>
+          <div
+            id="surface-grid-pedestals"
+            class="scene-choice-grid scene-choice-grid-pedestals"
+            role="group"
+            aria-labelledby="surface-pedestals-title"
+          ></div>
+          <section id="surface-color" class="scene-color" aria-labelledby="surface-color-title" hidden>
+            <div class="scene-color-head">
+              <h3 id="surface-color-title" class="scene-color-title">Цвет поверхности</h3>
+              <p id="surface-current" class="scene-color-current" aria-live="off"></p>
+            </div>
+            <div id="surface-palette" class="scene-palette" role="group" aria-label="Палитра цвета поверхности"></div>
+            <label class="scene-custom-color" for="surface-color-picker">
+              <span class="scene-custom-label">Свой цвет</span>
+              <input
+                id="surface-color-picker"
+                class="scene-color-input"
+                type="color"
+                value="#e2ded6"
+                aria-label="Свой цвет поверхности"
+              />
+            </label>
+          </section>
         </div>
       </aside>
-
       <aside
         id="light-panel"
         class="light-panel"

@@ -105,7 +105,7 @@ const SOFT_CHECKS = process.env.E2E_SOFT === '1';
 const failedChecks = [];
 
 const DEFAULT_STATE = {
-  version: 4,
+  version: 5,
   yaw: 26,
   pitch: -3,
   zoom: 1,
@@ -116,6 +116,8 @@ const DEFAULT_STATE = {
   primaryLight: { enabled: true, intensity: 100, color: 'white' },
   secondLight: null,
   subject: 'houdon',
+  backdrop: null,
+  surface: null,
   hasRotated: false,
 };
 
@@ -1998,8 +2000,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 35,
-    'в разметке ровно 35 элементов управления: пять верхних кнопок (включая «Модель»), панель модели (6 карточек и «Готово»), список ламп с выключателями, «Добавить свет», «Анимация» (fix5), удаление второй лампы, два ползунка, три цвета, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
+    info.controlsCount === 62,
+    'в разметке ровно 62 элемента управления: пять верхних кнопок (включая «Сцену»), шапка панели («Готово»), три вкладки, 6 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета (палитры появляются только при выбранном фоне/поверхности), список ламп с выключателями, «Добавить свет», «Анимация», удаление второй лампы, два ползунка, три цвета, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -2107,22 +2109,22 @@ function checkClosedFresh(info, { rotated = false, canUndo = false } = {}) {
   );
   check(
     JSON.stringify(info.visibleControls) === JSON.stringify(['undo', 'drawing-start', 'model-trigger', 'photo-save', 'light-trigger']),
-    'на экране ровно пять кнопок управления: «Отменить», «Для рисования», «Модель», «В Фото», «Свет»',
+    'на экране ровно пять кнопок управления: «Отменить», «Для рисования», «Сцена», «В Фото», «Свет»',
     { visibleControls: info.visibleControls },
   );
   check(
     info.visible.modelTrigger === true &&
       info.hidden.modelTrigger === false &&
-      info.attrs.modelText === 'Модель' &&
+      info.attrs.modelText === 'Сцена' &&
       typeof info.attrs.modelAriaLabel === 'string' &&
-      info.attrs.modelAriaLabel.includes('Модель'),
-    'кнопка «Модель» видна, подписана «Модель» и понятна VoiceOver',
+      info.attrs.modelAriaLabel.includes('Сцена'),
+    'кнопка «Сцена» видна, подписана «Сцена» и понятна VoiceOver',
     { visible: info.visible.modelTrigger, text: info.attrs.modelText, label: info.attrs.modelAriaLabel },
   );
-  check(info.attrs.modelExpanded === 'false' && info.attrs.modelControls === 'model-panel', 'у «Модель» aria-expanded="false" и aria-controls="model-panel"');
-  check(info.visible.modelPanel === false && info.hidden.modelPanel === true && info.app.panelKind === 'none', 'панель «Модель» в исходном состоянии скрыта');
+  check(info.attrs.modelExpanded === 'false' && info.attrs.modelControls === 'model-panel', 'у «Сцены» aria-expanded="false" и aria-controls="model-panel"');
+  check(info.visible.modelPanel === false && info.hidden.modelPanel === true && info.app.panelKind === 'none', 'панель «Сцена» в исходном состоянии скрыта');
   const mt = info.rects.modelTrigger;
-  check(mt && mt.width >= 44 && mt.height >= 44, 'кнопка «Модель» — крупная зона нажатия (≥ 44×44)', mt);
+  check(mt && mt.width >= 44 && mt.height >= 44, 'кнопка «Сцена» — крупная зона нажатия (≥ 44×44)', mt);
   const t = info.rects.trigger;
   check(t && t.width >= 44 && t.height >= 44, 'кнопка «Свет» — крупная зона нажатия (≥ 44×44)', t);
   check(t.right <= info.viewport.w - 8 && t.top >= 8, 'кнопка «Свет» в правом верхнем углу с отступом', t);
@@ -2747,7 +2749,7 @@ async function sectionGestures(shared) {
     assertState(
       rotatedState,
       {
-        version: 4,
+        version: 5,
         yaw: expectedYaw,
         pitch: expectedPitch,
         zoom: 1,
@@ -2924,7 +2926,7 @@ async function sectionGestures(shared) {
     assertState(
       wheelState,
       {
-        version: 4,
+        version: 5,
         yaw: 26,
         pitch: -3,
         zoom: expectedWheelZoom,
@@ -2984,7 +2986,7 @@ async function sectionGestures(shared) {
 
 function frontState(light) {
   return {
-    version: 4,
+    version: 5,
     yaw: 0,
     pitch: 0,
     zoom: 1,
@@ -2993,6 +2995,8 @@ function frontState(light) {
     primaryLight: { ...DEFAULT_STATE.primaryLight },
     secondLight: null,
     subject: 'houdon',
+    backdrop: null,
+    surface: null,
     hasRotated: true,
     ...light,
   };
@@ -3744,7 +3748,7 @@ async function sectionStorageRobustness(shared) {
     assertState(
       healed,
       {
-        version: 4,
+        version: 5,
         yaw: 26 + 70 * 0.32,
         pitch: -3,
         zoom: 1,
@@ -3784,7 +3788,7 @@ async function sectionStorageRobustness(shared) {
       assertState(
         healed,
         {
-          version: 4,
+          version: 5,
           yaw: 26 + 40 * 0.32,
           pitch: -3,
           zoom: 1,
@@ -3826,8 +3830,8 @@ async function sectionStorageRobustness(shared) {
       await page.locator('#light-add').tap();
       await page.waitForTimeout(360);
       const migrated = await readState(page);
-      check(migrated.version === 4 && migrated.secondLight !== null, 'после первого действия старый снимок сохраняется уже в версии 4 со второй лампой');
-      check(migrated.subject === 'houdon' && !('hairVisible' in migrated), 'старый снимок версии 1 мигрирует в v4: модель — обрубовка по Гудону, полей волос нет');
+      check(migrated.version === 5 && migrated.secondLight !== null, 'после первого действия старый снимок сохраняется уже в версии 5 со второй лампой');
+      check(migrated.subject === 'houdon' && !('hairVisible' in migrated), 'старый снимок версии 1 мигрирует в v5: модель — обрубовка по Гудону, полей волос нет');
       check(migrated.azimuth === 322 && migrated.elevation === 36 && JSON.stringify(migrated.primaryLight) === JSON.stringify(DEFAULT_STATE.primaryLight), 'при переводе старого снимка свет первой лампы не изменился');
       serialize(section, { legacyV1: { sceneMatches: true, versionAfterAction: migrated.version, migratedSecond: migrated.secondLight } });
     },
@@ -6673,7 +6677,7 @@ async function sectionZoomPanFix() {
     assertState(
       zoomed,
       {
-        version: 4,
+        version: 5,
         yaw: 26,
         pitch: -3,
         zoom: 1.9,
@@ -7000,7 +7004,7 @@ async function sectionSecondLight() {
     assertState(
       state,
       {
-        version: 4,
+        version: 5,
         azimuth: 322,
         elevation: 36,
         primaryLight: { enabled: true, intensity: 100, color: 'warm' },
@@ -7026,7 +7030,7 @@ async function sectionSecondLight() {
     assertState(
       state,
       {
-        version: 4,
+        version: 5,
         yaw: 26,
         pitch: -3,
         zoom: 1,
@@ -7344,7 +7348,7 @@ async function sectionSecondLight() {
     await page.locator('#light-add').tap();
     await page.waitForTimeout(340);
     const addedState = await readStateAfterSave(page, 300);
-    assertState(addedState, { version: 4, primaryLight: DEFAULT_STATE.primaryLight, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, 'B: после добавления вторая лампа по умолчанию');
+    assertState(addedState, { version: 5, primaryLight: DEFAULT_STATE.primaryLight, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, 'B: после добавления вторая лампа по умолчанию');
     const twoDefaultScene = await sceneShot(page);
 
     // Отмена добавления: лампы снова одна, кадр — исходный.
@@ -7767,8 +7771,8 @@ function modelPanelChecks(info, expectedSubject, label = '') {
     { trigger: info.visible.trigger, modelTrigger: info.visible.modelTrigger, expanded: info.attrs.modelExpanded },
   );
   check(
-    info.attrs.modelRole === 'dialog' && info.attrs.modelLabelledby === 'model-title' && info.attrs.modelTitleText === 'Модель',
-    `${label}панель — dialog с заголовком «Модель»`,
+    info.attrs.modelRole === 'dialog' && info.attrs.modelLabelledby === 'model-title' && info.attrs.modelTitleText === 'Сцена',
+    `${label}панель — dialog с заголовком «Сцена»`,
     { role: info.attrs.modelRole, title: info.attrs.modelTitleText },
   );
   check(
@@ -8216,7 +8220,7 @@ async function sectionModelChoice(shared) {
     record(section, 'text200', { scroll: info.modelScroll, artifact: 'stage6-15-model-text200.png' });
   });
 
-  /* --- F. Миграция снимка версии 3 (с hairVisible) в версию 4 --- */
+  /* --- F. Миграция снимка версии 3 (с hairVisible) в версию 5 --- */
   await withSession(
     {
       viewport: PORTRAIT,
@@ -8246,7 +8250,7 @@ async function sectionModelChoice(shared) {
       const storedBefore = await readState(page);
       await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
       const migrated = await readStateAfterSave(page, 380);
-      check(migrated.version === 4 && migrated.subject === 'houdon', 'после первого действия снимок v3 сохраняется как v4 с subject=houdon', { version: migrated.version, subject: migrated.subject });
+      check(migrated.version === 5 && migrated.subject === 'houdon', 'после первого действия снимок v3 сохраняется как v5 с subject=houdon', { version: migrated.version, subject: migrated.subject });
       check(!('hairVisible' in migrated), 'hairVisible из старого снимка отброшен');
       check(migrated.azimuth === 100 && migrated.elevation === 20, 'азимут и высота первой лампы сохранены', { azimuth: migrated.azimuth, elevation: migrated.elevation });
       check(JSON.stringify(migrated.primaryLight) === JSON.stringify(storedBefore.primaryLight) && JSON.stringify(migrated.secondLight) === JSON.stringify(storedBefore.secondLight), 'настройки обеих ламп сохранены при миграции', { primary: migrated.primaryLight, second: migrated.secondLight });
@@ -8254,8 +8258,8 @@ async function sectionModelChoice(shared) {
       check(Math.abs(migrated.yaw - 48) > 1, 'поворот после жеста сохранён поверх мигрированных значений', { yaw: migrated.yaw });
       await reloadScene(page);
       const reloaded = await domInfo(page);
-      check(reloaded.attrs.canvasLabel === labelBefore, 'после reload мигрированный снимок v4 открывается с той же моделью');
-      check((await readState(page)).version === 4, 'после reload версия снимка остаётся 4');
+      check(reloaded.attrs.canvasLabel === labelBefore, 'после reload мигрированный снимок v5 открывается с той же моделью');
+      check((await readState(page)).version === 5, 'после reload версия снимка остаётся 5');
       record(section, 'migrationV3', { from: JSON.parse(before).version, to: migrated.version, subject: migrated.subject, azimuth: migrated.azimuth, elevation: migrated.elevation, zoom: migrated.zoom });
     },
   );
@@ -8302,7 +8306,7 @@ async function sectionModelChoice(shared) {
     legacyAphroditeScene = await sceneShot(page, 'stage6-15-anatomy-legacy-aphrodite-scene.png');
     await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
     const saved = await readStateAfterSave(page, 380);
-    check(saved.version === 4 && saved.subject === 'female_anatomy', 'после первого действия снимок сохраняет актуальный subject=female_anatomy', { version: saved.version, subject: saved.subject });
+    check(saved.version === 5 && saved.subject === 'female_anatomy', 'после первого действия снимок сохраняет актуальный subject=female_anatomy', { version: saved.version, subject: saved.subject });
     check(saved.azimuth === 100 && saved.elevation === 20, 'азимут и высота первой лампы сохранены при aphrodite→female_anatomy', { azimuth: saved.azimuth, elevation: saved.elevation });
     check(JSON.stringify(saved.primaryLight) === JSON.stringify(before.primaryLight) && JSON.stringify(saved.secondLight) === JSON.stringify(before.secondLight), 'настройки обеих ламп сохранены при aphrodite→female_anatomy', { primary: saved.primaryLight, second: saved.secondLight });
     check(saved.pitch === 5 && saved.zoom === 1.37 && Math.abs(saved.panX - 0.2) < 0.001 && Math.abs(saved.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены при aphrodite→female_anatomy', { pitch: saved.pitch, zoom: saved.zoom, panX: saved.panX, panY: saved.panY });
@@ -8378,6 +8382,585 @@ async function sectionModelChoice(shared) {
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* 17. Фон и поверхность под моделью (этап 7)                          */
+/* ------------------------------------------------------------------ */
+
+const BACKDROP_CARD_IDS = [
+  'backdrop-card-none',
+  'backdrop-card-paper',
+  'backdrop-card-plaster',
+  'backdrop-card-concrete',
+  'backdrop-card-brick',
+  'backdrop-card-stone',
+  'backdrop-card-linen',
+  'backdrop-card-velvet',
+  'backdrop-card-satin',
+  'backdrop-card-curtain',
+];
+const SURFACE_CARD_IDS = [
+  'surface-card-none',
+  'surface-card-wood_light',
+  'surface-card-wood_dark',
+  'surface-card-marble',
+  'surface-card-plaster',
+  'surface-card-stone',
+  'surface-card-linen',
+  'surface-card-velvet',
+  'surface-card-satin',
+  'surface-card-pedestal_plaster',
+  'surface-card-pedestal_marble',
+  'surface-card-pedestal_wood',
+];
+
+/** Вкладки и панели открытой «Сцены»: ARIA, размеры, перенос подписей, фокус. */
+async function sceneTabUi(page) {
+  return page.evaluate(() => {
+    const panel = document.getElementById('model-panel');
+    const tabs = [...panel.querySelectorAll('[role="tab"]')].map((tab) => {
+      const r = tab.getBoundingClientRect();
+      return {
+        id: tab.id,
+        text: (tab.textContent || '').trim(),
+        role: tab.getAttribute('role'),
+        selected: tab.getAttribute('aria-selected'),
+        tabIndex: tab.tabIndex,
+        controls: tab.getAttribute('aria-controls'),
+        left: +r.left.toFixed(1),
+        right: +r.right.toFixed(1),
+        w: +r.width.toFixed(1),
+        h: +r.height.toFixed(1),
+        scrollW: tab.scrollWidth,
+        clientW: tab.clientWidth,
+      };
+    });
+    const panes = ['model', 'backdrop', 'surface'].map((name) => {
+      const el = document.getElementById(`scene-pane-${name}`);
+      return {
+        name,
+        hidden: el.hidden,
+        role: el.getAttribute('role'),
+        labelledby: el.getAttribute('aria-labelledby'),
+      };
+    });
+    return { tabs, panes, active: document.activeElement ? document.activeElement.id : null };
+  });
+}
+
+/** Состояние вкладок «Фон»/«Поверхность»: выбранные карточки, палитры, пикеры, размеры. */
+async function envUiInfo(page) {
+  return page.evaluate(() => {
+    const panel = document.getElementById('model-panel');
+    const pressed = (key) =>
+      [...document.querySelectorAll(`button[data-${key}][aria-pressed="true"]`)]
+        .filter((el) => el.getAttribute('aria-pressed') === 'true')
+        .map((el) => el.dataset[key]);
+    const section = (prefix, key) => {
+      const root = document.getElementById(`${prefix}-color`);
+      const rootRect = root.getBoundingClientRect();
+      const chips = [...root.querySelectorAll(`[data-${key}]`)].map((b) => {
+        const r = b.getBoundingClientRect();
+        return {
+          hex: b.getAttribute(`data-${key}`),
+          pressed: b.getAttribute('aria-pressed'),
+          label: b.getAttribute('aria-label'),
+          w: +r.width.toFixed(1),
+          h: +r.height.toFixed(1),
+        };
+      });
+      const picker = document.getElementById(`${prefix}-color-picker`);
+      const pr = picker.getBoundingClientRect();
+      return {
+        hidden: root.hidden,
+        sectionHidden: root.hidden,
+        visible: !root.hidden && rootRect.width > 0 && rootRect.height > 0,
+        chips,
+        picker: picker.value,
+        pickerW: +pr.width.toFixed(1),
+        pickerH: +pr.height.toFixed(1),
+        current: (document.getElementById(`${prefix}-current`).textContent || '').trim(),
+      };
+    };
+    const r = panel.getBoundingClientRect();
+    return {
+      pressedBackdrops: pressed('backdrop'),
+      pressedSurfaces: pressed('surface'),
+      backdropCards: [...document.querySelectorAll('button[data-backdrop]')].map((e) => e.id),
+      surfaceCards: [...document.querySelectorAll('button[data-surface]')].map((e) => e.id),
+      backdropColor: section('backdrop', 'backdrop-color'),
+      surfaceColor: section('surface', 'surface-color'),
+      label: document.getElementById('model-trigger').getAttribute('aria-label'),
+      panel: { top: r.top, left: r.left, right: r.right, bottom: r.bottom, w: r.width, h: r.height },
+      scroll: { h: panel.scrollHeight, ch: panel.clientHeight, w: panel.scrollWidth, cw: panel.clientWidth },
+    };
+  });
+}
+
+async function openSceneTab(page, kind) {
+  await page.locator(`#scene-tab-${kind}`).tap();
+  await page.waitForFunction(
+    (name) => {
+      const el = document.getElementById(`scene-pane-${name}`);
+      return Boolean(el) && !el.hidden;
+    },
+    kind,
+    { timeout: 3000 },
+  );
+  await page.waitForTimeout(120);
+}
+
+async function tapBackdropCard(page, id) {
+  await page.locator(`#backdrop-card-${id}`).tap();
+  await page.waitForTimeout(300);
+}
+
+async function tapSurfaceCard(page, id) {
+  await page.locator(`#surface-card-${id}`).tap();
+  await page.waitForTimeout(300);
+}
+
+async function setColorPicker(page, prefix, hex) {
+  await page.locator(`#${prefix}-color-picker`).evaluate((el, value) => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, hex);
+  await page.waitForTimeout(340);
+}
+
+async function sectionBackdropSurface() {
+  const section = '17. Фон и поверхность (этап 7)';
+  const P = PORTRAIT;
+
+  /* --- A. Панель «Сцена»: вкладки, клавиатура, выбор фона/поверхности, отмена --- */
+  await withSession({ viewport: P, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const base = await sceneShot(page, 'stage7-00-default-scene.png');
+    const baseInfo = await domInfo(page);
+    check(baseInfo.attrs.modelText === 'Сцена' && /Сцена/.test(baseInfo.attrs.modelAriaLabel), 'верхняя кнопка называется «Сцена» и понятна VoiceOver', { text: baseInfo.attrs.modelText, label: baseInfo.attrs.modelAriaLabel });
+    await openModelPanel(page);
+    const info = await domInfo(page);
+    check(info.attrs.modelTitleText === 'Сцена', 'заголовок панели — «Сцена»', { title: info.attrs.modelTitleText });
+
+    const t0 = await sceneTabUi(page);
+    check(t0.tabs.length === 3 && t0.tabs.map((t) => t.text).join('|') === 'Модель|Фон|Поверхность', 'в панели три вкладки: «Модель», «Фон», «Поверхность»', t0.tabs.map((t) => t.text));
+    check(
+      t0.tabs.every((t, i) => t.role === 'tab' && t.selected === (i === 0 ? 'true' : 'false') && t.controls === `scene-pane-${t.id.slice('scene-tab-'.length)}`),
+      'ARIA вкладок: role=tab, aria-selected только у «Модели», aria-controls указывает на свою панель',
+      t0.tabs,
+    );
+    check(
+      t0.tabs.map((t) => t.tabIndex).join(',') === '0,-1,-1' &&
+        t0.panes.every((p) => p.role === 'tabpanel' && p.labelledby === `scene-tab-${p.name}` && p.hidden === (p.name !== 'model')),
+      'roving tabindex и панели role=tabpanel: открыта только «Модель»',
+      t0.panes,
+    );
+    check(t0.tabs.every((t) => t.w >= 44 && t.h >= 44), 'вкладки — цели не меньше 44×44', t0.tabs.map((t) => [t.w, t.h]));
+    check(t0.tabs.every((t) => t.scrollW <= t.clientW + 1), 'подписи вкладок не обрезаны и не разорваны (включая «Поверхность»)', t0.tabs.map((t) => [t.scrollW, t.clientW]));
+    check(t0.tabs.every((t) => t.left >= t0.tabs[0].left - 0.5 && t.right <= info.rects.modelPanel.right + 0.5), 'вкладки целиком внутри панели');
+    const frameOpen = await diffShots(base, await sceneShot(page));
+    check(frameOpen.diffPixels === 0 && frameOpen.maxDiff === 0, 'открытие панели «Сцена» не меняет 3D-кадр', frameOpen);
+
+    // Клавиатура: стрелки по кругу, Home/End, фокус остаётся на вкладках.
+    await page.locator('#scene-tab-model').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(90);
+    const kb1 = await sceneTabUi(page);
+    check(kb1.tabs[1].selected === 'true' && kb1.panes[1].hidden === false && kb1.panes[0].hidden === true, 'ArrowRight открывает вкладку «Фон» и скрывает «Модель»');
+    check(kb1.active === 'scene-tab-backdrop' && kb1.tabs[1].tabIndex === 0 && kb1.tabs[0].tabIndex === -1 && kb1.panes.filter((p) => !p.hidden).length === 1, 'фокус и roving tabindex перешли на «Фон», видна ровно одна панель');
+    await page.keyboard.press('End');
+    await page.waitForTimeout(90);
+    const kb2 = await sceneTabUi(page);
+    check(kb2.tabs[2].selected === 'true' && kb2.active === 'scene-tab-surface' && kb2.panes[2].hidden === false, 'End открывает «Поверхность» и оставляет фокус на вкладке');
+    await page.keyboard.press('Home');
+    await page.waitForTimeout(90);
+    const kb3 = await sceneTabUi(page);
+    check(kb3.tabs[0].selected === 'true' && kb3.active === 'scene-tab-model', 'Home возвращает на «Модель»');
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForTimeout(90);
+    const kb4 = await sceneTabUi(page);
+    check(kb4.tabs[2].selected === 'true' && kb4.active === 'scene-tab-surface', 'ArrowLeft с первой вкладки переходит по кругу на последнюю');
+    check((await diffShots(base, await sceneShot(page))).diffPixels === 0, 'переключение вкладок не сдвигает кадр');
+    await page.locator('#scene-tab-surface').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(90);
+    check((await sceneTabUi(page)).tabs[0].selected === 'true', 'ArrowRight с последней вкладки переходит по кругу на «Модель»');
+
+    const env0 = await envUiInfo(page);
+    check(JSON.stringify(env0.backdropCards) === JSON.stringify(BACKDROP_CARD_IDS), '10 карточек фона: «Без фона» и 9 фонов каталога', env0.backdropCards);
+    check(JSON.stringify(env0.surfaceCards) === JSON.stringify(SURFACE_CARD_IDS), '12 карточек поверхности: «Без поверхности», 8 плоскостей и 3 постамента', env0.surfaceCards);
+    check(env0.pressedBackdrops.join(',') === 'none' && env0.pressedSurfaces.join(',') === 'none', 'по умолчанию выбраны «Без фона» и «Без поверхности»');
+    check(env0.backdropColor.hidden === true && env0.surfaceColor.hidden === true, 'секции цвета скрыты, пока фон и поверхность не выбраны');
+
+    /* --- B. Фон: штукатурка, палитра, свой цвет, отмена, velvet, «Без фона» --- */
+    await openSceneTab(page, 'backdrop');
+    await tapBackdropCard(page, 'plaster');
+    const s1 = await readStateAfterSave(page, 320);
+    assertState(s1, { ...DEFAULT_STATE, hasRotated: true, backdrop: { id: 'plaster', color: '#e6dfd2' }, surface: null }, 0.001, 'после выбора штукатурки');
+    const e1 = await envUiInfo(page);
+    check(e1.pressedBackdrops.join(',') === 'plaster' && e1.backdropColor.visible === true, 'карточка «Штукатурка» отмечена, секция цвета открылась');
+    check(e1.backdropColor.chips.length === 7 && e1.backdropColor.picker === '#e6dfd2' && e1.backdropColor.pickerW >= 44 && e1.backdropColor.pickerH >= 44, 'палитра штукатурки — 7 свотчей, пикер показывает цвет по умолчанию и не меньше 44 px', { chips: e1.backdropColor.chips.length, picker: e1.backdropColor.picker, w: e1.backdropColor.pickerW, h: e1.backdropColor.pickerH });
+    check(
+      e1.backdropColor.chips.every((c) => c.w >= 44 && c.h >= 44 && c.pressed === String(c.hex === '#e6dfd2') && c.label && c.label.includes(c.hex)),
+      'свотчи — цели ≥44×44 с подписью hex, отмечен ровно цвет по умолчанию',
+      e1.backdropColor.chips,
+    );
+    check((e1.label || '').includes('фон — Штукатурка'), 'имя кнопки «Сцена» сообщает выбранный фон', { label: e1.label });
+    const scenePlaster = await sceneShot(page, 'stage7-01-plaster-scene.png');
+    const plasterDiff = await diffShots(base, scenePlaster);
+    check(plasterDiff.diffPixels > 250000, 'выбранный фон заметно меняет кадр', { diffPixels: plasterDiff.diffPixels });
+    const topLeft = await pixelAt(scenePlaster, 30, 150, P.width, P.height);
+    const lowLeft = await pixelAt(scenePlaster, 30, 1000, P.width, P.height);
+    const topRight = await pixelAt(scenePlaster, 790, 150, P.width, P.height);
+    check(topLeft.rgba[3] === 255 && lowLeft.rgba[3] === 255 && topRight.rgba[3] === 255, 'циклорама непрозрачна в верхних и нижнем углу кадра', { topLeft: topLeft.rgba, lowLeft: lowLeft.rgba, topRight: topRight.rgba });
+    check(topLeft.rgba[0] > topLeft.rgba[2] + 3, 'тёплый цвет штукатурки виден в углу фона (R > B)', topLeft.rgba);
+    await fullShot(page, 'stage7-01-plaster-panel.png');
+
+    await page.locator('#backdrop-palette [data-backdrop-color="#c07a5e"]').tap();
+    await page.waitForTimeout(320);
+    const s2 = await readStateAfterSave(page, 320);
+    assertState(s2, { backdrop: { id: 'plaster', color: '#c07a5e' }, surface: null }, 0.001, 'после выбора цвета палитры');
+    const sceneTerracotta = await sceneShot(page);
+    const colorDiff = await diffShots(scenePlaster, sceneTerracotta);
+    check(colorDiff.diffPixels > 200000, 'смена цвета фона перекрашивает фон', { diffPixels: colorDiff.diffPixels });
+    const e2 = await envUiInfo(page);
+    check(e2.backdropColor.picker === '#c07a5e' && e2.backdropColor.chips.filter((c) => c.pressed === 'true').length === 1 && e2.backdropColor.current.includes('#c07a5e'), 'пикер, свотчи и подпись показывают цвет палитры', { picker: e2.backdropColor.picker, current: e2.backdropColor.current });
+
+    await setColorPicker(page, 'backdrop', '#336699');
+    const s3 = await readStateAfterSave(page, 320);
+    check(s3.backdrop?.id === 'plaster' && s3.backdrop?.color === '#336699', 'свой цвет пикера сохраняется в состоянии (#336699)', s3.backdrop);
+    const sceneCustom = await sceneShot(page);
+    const customDiff = await diffShots(sceneTerracotta, sceneCustom);
+    check(customDiff.diffPixels > 200000, 'свой цвет пикера сразу меняет фон', { diffPixels: customDiff.diffPixels });
+    check((await envUiInfo(page)).backdropColor.picker === '#336699', 'пикер показывает свой цвет');
+
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(340);
+    const undoPicker = await readStateAfterSave(page, 320);
+    check(undoPicker.backdrop?.color === '#c07a5e' && undoPicker.backdrop?.id === 'plaster', 'одна отмена после пикера возвращает цвет палитры (один шаг истории, не серия input)', undoPicker.backdrop);
+    check((await diffShots(sceneTerracotta, await sceneShot(page))).diffPixels === 0, 'отмена пикера возвращает попиксельно прежний кадр');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(340);
+    check((await readStateAfterSave(page, 320)).backdrop?.color === '#e6dfd2', 'ещё одна отмена возвращает цвет фона по умолчанию');
+
+    await tapBackdropCard(page, 'velvet');
+    const s4 = await readStateAfterSave(page, 320);
+    assertState(s4, { backdrop: { id: 'velvet', color: '#6d2733' }, surface: null }, 0.001, 'после выбора бархата');
+    const sceneVelvet = await sceneShot(page);
+    check((await diffShots(scenePlaster, sceneVelvet)).diffPixels > 200000, 'бархат выглядит иначе, чем штукатурка');
+    await tapBackdropCard(page, 'none');
+    const s5 = await readStateAfterSave(page, 320);
+    check(s5.backdrop === null && s5.surface === null, '«Без фона» убирает фон из состояния', s5.backdrop);
+    const backNone = await diffShots(base, await sceneShot(page));
+    check(backNone.diffPixels === 0 && backNone.maxDiff === 0, '«Без фона» возвращает попиксельно прежний серый кадр', backNone);
+    check((await envUiInfo(page)).backdropColor.hidden === true, 'секция цвета снова скрыта');
+
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(340);
+    check((await readStateAfterSave(page, 320)).backdrop?.id === 'velvet', 'отмена возвращает бархат');
+    check((await diffShots(sceneVelvet, await sceneShot(page))).diffPixels === 0, 'отмена возвращает попиксельно кадр с бархатом');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(340);
+    check((await readStateAfterSave(page, 320)).backdrop?.id === 'plaster', 'следующая отмена возвращает штукатурку');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(340);
+    const undoneAll = await readStateAfterSave(page, 320);
+    check(undoneAll.backdrop === null && undoneAll.surface === null, 'отмена доводит состояние до исходного null');
+    check((await diffShots(base, await sceneShot(page))).diffPixels === 0, 'после отмены всех шагов кадр совпадает с исходным');
+
+    /* --- C. Поверхность, постамент, отражённый свет, сохранение, рисование, фото --- */
+    await openSceneTab(page, 'backdrop');
+    await tapBackdropCard(page, 'paper');
+    await openSceneTab(page, 'surface');
+    await tapSurfaceCard(page, 'marble');
+    const st = await readStateAfterSave(page, 320);
+    assertState(st, { backdrop: { id: 'paper', color: '#ece5d8' }, surface: { id: 'marble', color: '#e4e0d8' } }, 0.001, 'после выбора мраморной плоскости');
+    const sceneTable = await sceneShot(page, 'stage7-02-paper-marble.png');
+    const eM = await envUiInfo(page);
+    check(eM.pressedSurfaces.join(',') === 'marble' && eM.surfaceColor.visible === true && eM.surfaceColor.chips.length === 7 && eM.surfaceColor.picker === '#e4e0d8', 'карточка «Мрамор» отмечена, открыта её палитра из 7 цветов', { pressed: eM.pressedSurfaces, chips: eM.surfaceColor.chips.length });
+    check(eM.backdropColor.sectionHidden === false && eM.pressedBackdrops.join(',') === 'paper', 'фон и поверхность выбираются независимо: фон остаётся выбранным при настройке поверхности');
+    const lowerPixel = await pixelAt(sceneTable, 410, 1010, P.width, P.height);
+    check(lowerPixel.rgba[3] === 255, 'низ кадра с поверхностью непрозрачен', lowerPixel.rgba);
+    const tableDiff = await diffShots(scenePlaster, sceneTable);
+    check(tableDiff.diffPixels > 50000, 'поверхность и бумажный фон меняют кадр', { diffPixels: tableDiff.diffPixels });
+    await fullShot(page, 'stage7-02-panel-surface.png');
+
+    await page.locator('#surface-palette [data-surface-color="#34373c"]').tap();
+    await page.waitForTimeout(320);
+    const st2 = await readStateAfterSave(page, 320);
+    assertState(st2, { surface: { id: 'marble', color: '#34373c' } }, 0.001, 'после выбора тёмного цвета мрамора');
+    await page.waitForTimeout(200);
+    const sceneDarkTable = await sceneShot(page);
+    check((await diffShots(sceneTable, sceneDarkTable)).diffPixels > 40000, 'смена цвета поверхности перекрашивает столешницу', { diff: (await diffShots(sceneTable, sceneDarkTable)).diffPixels });
+
+    // Сохранение: перезагрузка возвращает фон, поверхность и их цвета.
+    await reloadScene(page);
+    const reloadedState = await readStateAfterSave(page, 200);
+    assertState(reloadedState, { ...DEFAULT_STATE, hasRotated: true, backdrop: { id: 'paper', color: '#ece5d8' }, surface: { id: 'marble', color: '#34373c' } }, 0.001, 'после перезагрузки');
+    const sceneReloaded = await sceneShot(page);
+    check((await diffShots(sceneDarkTable, sceneReloaded)).diffPixels === 0, 'после перезагрузки кадр с фоном и поверхностью совпадает');
+    await openModelPanel(page);
+    await openSceneTab(page, 'surface');
+    const eR = await envUiInfo(page);
+    check(eR.pressedSurfaces.join(',') === 'marble' && eR.surfaceColor.picker === '#34373c', 'после перезагрузки панель отмечает выбранный мрамор и его цвет');
+    await openSceneTab(page, 'backdrop');
+    check((await envUiInfo(page)).pressedBackdrops.join(',') === 'paper', 'после перезагрузки панель отмечает выбранный фон');
+
+    // Постамент: своя геометрия, цвет и та же посадочная логика.
+    await openSceneTab(page, 'surface');
+    await tapSurfaceCard(page, 'pedestal_marble');
+    const sp = await readStateAfterSave(page, 320);
+    assertState(sp, { surface: { id: 'pedestal_marble', color: '#e4e0d8' } }, 0.001, 'после выбора мраморного постамента');
+    const scenePedestal = await sceneShot(page, 'stage7-03-paper-pedestal.png');
+    check((await diffShots(sceneDarkTable, scenePedestal)).diffPixels > 50000, 'постамент меняет кадр иначе, чем столешница');
+    check((await envUiInfo(page)).surfaceColor.chips.length === 6, 'у мраморного постамента своя палитра из 6 цветов');
+
+    // Отражённый свет: бархат другого цвета меняет не только стол, но и голову.
+    await tapSurfaceCard(page, 'velvet');
+    const sceneGreenVelvet = await sceneShot(page);
+    await page.locator('#surface-palette [data-surface-color="#6d2733"]').tap();
+    await page.waitForTimeout(360);
+    const sceneRedVelvet = await sceneShot(page);
+    const lightBoxes = {
+      face: [330, 330, 520, 520],
+      neck: [380, 520, 500, 640],
+      table: [200, 880, 620, 1100],
+      wall: [24, 130, 200, 300],
+    };
+    const bounce = await compareScenes(sceneGreenVelvet, sceneRedVelvet, P.width, P.height, lightBoxes);
+    const bouncePoints = [
+      [410, 660],
+      [500, 450],
+      [360, 450],
+    ];
+    const bounceDeltas = [];
+    for (const [x, y] of bouncePoints) {
+      const a = await pixelAt(sceneGreenVelvet, x, y, P.width, P.height);
+      const b = await pixelAt(sceneRedVelvet, x, y, P.width, P.height);
+      bounceDeltas.push({
+        x,
+        y,
+        a: a.rgba.slice(0, 3),
+        b: b.rgba.slice(0, 3),
+        d: Math.max(Math.abs(a.rgba[0] - b.rgba[0]), Math.abs(a.rgba[1] - b.rgba[1]), Math.abs(a.rgba[2] - b.rgba[2])),
+      });
+    }
+    check(
+      bounceDeltas.every((p) => p.d >= 3) && bounce.regions.neck.delta < -2 && bounce.regions.face.delta < -1,
+      'цвет поверхности (зелёный → бордовый бархат) меняет пиксели головы — отражённый свет влияет на модель',
+      { points: bounceDeltas, neck: bounce.regions.neck, face: bounce.regions.face },
+    );
+    check(bounce.regions.table.delta < -3, 'столешница перекрашивается вместе с выбранным оттенком', bounce.regions.table);
+    check((await readStateAfterSave(page, 320)).surface?.color === '#6d2733', 'новый цвет бархата сохранился');
+
+    // «Без поверхности» через UI: карточка на месте, убирает поверхность и оставляет фон; отмена возвращает бархат.
+    await tapSurfaceCard(page, 'none');
+    const noSurfaceState = await readStateAfterSave(page, 320);
+    check(noSurfaceState.surface === null && noSurfaceState.backdrop?.id === 'paper', 'карточка «Без поверхности» убирает поверхность, оставляя фон', noSurfaceState.surface);
+    const eNone = await envUiInfo(page);
+    check(eNone.pressedSurfaces.join(',') === 'none' && eNone.surfaceColor.hidden === true, 'после «Без поверхности» отмечена карточка none, секция цвета скрыта');
+    const sceneNoSurface = await sceneShot(page);
+    check((await diffShots(sceneRedVelvet, sceneNoSurface)).diffPixels > 50000, 'снятие поверхности заметно меняет кадр');
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(340);
+    const restoredSurface = await readStateAfterSave(page, 320);
+    check(restoredSurface.surface?.id === 'velvet' && restoredSurface.surface?.color === '#6d2733', 'отмена возвращает бордовый бархат на место');
+
+    // «Для рисования»: фон и поверхность остаются, маркеры и панели скрыты.
+    await page.locator('#model-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(260);
+    const sceneBeforeDrawing = await sceneShot(page);
+    const cornerBefore = await pixelAt(sceneBeforeDrawing, 30, 150, P.width, P.height);
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(300);
+    const drawingInfo = await domInfo(page);
+    check(drawingInfo.visibleControls.length === 1 && drawingInfo.visibleControls[0] === 'drawing-return', 'в «Для рисования» остаётся только «Вернуться»');
+    const drawingShot = await sceneShot(page);
+    const cornerDrawing = await pixelAt(drawingShot, 30, 150, P.width, P.height);
+    check(cornerDrawing.rgba.every((v, i) => v === cornerBefore.rgba[i]), 'в «Для рисования» фон остаётся на месте', { before: cornerBefore.rgba, drawing: cornerDrawing.rgba });
+    const sceneCenterDrawing = await pixelAt(drawingShot, 410, 430, P.width, P.height);
+    const sceneCenterBefore = await pixelAt(sceneBeforeDrawing, 410, 430, P.width, P.height);
+    check(sceneCenterDrawing.rgba.every((v, i) => v === sceneCenterBefore.rgba[i]), 'модель и поверхность в «Для рисования» не меняются (скрыты только маркеры)');
+    await page.locator('#drawing-return').tap();
+    await page.waitForTimeout(320);
+    const afterDrawingState = await readStateAfterSave(page, 260);
+    check(afterDrawingState.surface?.id === 'velvet' && afterDrawingState.backdrop?.id === 'paper', 'выход из «Для рисования» сохраняет фон и поверхность');
+
+    // «В Фото»: PNG с фоном и поверхностью непрозрачен и отличается от серого градиента.
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const sharedPhoto = await shareViaFormat(page, '1:1', 1);
+    const photoOpaque = await opaqueStats(sharedPhoto.buffer);
+    check(photoOpaque.nonOpaque === 0, 'PNG «В Фото» с фоном непрозрачен по всему кадру', { nonOpaque: photoOpaque.nonOpaque });
+    const photoCorner = await pixelAt(sharedPhoto.buffer, 40, 40, 2360, 2360);
+    check(photoCorner.rgba[0] > photoCorner.rgba[2] + 2, 'в углу снимка — бумажный фон, а не серый градиент', photoCorner.rgba);
+    const afterPhotoState = await readStateAfterSave(page, 320);
+    check(afterPhotoState.backdrop?.id === 'paper' && afterPhotoState.surface?.id === 'velvet', 'снимок «В Фото» не меняет выбранные фон и поверхность');
+
+    record(section, 'portraitFlow', {
+      plasterDiff: plasterDiff.diffPixels,
+      colorDiff: colorDiff.diffPixels,
+      bounceNeck: bounce.regions.neck.delta,
+      bounceTable: bounce.regions.table.delta,
+      photoOpaque: photoOpaque.nonOpaque,
+    });
+  });
+
+  /* --- D. Обе лампы и окружение: вторая лампа светит на фон и стол, без ламп рефлекса нет --- */
+  await withSession(
+    {
+      viewport: P,
+      seed: {
+        ...DEFAULT_STATE,
+        hasRotated: true,
+        backdrop: { id: 'paper', color: '#ece5d8' },
+        surface: { id: 'marble', color: '#e4e0d8' },
+        secondLight: { ...SECOND_LIGHT_DEFAULT },
+      },
+    },
+    async ({ page }) => {
+      const boxes = { head: [300, 330, 530, 600], table: [200, 880, 620, 1100], wall: [24, 130, 200, 300] };
+      const bothShot = await sceneShot(page, 'stage7-10-both-lamps.png');
+      const bothStats = await opaqueStats(bothShot);
+      await page.locator('#light-trigger').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.panelKind === 'light', null, { timeout: 4000 });
+      await waitPanelOpaque(page);
+      await page.locator('#lamp-toggle-2').tap();
+      await page.waitForTimeout(380);
+      const secondOffState = await readStateAfterSave(page, 320);
+      check(secondOffState.secondLight?.enabled === false, 'вторая лампа выключена выключателем панели «Свет»');
+      await page.locator('#light-done').tap();
+      await page.waitForSelector('#app[data-panel="closed"]');
+      await page.waitForTimeout(300);
+      const oneLampShot = await sceneShot(page);
+      const secondDiff = await compareScenes(bothShot, oneLampShot, P.width, P.height, boxes);
+      check(secondDiff.interior.changedFraction > 0.05, 'выключение второй лампы заметно меняет кадр', secondDiff.interior);
+      check(secondDiff.regions.table.delta < -2.5, 'вторая лампа освещает поверхность: при её выключении стол темнеет', secondDiff.regions.table);
+      check(secondDiff.regions.wall.delta < -1, 'вторая лампа освещает фон: при её выключении стена темнеет', secondDiff.regions.wall);
+      check(secondDiff.regions.head.changedFraction > 0.05, 'вторая лампа меняет свет на голове', secondDiff.regions.head);
+
+      // Возвращаем вторую лампу, меняем её цвет на тёплый и смотрим на фон/стол.
+      await page.locator('#light-trigger').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.panelKind === 'light', null, { timeout: 4000 });
+      await waitPanelOpaque(page);
+      await page.locator('#lamp-select-2').tap();
+      await page.locator('#lamp-toggle-2').tap();
+      await page.waitForTimeout(300);
+      await page.locator('#color-warm').tap();
+      await page.waitForTimeout(380);
+      const warmState = await readStateAfterSave(page, 320);
+      check(warmState.secondLight?.enabled === true && warmState.secondLight?.color === 'warm', 'вторая лампа включена и перекрашена в тёплый');
+      await page.locator('#light-done').tap();
+      await page.waitForSelector('#app[data-panel="closed"]');
+      await page.waitForTimeout(300);
+      const warmShot = await sceneShot(page);
+      const warmDiff = await compareScenes(bothShot, warmShot, P.width, P.height, boxes);
+      const tableCool = await pixelAt(bothShot, 300, 1000, P.width, P.height);
+      const tableWarm = await pixelAt(warmShot, 300, 1000, P.width, P.height);
+      const wallCool = await pixelAt(bothShot, 60, 200, P.width, P.height);
+      const wallWarm = await pixelAt(warmShot, 60, 200, P.width, P.height);
+      check(
+        tableWarm.rgba[0] - tableWarm.rgba[2] > tableCool.rgba[0] - tableCool.rgba[2] + 3,
+        'тёплая вторая лампа окрашивает поверхность: стол теплеет (R−B больше)',
+        { cool: tableCool.rgba, warm: tableWarm.rgba, region: warmDiff.regions.table },
+      );
+      check(
+        wallWarm.rgba[0] - wallWarm.rgba[2] > wallCool.rgba[0] - wallCool.rgba[2] + 0.5 ||
+          warmDiff.regions.wall.changedFraction > 0.02,
+        'смена цвета второй лампы меняет и фон',
+        { cool: wallCool.rgba, warm: wallWarm.rgba, region: warmDiff.regions.wall },
+      );
+
+      // Гасим обе лампы: без света отражённый env-свет должен быть нулевым (кадр темнеет, не светится).
+      await page.locator('#light-trigger').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.panelKind === 'light', null, { timeout: 4000 });
+      await waitPanelOpaque(page);
+      await page.locator('#lamp-toggle-2').tap();
+      await page.locator('#lamp-select-1').tap();
+      await page.locator('#lamp-toggle-1').tap();
+      await page.waitForTimeout(400);
+      const darkState = await readStateAfterSave(page, 320);
+      check(darkState.primaryLight.enabled === false && darkState.secondLight?.enabled === false, 'обе лампы выключены');
+      await page.locator('#light-done').tap();
+      await page.waitForSelector('#app[data-panel="closed"]');
+      await page.waitForTimeout(300);
+      const darkShot = await sceneShot(page);
+      const darkStats = await opaqueStats(darkShot);
+      check(darkStats.meanLuma < bothStats.meanLuma - 12, 'с выключенными лампами окружение не светится: кадр заметно темнее', { both: bothStats.meanLuma, dark: darkStats.meanLuma });
+      check(darkStats.meanLuma > 3, 'при выключенных лампах остаётся только мягкий общий свет (кадр не чёрный)', { dark: darkStats.meanLuma });
+      record(section, 'lights', { both: bothStats.meanLuma, dark: darkStats.meanLuma, secondDiff: secondDiff.regions, warmDiff: warmDiff.regions });
+    },
+  );
+
+  /* --- E. Раскладки и 200%: вкладки цельны, панель не накрывает модель, всё достижимо прокруткой --- */
+  const layouts = [
+    ['портрет 820×1180', { width: 820, height: 1180 }, false, 'bottom'],
+    ['альбом 1180×820', { width: 1180, height: 820 }, false, 'side'],
+    ['узкий 540×900', { width: 540, height: 900 }, false, 'bottom'],
+    ['портрет 200% 820×1180', { width: 820, height: 1180 }, true, 'bottom'],
+    ['альбом 200% 1180×820', { width: 1180, height: 820 }, true, 'side'],
+    ['узкий 200% 540×900', { width: 540, height: 900 }, true, 'bottom'],
+  ];
+  const layoutSummary = {};
+  for (const [name, viewport, large, expectedLayout] of layouts) {
+    await withSession({ viewport, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+      if (large) {
+        await page.addStyleTag({ content: 'html{font-size:32px !important}' });
+        await page.waitForFunction(() => document.getElementById('app').dataset.textScale === 'large', null, { timeout: 4000 });
+        await page.waitForTimeout(220);
+      }
+      const before = await domInfo(page);
+      check(before.app.layout === expectedLayout, `${name}: раскладка ${expectedLayout}`, { layout: before.app.layout });
+      if (large) check(before.app.textScale === 'large', `${name}: приложение распознало крупный текст`);
+      const sceneBeforeOpen = await sceneShot(page);
+      const silhouette = await analyzeSingle(sceneBeforeOpen, viewport.width, viewport.height);
+      const modelBottom = silhouette.alpha.bboxCss[3];
+      await openModelPanel(page);
+      const mInfo = await envUiInfo(page);
+      if (!large) {
+        check(mInfo.scroll.h <= mInfo.scroll.ch + 1, `${name}: вкладка «Модель» помещается в панель без прокрутки`, mInfo.scroll);
+      } else {
+        check(mInfo.scroll.h > mInfo.scroll.ch + 1, `${name}: при 200% вкладка «Модель» прокручивается внутри панели`, mInfo.scroll);
+      }
+      const tabsM = await sceneTabUi(page);
+      check(tabsM.tabs.every((t) => t.scrollW <= t.clientW + 1), `${name}: подписи вкладок («Модель», «Фон», «Поверхность») не обрезаны и не разорваны`, tabsM.tabs.map((t) => [t.id, t.scrollW, t.clientW]));
+      check(tabsM.tabs.every((t) => t.w >= 44 && t.h >= 44), `${name}: вкладки — цели ≥44×44`, tabsM.tabs.map((t) => [t.w, t.h]));
+      if (expectedLayout === 'bottom') {
+        check(mInfo.panel.top > modelBottom + 1, `${name}: верх панели «Сцена» ниже силуэта модели`, { panelTop: +mInfo.panel.top.toFixed(1), modelBottom });
+      }
+      await openSceneTab(page, 'backdrop');
+      const bEnv = await envUiInfo(page);
+      check(bEnv.scroll.w <= bEnv.scroll.cw + 1, `${name}: у вкладки «Фон» нет горизонтальной прокрутки`, bEnv.scroll);
+      check(bEnv.panel.left >= -0.5 && bEnv.panel.right <= viewport.width + 0.5 && bEnv.panel.bottom <= viewport.height + 0.5, `${name}: панель «Сцена» в пределах экрана`, bEnv.panel);
+      if (expectedLayout === 'bottom') {
+        check(bEnv.panel.top > modelBottom + 1, `${name}: длинная вкладка «Фон» не поднимается выше силуэта модели`, { panelTop: +bEnv.panel.top.toFixed(1), modelBottom });
+      }
+      if (large) {
+        check(bEnv.scroll.h > bEnv.scroll.ch + 1, `${name}: при 200% содержимое вкладки прокручивается внутри панели`, bEnv.scroll);
+      }
+      // Последняя карточка и её цвет достигаются прокруткой внутри панели.
+      await page.locator('#backdrop-card-curtain').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(120);
+      await tapBackdropCard(page, 'curtain');
+      const chosen = await readStateAfterSave(page, 320);
+      check(chosen.backdrop?.id === 'curtain' && chosen.backdrop?.color === '#e2d8c4', `${name}: карточка «Штора со складками» доступна прокруткой и выбирается`);
+      check((await envUiInfo(page)).backdropColor.chips.length === 7, `${name}: палитра выбранной шторы содержит 7 цветов`);
+      if (large) {
+        const picker = page.locator('#backdrop-color-picker');
+        await picker.scrollIntoViewIfNeeded();
+        const pr = await picker.boundingBox();
+        check(pr !== null && pr.height >= 44 && pr.width >= 44, `${name}: пикер своего цвета достигается прокруткой и не меньше 44 px`, pr);
+      }
+      const tabsAfter = await sceneTabUi(page);
+      check(tabsAfter.tabs.every((t) => t.scrollW <= t.clientW + 1), `${name}: после прокрутки подписи вкладок по-прежнему целы`);
+      if (large) await fullShot(page, `stage7-20-${name.replace(/[^a-z0-9]+/gi, '-')}.png`);
+      layoutSummary[name] = { panelTop: +bEnv.panel.top.toFixed(1), modelBottom, panelH: +bEnv.panel.h.toFixed(1), scroll: bEnv.scroll };
+    });
+  }
+  record(section, 'layouts', layoutSummary);
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   log('START', `LAN URL: ${BASE_URL}; Edge: ${EDGE}`);
@@ -8411,6 +8994,7 @@ async function main() {
     ['14. Поворот после работы со светом', sectionRotationAfterLight],
     ['15. Выбор модели (этап 6)', sectionModelChoice],
     ['16. Анимация света (fix5)', sectionLightAnimation],
+    ['17. Фон и поверхность (этап 7)', sectionBackdropSurface],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')

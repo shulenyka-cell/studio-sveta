@@ -62,7 +62,7 @@ describe('исходное состояние сцены', () => {
   it('задаёт голову в три четверти, масштаб 1, одну белую лампу и верхний боковой свет', () => {
     const state = createDefaultState();
     expect(state).toEqual({
-      version: 4,
+      version: 5,
       yaw: 26,
       pitch: -3,
       zoom: 1,
@@ -73,6 +73,8 @@ describe('исходное состояние сцены', () => {
       primaryLight: { enabled: true, intensity: 100, color: 'white' },
       secondLight: null,
       subject: 'houdon',
+      backdrop: null,
+      surface: null,
       hasRotated: false,
     });
     expect(state.yaw).toBe(DEFAULTS.yaw);
@@ -136,7 +138,8 @@ describe('validateState: границы и типы', () => {
     ['массив', []],
     ['строка', 'state'],
     ['пустой объект', {}],
-    ['другая версия', { ...createDefaultState(), version: 5 }],
+    ['другая версия', { ...createDefaultState(), version: 6 }],
+    ['прежняя версия 4', { ...createDefaultState(), version: 4 }],
     ['прежняя версия 3', { ...createDefaultState(), version: 3 }],
     ['прежняя версия 2', { ...createDefaultState(), version: 2 }],
     ['старая версия 1', { ...createDefaultState(), version: 1 }],
@@ -250,14 +253,14 @@ describe('разбор и загрузка сохранения', () => {
     expect(parseSceneState('{"version":1}')).toBeNull();
   });
 
-  it('parseSceneState читает сохранённый снимок версии 4', () => {
+  it('parseSceneState читает сохранённый снимок версии 5', () => {
     const parsed = parseSceneState(JSON.stringify(validState({ yaw: 370, hasRotated: true })));
     expect(parsed).not.toBeNull();
     expect(parsed?.yaw).toBe(10);
     expect(parsed?.hasRotated).toBe(true);
   });
 
-  it('старый снимок версии 1 переводится в версию 4 без потери света и ракурса', () => {
+  it('старый снимок версии 1 переводится в версию 5 без потери света и ракурса', () => {
     const legacy = {
       version: 1,
       yaw: 48,
@@ -269,7 +272,7 @@ describe('разбор и загрузка сохранения', () => {
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toEqual({
-      version: 4,
+      version: 5,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -280,12 +283,14 @@ describe('разбор и загрузка сохранения', () => {
       primaryLight: { enabled: true, intensity: 100, color: 'white' },
       secondLight: null,
       subject: 'houdon',
+      backdrop: null,
+      surface: null,
       hasRotated: true,
     });
     expect(validateState(legacy)).toBeNull();
   });
 
-  it('снимок версии 2 переводится в версию 4: обе лампы, кадр и поворот сохраняются, модель — обрубовка', () => {
+  it('снимок версии 2 переводится в версию 5: обе лампы, кадр и поворот сохраняются, модель — обрубовка', () => {
     const legacy = {
       version: 2,
       yaw: 48,
@@ -302,13 +307,15 @@ describe('разбор и загрузка сохранения', () => {
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toEqual({
       ...legacy,
-      version: 4,
+      version: 5,
       subject: 'houdon',
+      backdrop: null,
+      surface: null,
     });
     expect(validateState(legacy)).toBeNull();
   });
 
-  it('снимок версии 3 переводится в версию 4: свет, поза, масштаб, кадр и лампы сохраняются, hairVisible отбрасывается', () => {
+  it('снимок версии 3 переводится в версию 5: свет, поза, масштаб, кадр и лампы сохраняются, hairVisible отбрасывается', () => {
     const legacy = {
       version: 3,
       yaw: 48,
@@ -326,7 +333,7 @@ describe('разбор и загрузка сохранения', () => {
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).not.toBeNull();
     expect(migrated).toEqual({
-      version: 4,
+      version: 5,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -337,6 +344,8 @@ describe('разбор и загрузка сохранения', () => {
       primaryLight: { enabled: false, intensity: 85, color: 'warm' },
       secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: 210, elevation: -15 },
       subject: 'houdon',
+      backdrop: null,
+      surface: null,
       hasRotated: true,
     });
     expect(migrated && 'hairVisible' in migrated).toBe(false);
@@ -360,8 +369,10 @@ describe('разбор и загрузка сохранения', () => {
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toMatchObject({
-      version: 4,
+      version: 5,
       subject: 'houdon',
+      backdrop: null,
+      surface: null,
       yaw: 350,
       pitch: -12,
       azimuth: 322,
@@ -391,7 +402,7 @@ describe('разбор и загрузка сохранения', () => {
     expect(parseSceneState(JSON.stringify({ ...legacy, primaryLight: { enabled: true, intensity: 100, color: 'white' }, pitch: 99 }))).toBeNull();
   });
 
-  it('loadSceneState читает валидный снимок версии 4', () => {
+  it('loadSceneState читает валидный снимок версии 5', () => {
     const storage = new MemoryStorage();
     const saved = validState({
       yaw: 123.5,
@@ -447,6 +458,7 @@ describe('разбор и загрузка сохранения', () => {
     expect(Object.keys(raw).sort()).toEqual(
       [
         'azimuth',
+        'backdrop',
         'elevation',
         'hasRotated',
         'panX',
@@ -455,6 +467,7 @@ describe('разбор и загрузка сохранения', () => {
         'primaryLight',
         'secondLight',
         'subject',
+        'surface',
         'version',
         'yaw',
         'zoom',
@@ -734,9 +747,9 @@ describe('две независимые лампы (этап 4)', () => {
 });
 
 describe('версия формата сохранения', () => {
-  it('текущая версия — четвёртая (этап 6), прежние снимки переводятся при чтении', () => {
-    expect(STATE_VERSION).toBe(4);
-    expect(createDefaultState().version).toBe(4);
+  it('текущая версия — пятая (этап 7), прежние снимки переводятся при чтении', () => {
+    expect(STATE_VERSION).toBe(5);
+    expect(createDefaultState().version).toBe(5);
   });
 });
 
@@ -839,14 +852,21 @@ describe('выбор учебной модели (этап 6)', () => {
       subject: 'aphrodite',
       hasRotated: true,
     };
-    const expected = { ...saved, subject: 'female_anatomy', secondLight: { ...saved.secondLight } };
-    const expectedMale = { ...saved, subject: 'male_anatomy', secondLight: { ...saved.secondLight } };
-    // validateState и parseSceneState возвращают уже нормализованное состояние.
-    expect(validateState(saved)).toEqual(expected);
-    expect(validateState(saved)?.subject).toBe('female_anatomy');
-    expect(validateState({ ...saved, subject: 'faustina' })).toEqual(expected);
-    expect(validateState({ ...saved, subject: 'model_woman' })).toEqual(expected);
-    expect(validateState({ ...saved, subject: 'ilya' })).toEqual(expectedMale);
+    const expected = {
+      ...saved,
+      version: 5,
+      subject: 'female_anatomy',
+      secondLight: { ...saved.secondLight },
+      backdrop: null,
+      surface: null,
+    };
+    const expectedMale = { ...expected, subject: 'male_anatomy' };
+    // validateState проверяет только актуальную версию; v4 читает parseSceneState/loadSceneState.
+    expect(validateState(saved)).toBeNull();
+    expect(validateState({ ...saved, version: 5, backdrop: null, surface: null })?.subject).toBe('female_anatomy');
+    expect(validateState({ ...saved, version: 5, subject: 'faustina', backdrop: null, surface: null })).toEqual(expected);
+    expect(validateState({ ...saved, version: 5, subject: 'model_woman', backdrop: null, surface: null })).toEqual(expected);
+    expect(validateState({ ...saved, version: 5, subject: 'ilya', backdrop: null, surface: null })).toEqual(expectedMale);
     expect(parseSceneState(JSON.stringify(saved))).toEqual(expected);
     expect(parseSceneState(JSON.stringify({ ...saved, subject: 'faustina' }))).toEqual(expected);
     expect(parseSceneState(JSON.stringify({ ...saved, subject: 'model_woman' }))).toEqual(expected);
@@ -864,7 +884,14 @@ describe('выбор учебной модели (этап 6)', () => {
       const storage = new MemoryStorage();
       storage.data.set(STORAGE_KEY, JSON.stringify(seed));
       const loaded = loadSceneState(storage);
-      expect(loaded).toEqual({ ...saved, subject: canonical, secondLight: { ...saved.secondLight } });
+      expect(loaded).toEqual({
+        ...saved,
+        version: 5,
+        subject: canonical,
+        secondLight: { ...saved.secondLight },
+        backdrop: null,
+        surface: null,
+      });
       expect(loaded.subject).toBe(canonical);
       expect(loaded.yaw).toBe(48);
       expect(loaded.pitch).toBe(5);
@@ -908,8 +935,16 @@ describe('выбор учебной модели (этап 6)', () => {
       subject: 'model_woman',
       hasRotated: true,
     };
-    const expected = { ...snapshot, subject: 'female_anatomy', secondLight: { ...snapshot.secondLight } };
-    expect(validateState(snapshot)).toEqual(expected);
+    const expected = {
+      ...snapshot,
+      version: 5,
+      subject: 'female_anatomy',
+      secondLight: { ...snapshot.secondLight },
+      backdrop: null,
+      surface: null,
+    };
+    expect(validateState(snapshot)).toBeNull();
+    expect(validateState({ ...snapshot, version: 5, backdrop: null, surface: null })).toEqual(expected);
     expect(parseSceneState(JSON.stringify(snapshot))).toEqual(expected);
     const storage = new MemoryStorage();
     storage.data.set(STORAGE_KEY, JSON.stringify(snapshot));
@@ -944,8 +979,16 @@ describe('выбор учебной модели (этап 6)', () => {
       subject: 'ilya',
       hasRotated: true,
     };
-    const expected = { ...snapshot, subject: 'male_anatomy', secondLight: { ...snapshot.secondLight } };
-    expect(validateState(snapshot)).toEqual(expected);
+    const expected = {
+      ...snapshot,
+      version: 5,
+      subject: 'male_anatomy',
+      secondLight: { ...snapshot.secondLight },
+      backdrop: null,
+      surface: null,
+    };
+    expect(validateState(snapshot)).toBeNull();
+    expect(validateState({ ...snapshot, version: 5, backdrop: null, surface: null })).toEqual(expected);
     expect(parseSceneState(JSON.stringify(snapshot))).toEqual(expected);
     const storage = new MemoryStorage();
     storage.data.set(STORAGE_KEY, JSON.stringify(snapshot));

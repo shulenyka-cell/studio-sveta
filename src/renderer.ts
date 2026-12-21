@@ -18,11 +18,33 @@
 
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { getBackdrop, getSurface, type BackdropId, type SurfaceId } from './environment';
+import {
+  ENV_BOUNCE,
+  bounceLightIntensity,
+  computeEnvBounce,
+  supportLift,
+  surfaceApronZ,
+  type Bounds3,
+} from './environmentMath';
+import { createCycloramaGeometry, createSurfaceGeometry } from './environmentStage';
+import {
+  EnvironmentMaterialLibrary,
+  TEXTURE_SIZE,
+  TEXTURE_SIZE_LOW,
+  type MaterialVariant,
+} from './environmentTextures';
 import { clampViewPan, computeFrame, computePhotoFrame } from './framing';
 import { LAMP_MARKER_SIZE, lampMarkers, type LampMarkerKind } from './lampVisuals';
 import { LIGHT_RADIUS, degToRad, lightPosition } from './lightMath';
 import { prefersTouchQuality, qualityFor, type SceneQuality } from './quality';
-import { createDefaultState, lightColorHex, type LightColorId, type SceneState } from './state';
+import {
+  LIGHT_COLORS,
+  createDefaultState,
+  lightColorHex,
+  type LightColorId,
+  type SceneState,
+} from './state';
 import { getSubject, type SubjectId } from './subjects';
 
 /** Базовая высота головы в условных единицах сцены; от неё считается общий кадр. */
@@ -91,6 +113,13 @@ export interface StudioSceneCallbacks {
 interface CachedSubject {
   /** Готовая группа в системе координат pivot: приведена к кадру и центрирована. */
   readonly group: THREE.Group;
+  /**
+   * Габарит модели в системе pivot при yaw = 0, pitch = 0 (после масштаба и
+   * собственного поворота примитива). По нему сажается модель на поверхность:
+   * seatY = restBounds.min.y, наклон поднимает pivot (supportLift), а фартук
+   * столешницы выносится за горизонтальный радиус габарита.
+   */
+  readonly restBounds: THREE.Box3;
   /** Освобождает геометрию этой модели (материал гипса общий, он не трогается). */
   dispose(): void;
 }
@@ -111,6 +140,22 @@ export class StudioScene {
   private readonly secondSpot: THREE.SpotLight;
   private readonly bounce: THREE.PointLight;
   private readonly ambient: THREE.HemisphereLight;
+  /**
+   * Отражённый свет от выбранных поверхности и фона (этап 7): два отдельных
+   * мягких PointLight без теней. При backdrop = null и surface = null они
+   * гарантированно выключены (intensity = 0, visible = false), поэтому
+   * прежние BounceFill, AmbientFill и картинка не меняются.
+   */
+  private readonly envBounceSurface: THREE.PointLight;
+  private readonly envBounceBackdrop: THREE.PointLight;
+  /** Группа окружения (циклорама и поверхность) — в scene, не в pivot. */
+  private readonly envGroup = new THREE.Group();
+  private readonly envMaterials: EnvironmentMaterialLibrary;
+  private backdropMesh: THREE.Mesh | null = null;
+  private surfaceMesh: THREE.Mesh | null = null;
+  /** Сигнатуры построенной геометрии, чтобы не пересобирать её на каждом кадре. */
+  private backdropKey: string | null = null;
+  private surfaceKey: string | null = null;
   /**
    * Шарики-маркеры источников света (ключ, вторая лампа, рефлекс). Это только
    * визуализация: свет сцены считается по-прежнему в applyLamp/applyBounce,
@@ -205,6 +250,25 @@ export class StudioScene {
     this.ambient.name = 'AmbientFill';
     this.scene.add(this.ambient);
 
+    // Окружение (этап 7): материалы с процедурными картами; размер карт следует
+    // профилю качества (512² на компьютере, 256² на сенсорном iPad).
+    this.envMaterials = new EnvironmentMaterialLibrary(
+      this.quality.shadowMapSize >= 2048 ? TEXTURE_SIZE : TEXTURE_SIZE_LOW,
+      Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
+    );
+    this.envGroup.name = 'Environment';
+    this.scene.add(this.envGroup);
+
+    this.envBounceSurface = new THREE.PointLight(0xffffff, 0, 0, LOOK.spotDecay);
+    this.envBounceSurface.name = 'EnvBounceSurface';
+    this.envBounceSurface.castShadow = false;
+    this.envBounceSurface.visible = false;
+    this.envBounceBackdrop = new THREE.PointLight(0xffffff, 0, 0, LOOK.spotDecay);
+    this.envBounceBackdrop.name = 'EnvBounceBackdrop';
+    this.envBounceBackdrop.castShadow = false;
+    this.envBounceBackdrop.visible = false;
+    this.scene.add(this.envBounceSurface, this.envBounceBackdrop);
+
     // Маркеры источников света: маленькие полупрозрачные шарики поверх сцены
     // (depthTest выключен — маркер виден, даже если лампа за головой). Материал
     // не тонируется, цвет — цвет своей лампы; прозрачность < 0.5, чтобы
@@ -246,6 +310,7 @@ export class StudioScene {
     this.resize();
     this.applyLightAndPose();
     this.ensureSubject(this.state.subject);
+    this.applyEnvironment();
   }
 
   /** Прожектор с мягкой картой теней; включение и параметры задаёт applyLightAndPose. */
@@ -276,6 +341,7 @@ export class StudioScene {
     this.state = state;
     this.ensureSubject(state.subject);
     this.applyLightAndPose();
+    this.applyEnvironment();
     this.updateCamera();
     this.requestRender();
   }
@@ -350,6 +416,11 @@ export class StudioScene {
           return;
         }
         this.activateSubject(id, entry);
+        // Модель наконец готова: сажаем её на выбранную поверхность (seatY,
+        // подъём при наклоне, геометрия постамента/фартука) и обновляем свет.
+        this.applyLightAndPose();
+        this.applyEnvironment();
+        this.updateCamera();
         this.syncLoading();
         this.requestRender();
       },
@@ -438,8 +509,11 @@ export class StudioScene {
       }
     }
     wrapper.add(root);
+    wrapper.updateMatrix();
+    const restBounds = box.clone().applyMatrix4(wrapper.matrix);
     return {
       group: wrapper,
+      restBounds,
       dispose: () => {
         for (const mesh of meshes) mesh.geometry.dispose();
       },
@@ -493,12 +567,25 @@ export class StudioScene {
       group.rotation.set(degToRad(24), degToRad(18), 0);
     }
     group.add(mesh);
-    return { group, dispose: () => geometry.dispose() };
+    group.updateMatrix();
+    // Для куба это габарит повёрнутой группы (Box3.setFromObject обходит
+    // геометрию и учитывает поворот), для шара — его сфера.
+    const restBounds = new THREE.Box3().setFromObject(group);
+    return { group, restBounds, dispose: () => geometry.dispose() };
   }
 
   private applyLightAndPose(): void {
     const state = this.state;
-    this.pivot.rotation.set(degToRad(state.pitch), degToRad(state.yaw), 0);
+    const pitchRad = degToRad(state.pitch);
+    this.pivot.rotation.set(pitchRad, degToRad(state.yaw), 0);
+    // При активной поверхности наклон может опустить край габарита ниже seatY:
+    // поднимаем pivot ровно настолько, чтобы нижняя точка осталась на поверхности.
+    // Без поверхности (и пока модель не готова) pivot стоит на прежнем месте (y = 0).
+    const lift =
+      state.surface !== null && this.activeEntry
+        ? supportLift(this.boundsOf(this.activeEntry.restBounds), pitchRad)
+        : 0;
+    this.pivot.position.y = lift;
 
     this.applyLamp(
       this.spot,
@@ -523,7 +610,166 @@ export class StudioScene {
       this.secondSpot.visible = false;
       this.secondSpot.castShadow = false;
     }
+    this.applyEnvBounce();
     this.updateLampMarkers();
+  }
+
+  /** Плоский габарит для чистой математики окружения. */
+  private boundsOf(box: THREE.Box3): Bounds3 {
+    return {
+      minX: box.min.x,
+      minY: box.min.y,
+      minZ: box.min.z,
+      maxX: box.max.x,
+      maxY: box.max.y,
+      maxZ: box.max.z,
+    };
+  }
+
+  /** Рецепт дерева для поверхности: светлое/тёмное дерево — разные оттенки лака. */
+  private surfaceVariant(id: SurfaceId): MaterialVariant {
+    if (id === 'wood_light') return 'wood_light';
+    if (id === 'wood_dark') return 'wood_dark';
+    return 'default';
+  }
+
+  /**
+   * Отражённый свет от окружения (этап 7): два мягких PointLight без теней,
+   * освещённость и цвет считает чистая computeEnvBounce. При выключенных
+   * лампах или без окружения оба источника погашены и скрыты.
+   */
+  private applyEnvBounce(): void {
+    const state = this.state;
+    const lamps = [
+      {
+        enabled: state.primaryLight.enabled,
+        intensity: state.primaryLight.intensity,
+        color: LIGHT_COLORS.find((item) => item.id === state.primaryLight.color)?.css ?? '#ffffff',
+      },
+    ];
+    const second = state.secondLight;
+    if (second) {
+      lamps.push({
+        enabled: second.enabled,
+        intensity: second.intensity,
+        color: LIGHT_COLORS.find((item) => item.id === second.color)?.css ?? '#ffffff',
+      });
+    }
+    const channels = computeEnvBounce(lamps, state.backdrop?.color ?? null, state.surface?.color ?? null);
+    const entry = this.activeEntry;
+    const surface = channels.surface;
+    if (surface && entry) {
+      const x = 0;
+      const y = entry.restBounds.min.y + ENV_BOUNCE.surfaceLift;
+      const z = ENV_BOUNCE.surfaceForward;
+      this.envBounceSurface.position.set(x, y, z);
+      this.envBounceSurface.color.setRGB(surface.r, surface.g, surface.b, THREE.LinearSRGBColorSpace);
+      this.envBounceSurface.intensity = bounceLightIntensity(surface.intensity, x, y, z);
+      this.envBounceSurface.visible = true;
+    } else {
+      this.envBounceSurface.intensity = 0;
+      this.envBounceSurface.visible = false;
+    }
+    const backdrop = channels.backdrop;
+    if (backdrop) {
+      const x = ENV_BOUNCE.backdropX;
+      const y = ENV_BOUNCE.backdropY;
+      const z = ENV_BOUNCE.backdropZ;
+      this.envBounceBackdrop.position.set(x, y, z);
+      this.envBounceBackdrop.color.setRGB(backdrop.r, backdrop.g, backdrop.b, THREE.LinearSRGBColorSpace);
+      this.envBounceBackdrop.intensity = bounceLightIntensity(backdrop.intensity, x, y, z);
+      this.envBounceBackdrop.visible = true;
+    } else {
+      this.envBounceBackdrop.intensity = 0;
+      this.envBounceBackdrop.visible = false;
+    }
+  }
+
+  /** Освобождает геометрию окружения выбранного вида (материалы живут в библиотеке). */
+  private disposeBackdropMesh(): void {
+    if (!this.backdropMesh) return;
+    this.envGroup.remove(this.backdropMesh);
+    this.backdropMesh.geometry.dispose();
+    this.backdropMesh = null;
+    this.backdropKey = null;
+  }
+
+  private disposeSurfaceMesh(): void {
+    if (!this.surfaceMesh) return;
+    this.envGroup.remove(this.surfaceMesh);
+    this.surfaceMesh.geometry.dispose();
+    this.surfaceMesh = null;
+    this.surfaceKey = null;
+  }
+
+  /**
+   * Синхронизирует окружение с состоянием: строит/переиспользует циклораму и
+   * поверхность только при смене варианта, модели или seatY. Смена цвета,
+   * яркости/цвета ламп и анимация геометрию и карты не пересоздают.
+   */
+  private applyEnvironment(): void {
+    const state = this.state;
+    const entry = this.activeEntry;
+    const hasSurface = state.surface !== null && entry !== null;
+
+    // Фон: пол циклорамы строится только при выбранной поверхности (постамент
+    // стоит на полу; без поверхности фон — бесконечная стена, модель не парит).
+    if (state.backdrop) {
+      const id: BackdropId = state.backdrop.id;
+      const key = `${id}:${hasSurface ? 'floor' : 'wall'}`;
+      if (!this.backdropMesh || this.backdropKey !== key) {
+        this.disposeBackdropMesh();
+        const info = getBackdrop(id);
+        const material = this.envMaterials.acquire('backdrop', info.material, 'default', state.backdrop.color);
+        const geometry = createCycloramaGeometry(id, hasSurface);
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.name = `Backdrop:${id}`;
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        mesh.renderOrder = -2;
+        this.envGroup.add(mesh);
+        this.backdropMesh = mesh;
+        this.backdropKey = key;
+      } else {
+        // Тот же вариант: обновляем только цвет (и sheenColor), без needsUpdate.
+        const info = getBackdrop(id);
+        this.envMaterials.acquire('backdrop', info.material, 'default', state.backdrop.color);
+      }
+    } else {
+      this.disposeBackdropMesh();
+      this.envMaterials.releaseSlot('backdrop');
+    }
+
+    // Поверхность: зависит от seatY и габарита активной модели.
+    if (hasSurface && state.surface && entry) {
+      const id: SurfaceId = state.surface.id;
+      const info = getSurface(id);
+      const bounds = this.boundsOf(entry.restBounds);
+      const seatY = bounds.minY;
+      const apronZ = info.kind === 'plane' ? surfaceApronZ(bounds) : 0;
+      const key = `${id}:${seatY.toFixed(4)}:${apronZ.toFixed(4)}`;
+      const variant = this.surfaceVariant(id);
+      if (!this.surfaceMesh || this.surfaceKey !== key) {
+        this.disposeSurfaceMesh();
+        const material = this.envMaterials.acquire('surface', info.material, variant, state.surface.color);
+        const geometry = createSurfaceGeometry(id, seatY, bounds);
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.name = `Surface:${id}`;
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        mesh.renderOrder = -1;
+        this.envGroup.add(mesh);
+        this.surfaceMesh = mesh;
+        this.surfaceKey = key;
+      } else {
+        this.envMaterials.acquire('surface', info.material, variant, state.surface.color);
+      }
+    } else {
+      this.disposeSurfaceMesh();
+      this.envMaterials.releaseSlot('surface');
+    }
   }
 
   /**
@@ -745,6 +991,14 @@ export class StudioScene {
     this.canvas.removeEventListener('webglcontextlost', this.handleContextLost);
     this.spot.shadow.map?.dispose();
     this.secondSpot.shadow.map?.dispose();
+    this.disposeBackdropMesh();
+    this.disposeSurfaceMesh();
+    this.scene.remove(this.envGroup, this.envBounceSurface, this.envBounceBackdrop);
+    this.envBounceSurface.intensity = 0;
+    this.envBounceBackdrop.intensity = 0;
+    this.envBounceSurface.visible = false;
+    this.envBounceBackdrop.visible = false;
+    this.envMaterials.dispose();
     if (this.activeEntry) {
       this.pivot.remove(this.activeEntry.group);
       this.activeEntry.dispose();

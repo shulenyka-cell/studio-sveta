@@ -1969,3 +1969,598 @@ input {
     transition: none;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Панель «Сцена» (этап 7): вкладки «Модель / Фон / Поверхность»        */
+/* ------------------------------------------------------------------ */
+
+/* Шапка и вкладки закреплены сверху, содержимое вкладки прокручивается
+   внутри панели (низкая/узкая раскладка, 200% текста). */
+.scene-panel {
+  padding: 0;
+}
+
+.scene-top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 12px 18px 6px;
+  border-radius: 27px 27px 0 0;
+  background: linear-gradient(180deg, rgba(34, 38, 45, 0.985) 0%, rgba(28, 32, 38, 0.985) 100%);
+  box-shadow: 0 8px 12px -10px rgba(0, 0, 0, 0.55);
+}
+
+.scene-head {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.scene-head .model-heading {
+  order: 1;
+  flex: none;
+}
+
+.scene-head #model-done {
+  order: 3;
+  flex: none;
+}
+
+/* Вкладки встроены в строку заголовка: в широких нижних раскладках панель
+   «Модель» не выше прежней и не закрывает модель. В боковой панели и при
+   200% текста вкладки переносятся на свою строку. */
+.scene-tabs {
+  order: 2;
+  flex: 1 1 170px;
+  max-width: 420px;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 3px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.scene-tab {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 0;
+  padding: 6px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #c3ccd6;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  line-height: 1.15;
+  text-align: center;
+  /* Подписи вкладок не рвутся посреди слова: «Поверхность» всегда целиком. */
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.scene-tab.is-active {
+  background: rgba(56, 189, 248, 0.2);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.5);
+}
+
+.scene-tab:focus-visible,
+.scene-choice-card:focus-visible,
+.scene-palette-chip:focus-visible,
+.scene-color-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.scene-pane {
+  padding: 4px 18px 14px;
+}
+
+.scene-pane[hidden] {
+  display: none !important;
+}
+
+.scene-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scene-group-title {
+  margin: 4px 0 0;
+  color: #e4eaf1;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.004em;
+}
+
+/* «Без поверхности» — отдельная карточка над группами «Стол или плоскость» и «Постамент». */
+.scene-none-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.scene-none-row .scene-choice-card {
+  flex: 0 1 200px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .scene-none-row .scene-choice-card {
+  flex-basis: 150px;
+}
+
+.scene-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.scene-choice-card {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px 5px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  color: #dfe5ec;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.scene-choice-card:active {
+  transform: scale(0.97);
+}
+
+.scene-choice-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.34), 0 8px 20px rgba(56, 189, 248, 0.1);
+}
+
+.scene-choice-swatch {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  margin-bottom: 4px;
+  border-radius: 9px;
+  overflow: hidden;
+  background-color: var(--sw-a, #8b8e92);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.scene-choice-card[aria-pressed="true"] .scene-choice-swatch {
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 0 0 1px rgba(56, 189, 248, 0.55);
+}
+
+.scene-choice-name {
+  max-width: 100%;
+  color: #f3f5f7;
+  font-size: 0.78125rem;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-align: center;
+}
+
+.scene-choice-kind {
+  max-width: 100%;
+  color: #a6b1bd;
+  font-size: 0.65625rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-align: center;
+}
+
+.scene-choice-card .model-check {
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+}
+
+/* Образцы фактур — только CSS-градиенты по цветам палитры (--sw-a/b/c). */
+.scene-swatch--none {
+  background: linear-gradient(150deg, #a2a4a6 0%, #85878a 48%, #66696d 100%);
+}
+
+.scene-swatch--none::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.09) 0 2px, transparent 2px 8px);
+}
+
+.scene-swatch--paper {
+  background: linear-gradient(135deg, var(--sw-a) 0%, var(--sw-a) 58%, var(--sw-b) 100%);
+}
+
+.scene-swatch--paper::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(96deg, rgba(0, 0, 0, 0.045) 0 1px, transparent 1px 5px);
+}
+
+.scene-swatch--plaster {
+  background: radial-gradient(120% 95% at 25% 22%, var(--sw-b) 0%, transparent 58%),
+    radial-gradient(95% 95% at 80% 76%, var(--sw-c) 0%, transparent 55%), var(--sw-a);
+}
+
+.scene-swatch--concrete {
+  background: radial-gradient(circle at 22% 32%, rgba(0, 0, 0, 0.2) 0 2px, transparent 3px),
+    radial-gradient(circle at 66% 64%, rgba(0, 0, 0, 0.16) 0 2.5px, transparent 4px),
+    radial-gradient(circle at 46% 82%, rgba(0, 0, 0, 0.12) 0 2px, transparent 3px),
+    radial-gradient(circle at 84% 24%, rgba(0, 0, 0, 0.12) 0 1.5px, transparent 2.5px),
+    linear-gradient(135deg, var(--sw-a) 0%, var(--sw-b) 100%);
+}
+
+.scene-swatch--brick {
+  background: linear-gradient(180deg, transparent 0 22%, rgba(225, 217, 204, 0.9) 22% 27%, transparent 27% 47%,
+      rgba(225, 217, 204, 0.9) 47% 52%, transparent 52% 72%, rgba(225, 217, 204, 0.9) 72% 77%, transparent 77%),
+    repeating-linear-gradient(90deg, transparent 0 21%, rgba(225, 217, 204, 0.82) 21% 24%, transparent 24% 46%,
+      rgba(225, 217, 204, 0.82) 46% 49%, transparent 49% 71%, rgba(225, 217, 204, 0.82) 71% 74%, transparent 74%),
+    linear-gradient(135deg, var(--sw-a) 0%, var(--sw-b) 100%);
+}
+
+.scene-swatch--stone {
+  background: radial-gradient(60% 55% at 30% 35%, var(--sw-c) 0%, transparent 60%),
+    radial-gradient(55% 50% at 72% 68%, var(--sw-b) 0%, transparent 62%),
+    radial-gradient(circle at 78% 24%, rgba(255, 255, 255, 0.2) 0 1.5px, transparent 2.5px),
+    radial-gradient(circle at 22% 74%, rgba(0, 0, 0, 0.16) 0 1.5px, transparent 2.5px), var(--sw-a);
+}
+
+.scene-swatch--linen {
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.09) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.16) 0 1px, transparent 1px 4px),
+    linear-gradient(135deg, var(--sw-a) 0%, var(--sw-b) 100%);
+}
+
+.scene-swatch--velvet {
+  background: radial-gradient(125% 110% at 32% 22%, var(--sw-b) 0%, var(--sw-a) 58%, rgba(0, 0, 0, 0.45) 100%);
+}
+
+.scene-swatch--satin {
+  background: linear-gradient(112deg, var(--sw-a) 0%, var(--sw-c) 24%, var(--sw-a) 40%, var(--sw-b) 55%, var(--sw-c) 70%,
+      var(--sw-a) 86%, var(--sw-b) 100%);
+}
+
+.scene-swatch--curtain {
+  background: repeating-linear-gradient(90deg, var(--sw-a) 0%, var(--sw-c) 9%, var(--sw-a) 16%, var(--sw-b) 24%,
+      var(--sw-a) 32%);
+}
+
+.scene-swatch--wood {
+  background: repeating-linear-gradient(88deg, var(--sw-a) 0 3px, var(--sw-b) 3px 4px, var(--sw-a) 4px 6px,
+      var(--sw-c) 6px 7px, var(--sw-a) 7px 10px);
+}
+
+.scene-swatch--marble {
+  background: linear-gradient(122deg, transparent 34%, rgba(255, 255, 255, 0.55) 37%, transparent 40%, transparent 56%,
+      rgba(70, 80, 92, 0.4) 59%, transparent 62%, transparent 74%, rgba(255, 255, 255, 0.4) 77%, transparent 80%),
+    linear-gradient(150deg, var(--sw-a) 0%, var(--sw-b) 100%);
+}
+
+/* Секция цвета выбранного фона/поверхности. */
+.scene-color {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.scene-color[hidden] {
+  display: none !important;
+}
+
+.scene-color-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 10px;
+  margin-bottom: 6px;
+}
+
+.scene-color-title {
+  margin: 0;
+  color: #f1f4f7;
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.scene-color-current {
+  margin: 0;
+  color: #b7c1cc;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.scene-palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.scene-palette-chip {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 5px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.scene-palette-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.scene-palette-chip:active {
+  transform: scale(0.94);
+}
+
+.scene-palette-dot {
+  position: relative;
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--chip, #8b8e92);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 0 0 2px rgba(255, 255, 255, 0.16),
+    0 2px 5px rgba(0, 0, 0, 0.3);
+}
+
+.scene-palette-chip[aria-pressed="true"] .scene-palette-dot::after {
+  content: "\2713";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 2px rgba(0, 0, 0, 0.9);
+}
+
+.scene-custom-color {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  margin-top: 4px;
+  color: #dde5ee;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scene-color-input {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  width: 58px;
+  height: 44px;
+  padding: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.scene-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.scene-color-input::-webkit-color-swatch {
+  border: 0;
+  border-radius: 7px;
+}
+
+.scene-color-input::-moz-color-swatch {
+  border: 0;
+  border-radius: 7px;
+}
+
+/* Раскладка «сбоку»: три колонки карточек, шапка/вкладки остаются сверху. */
+.app[data-layout="side"] .scene-panel {
+  padding: 0;
+}
+
+.app[data-layout="side"] .scene-top {
+  padding: 14px 16px 6px;
+}
+
+/* В узкой боковой панели вкладки занимают отдельную строку под заголовком
+   (иначе «Сцена», три вкладки и «Готово» не помещаются в 300 px). */
+.app[data-layout="side"] .scene-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.app[data-layout="side"] .scene-tabs {
+  order: 4;
+  flex: 1 1 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.app[data-layout="side"] #model-done {
+  margin-left: auto;
+}
+
+.app[data-layout="side"] .scene-pane {
+  padding: 4px 16px 16px;
+}
+
+.app[data-layout="side"] .scene-choice-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.app[data-layout="side"] .scene-choice-swatch {
+  aspect-ratio: 4 / 3;
+}
+
+/* Раскладка «снизу»: четыре—пять колонок в зависимости от ширины. */
+.app[data-layout="bottom"] .scene-panel {
+  padding: 0;
+  /* Верх панели остаётся ниже силуэта модели (--scene-panel-max считает main.ts
+     из кадра); всё, что не помещается, прокручивается внутри панели. */
+  max-height: var(--scene-panel-max, calc(100% - var(--top-bar-bottom, 64px) - 24px));
+  overflow-y: auto;
+}
+
+.app[data-layout="bottom"] .scene-top {
+  padding: 12px 18px 4px;
+}
+
+.app[data-layout="bottom"] .scene-pane {
+  padding: 2px 18px 8px;
+}
+
+.app[data-layout="bottom"] .scene-choice-swatch {
+  aspect-ratio: 16 / 9;
+}
+
+.app[data-layout="bottom"] .scene-pane .model-grid {
+  gap: 6px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .scene-top {
+  padding: 10px 14px 4px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .scene-pane {
+  padding: 2px 14px 8px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .scene-choice-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .scene-choice-card {
+  border-radius: 12px;
+  padding: 4px 4px 5px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .scene-choice-swatch {
+  border-radius: 8px;
+  aspect-ratio: 16 / 7;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .scene-pane .model-grid {
+  gap: 5px;
+}
+
+/* Крупный текст (200%): вкладки столбцом, карточки — по ширине панели. */
+.app[data-text-scale="large"] .scene-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.app[data-text-scale="large"] .scene-tabs {
+  order: 4;
+  flex: 1 1 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.app[data-text-scale="large"] #model-done {
+  margin-left: auto;
+}
+
+.app[data-text-scale="large"][data-layout="side"] .scene-tabs,
+.app[data-text-scale="large"][data-layout="bottom"][data-narrow="true"] .scene-tabs {
+  flex-direction: column;
+}
+
+.app[data-text-scale="large"] .scene-choice-grid,
+.app[data-layout="side"][data-text-scale="large"] .scene-choice-grid,
+.app[data-layout="bottom"][data-narrow="true"][data-text-scale="large"] .scene-choice-grid {
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+}
+
+.app[data-text-scale="large"] .scene-choice-name,
+.app[data-text-scale="large"] .scene-choice-kind {
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) {
+  .scene-tab:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .scene-tab.is-active:hover {
+    background: rgba(56, 189, 248, 0.26);
+  }
+
+  .scene-choice-card:hover {
+    border-color: rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.09);
+  }
+
+  .scene-choice-card[aria-pressed="true"]:hover {
+    border-color: #7dd3fc;
+    background: rgba(56, 189, 248, 0.2);
+  }
+
+  .scene-palette-chip:hover {
+    border-color: rgba(255, 255, 255, 0.4);
+  }
+
+  .scene-palette-chip[aria-pressed="true"]:hover {
+    border-color: #7dd3fc;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scene-tab,
+  .scene-choice-card,
+  .scene-palette-chip {
+    transition: none;
+  }
+}
