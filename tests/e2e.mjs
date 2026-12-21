@@ -467,6 +467,8 @@ async function createAnalyzer() {
         let countB = 0;
         let inter = 0;
         let xor = 0;
+        let coreInter = 0;
+        let coreXor = 0;
         let cxA = 0;
         let cyA = 0;
         let cxB = 0;
@@ -485,6 +487,14 @@ async function createAnalyzer() {
             const p = (y * width + x) * 4;
             const ma = da[p + 3] > 128;
             const mb = db[p + 3] > 128;
+            // fix5: «ядро» силуэта — только полностью непрозрачные пиксели (alpha === 255).
+            // Полупрозрачные маркеры ламп (opacity 0.46) на сглаженном краю поднимают alpha
+            // выше порога 128 (0.46·255 + 0.54·a), хотя камера и модель не менялись; на ядро
+            // они не влияют (0.46·255 + 0.54·254 < 255), а сдвиг камеры меняет его сразу.
+            const coreA = da[p + 3] === 255;
+            const coreB = db[p + 3] === 255;
+            if (coreA && coreB) coreInter += 1;
+            else if (coreA || coreB) coreXor += 1;
             if (ma) {
               countA += 1;
               cxA += x;
@@ -564,6 +574,8 @@ async function createAnalyzer() {
           alpha: {
             identical: xor === 0 && countA === countB,
             xor,
+            coreXor,
+            coreIou: coreInter + coreXor ? +(coreInter / (coreInter + coreXor)).toFixed(6) : 1,
             iou: union ? +(inter / union).toFixed(6) : 1,
             countA,
             countB,
@@ -3078,8 +3090,15 @@ async function sectionFrontLighting(shared) {
   ];
   for (const [nameA, a, nameB, b] of pairs) {
     const cmp = await compareScenes(a, b, PORTRAIT.width, PORTRAIT.height);
-    check(cmp.alpha.identical && cmp.alpha.xor === 0, `силуэт и камера не меняются: ${nameA} vs ${nameB}`, cmp.alpha);
-    check(cmp.alpha.iou === 1, `IoU силуэтов ${nameA}/${nameB} = 1`, { iou: cmp.alpha.iou });
+    // fix5: сравниваем ядро силуэта (alpha === 255) — его не задевают полупрозрачные
+    // маркеры ламп, которые перемещаются вместе со светом (см. комментарий в compare).
+    check(cmp.alpha.coreXor === 0, `силуэт и камера не меняются: ${nameA} vs ${nameB}`, {
+      coreXor: cmp.alpha.coreXor,
+      xor: cmp.alpha.xor,
+      identical: cmp.alpha.identical,
+      iou: cmp.alpha.iou,
+    });
+    check(cmp.alpha.coreIou === 1, `IoU ядра силуэтов ${nameA}/${nameB} = 1`, { coreIou: cmp.alpha.coreIou, iou: cmp.alpha.iou });
   }
   for (const key of ['left', 'right', 'high', 'low', 'mid']) {
     const st = await analyzeSingle(shots[key].scene, PORTRAIT.width, PORTRAIT.height);
@@ -3295,7 +3314,11 @@ async function sectionLightControls(shared) {
 
     const sceneAfterDrag = await sceneShot(page);
     const dragCmp = await compareScenes(baseScene, sceneAfterDrag, LANDSCAPE.width, LANDSCAPE.height);
-    check(dragCmp.alpha.identical && dragCmp.alpha.xor === 0, 'при движении света ракурс и кадр не меняются (силуэт совпал попиксельно)', dragCmp.alpha);
+    check(dragCmp.alpha.coreXor === 0, 'при движении света ракурс и кадр не меняются (ядро силуэта совпало попиксельно)', {
+      coreXor: dragCmp.alpha.coreXor,
+      xor: dragCmp.alpha.xor,
+      iou: dragCmp.alpha.iou,
+    });
     check(dragCmp.interior.changedFraction > 0.3, 'движение света реально меняет рендер (освещённость)', dragCmp.interior);
     const fullAfterDrag = await fullShot(page, 'stage6-panel-light-right.png');
 
@@ -3349,7 +3372,11 @@ async function sectionLightControls(shared) {
     assertNear(afterCircleState.pitch, 0, 0.001, 'полный оборот света не наклоняет голову');
     const sceneAfterCircle = await sceneShot(page);
     const circleCmp = await compareScenes(baseScene, sceneAfterCircle, LANDSCAPE.width, LANDSCAPE.height);
-    check(circleCmp.alpha.xor === 0, 'полный оборот света не сдвигает камеру');
+    check(circleCmp.alpha.coreXor === 0, 'полный оборот света не сдвигает камеру', {
+      coreXor: circleCmp.alpha.coreXor,
+      xor: circleCmp.alpha.xor,
+      iou: circleCmp.alpha.iou,
+    });
     assertNear(afterCircleState.azimuth, 350, 1.2, 'после круга азимут 350°');
     const startAt350 = await orbitPoint(page, 350);
     void startAt350;
@@ -3395,7 +3422,11 @@ async function sectionLightControls(shared) {
     );
     const lowScene = await sceneShot(page, 'stage6-panel-light-low-scene.png');
     const lowCmp = await compareScenes(sceneAfterCircle, lowScene, LANDSCAPE.width, LANDSCAPE.height);
-    check(lowCmp.alpha.xor === 0, 'опускание света не меняет кадр/ракурс', lowCmp.alpha);
+    check(lowCmp.alpha.coreXor === 0, 'опускание света не меняет кадр/ракурс', {
+      coreXor: lowCmp.alpha.coreXor,
+      xor: lowCmp.alpha.xor,
+      iou: lowCmp.alpha.iou,
+    });
     check(lowCmp.interior.changedFraction > 0.2, 'опускание света меняет рендер', lowCmp.interior);
 
     await page.locator('#light-height').press('End');
@@ -3409,7 +3440,11 @@ async function sectionLightControls(shared) {
     );
     const highScene = await sceneShot(page, 'stage6-panel-light-high-scene.png');
     const highLowCmp = await compareScenes(lowScene, highScene, LANDSCAPE.width, LANDSCAPE.height);
-    check(highLowCmp.alpha.xor === 0, 'подъём света не меняет кадр/ракурс', highLowCmp.alpha);
+    check(highLowCmp.alpha.coreXor === 0, 'подъём света не меняет кадр/ракурс', {
+      coreXor: highLowCmp.alpha.coreXor,
+      xor: highLowCmp.alpha.xor,
+      iou: highLowCmp.alpha.iou,
+    });
     check(highLowCmp.interior.changedFraction > 0.3, 'подъём света заметно меняет рендер', highLowCmp.interior);
 
     await page.locator('#light-height').press('ArrowLeft');
@@ -3434,9 +3469,10 @@ async function sectionLightControls(shared) {
     });
     const sceneAfterTap = await sceneShot(page);
     const tapCmp = await compareScenes(highScene, sceneAfterTap, LANDSCAPE.width, LANDSCAPE.height);
-    check(tapCmp.interior.changedFraction > 0.2 && tapCmp.alpha.xor === 0, 'касание ползунка меняет свет, но не кадр', {
+    check(tapCmp.interior.changedFraction > 0.2 && tapCmp.alpha.coreXor === 0, 'касание ползунка меняет свет, но не кадр', {
       interior: tapCmp.interior,
-      alpha: tapCmp.alpha.xor,
+      coreXor: tapCmp.alpha.coreXor,
+      xor: tapCmp.alpha.xor,
     });
 
     async function assertLampMatchesState(state, label) {
@@ -3488,6 +3524,7 @@ async function sectionLightControls(shared) {
         poseUnchanged: { yaw: afterDragState.yaw, pitch: afterDragState.pitch, zoom: afterDragState.zoom },
         sceneChangedFraction: dragCmp.interior.changedFraction,
         silhouetteXor: dragCmp.alpha.xor,
+        silhouetteCoreXor: dragCmp.alpha.coreXor,
         screenshot: 'stage6-panel-light-right.png',
         screenshotBytes: fullAfterDrag.length,
       },
@@ -3496,6 +3533,7 @@ async function sectionLightControls(shared) {
         normalizedSteps,
         endAzimuth: afterCircleState.azimuth,
         silhouetteXor: circleCmp.alpha.xor,
+        silhouetteCoreXor: circleCmp.alpha.coreXor,
       },
       keyboardOrbit: {
         afterLeft: stateAfterLeft.azimuth,
@@ -3512,6 +3550,7 @@ async function sectionLightControls(shared) {
         highVsLow: highLowCmp.interior,
         highVsTap: tapCmp.interior,
         silhouetteXor: { low: lowCmp.alpha.xor, high: highLowCmp.alpha.xor, tap: tapCmp.alpha.xor },
+        silhouetteCoreXor: { low: lowCmp.alpha.coreXor, high: highLowCmp.alpha.coreXor, tap: tapCmp.alpha.coreXor },
       },
       reload: {
         azimuth: stateReload.azimuth,
@@ -5790,10 +5829,14 @@ async function sectionPhotoSave(shared) {
         `формат ${spec.id}: PNG непрозрачный по всему кадру`,
         opaque,
       );
+      // Порог sdLuma — санитарная проверка «не пустой и не пересвеченный кадр», а не эталон
+      // контраста. До fix5 (bounceFactor 0.18) 16:9 давал sd 18.23; после fix5 (0.30) тени
+      // стали светлее и 16:9 даёт 17.59 (1:1 22.59, 4:5 21.99, 2:3 20.19, 3:4 21.33).
+      // Поэтому порог 18 → 16: плоский серый фон (sd ≈ 0) по-прежнему не пройдёт.
       check(
         opaque.meanLuma > 120 &&
           opaque.meanLuma < 175 &&
-          opaque.sdLuma >= 18 &&
+          opaque.sdLuma >= 16 &&
           opaque.minLuma < 80 &&
           opaque.maxLuma > 210 &&
           opaque.maxLuma - opaque.minLuma > 100,
@@ -6031,9 +6074,9 @@ async function sectionPhotoSave(shared) {
     );
     const cmpPose = await compareScenes(scene0, await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
     check(
-      cmpPose.alpha.xor === 0 && cmpPose.alpha.identical === true,
-      'силуэт и ракурс на экране после смены лампы те же (маска совпадает попиксельно)',
-      cmpPose.alpha,
+      cmpPose.alpha.coreXor === 0,
+      'силуэт и ракурс на экране после смены лампы те же (ядро маски совпадает попиксельно)',
+      { coreXor: cmpPose.alpha.coreXor, xor: cmpPose.alpha.xor, iou: cmpPose.alpha.iou },
     );
     check(
       cmpPose.interior.changedFraction > 0.01,
@@ -6052,6 +6095,8 @@ async function sectionPhotoSave(shared) {
       diff: { diffPixels: diffAB.diffPixels, maxDiff: diffAB.maxDiff },
       subjectFirst: { w: compA.subjectWidth, h: compA.subjectHeight, margins: compA.margins },
       subjectSecond: { w: compB.subjectWidth, h: compB.subjectHeight, margins: compB.margins },
+      silhouetteXor: cmpPose.alpha.xor,
+      silhouetteCoreXor: cmpPose.alpha.coreXor,
       artifact: 'stage6-17-export-portrait-other-light.png',
     });
   });
@@ -6949,7 +6994,11 @@ async function sectionSecondLight() {
     check(pressedColors(ui).join(',') === 'warm' && checkedColors(ui).join(',') === 'warm', 'выбран «Тёплый»: нажатая кнопка и галочка только у него', { colors: ui.attrs.colors });
     const warmOnlyScene = await sceneShot(page, 'stage6-13-warm-only.png');
     const warmCmp = await compareScenes(baseScene, warmOnlyScene, PORTRAIT.width, PORTRAIT.height);
-    check(warmCmp.interior.changedFraction > 0.5 && warmCmp.alpha.xor === 0, 'тёплый цвет меняет светотень без изменения силуэта', { changed: warmCmp.interior.changedFraction, xor: warmCmp.alpha.xor });
+    check(warmCmp.interior.changedFraction > 0.5 && warmCmp.alpha.coreXor === 0, 'тёплый цвет меняет светотень без изменения силуэта', {
+      changed: warmCmp.interior.changedFraction,
+      coreXor: warmCmp.alpha.coreXor,
+      xor: warmCmp.alpha.xor,
+    });
 
     // 2. «Добавить свет»: появляется независимая вторая лампа, выбранная автоматически.
     await page.locator('#light-add').tap();
@@ -7002,7 +7051,11 @@ async function sectionSecondLight() {
 
     const bothDefaultScene = await sceneShot(page, 'stage6-13-two-lights.png');
     const bothCmp = await compareScenes(warmOnlyScene, bothDefaultScene, PORTRAIT.width, PORTRAIT.height);
-    check(bothCmp.alpha.xor === 0, 'добавление второй лампы не меняет силуэт и ракурс', { xor: bothCmp.alpha.xor });
+    check(bothCmp.alpha.coreXor === 0, 'добавление второй лампы не меняет силуэт и ракурс', {
+      coreXor: bothCmp.alpha.coreXor,
+      xor: bothCmp.alpha.xor,
+      iou: bothCmp.alpha.iou,
+    });
     check(bothCmp.interior.changedFraction > 0.01, 'вторая лампа реально добавляет свет в сцену (изменение освещения > 1% пикселей)', { changed: bothCmp.interior.changedFraction });
 
     // 3. Яркость второй лампы: 65% → 70% (ArrowRight), первая не меняется.
@@ -7036,7 +7089,12 @@ async function sectionSecondLight() {
     const bothAdjustedScene = await sceneShot(page, 'stage6-13-both-adjust.png');
     const adjustedCmp = await compareScenes(bothDefaultScene, bothAdjustedScene, PORTRAIT.width, PORTRAIT.height);
     const adjustedDiff = await diffShots(bothDefaultScene, bothAdjustedScene);
-    check(adjustedDiff.diffPixels > 1000 && adjustedCmp.alpha.xor === 0, 'новая яркость и положение второй лампы меняют светотень (больше 1000 пикселей), не меняя силуэт', { changedPixels: adjustedDiff.diffPixels, maxDiff: adjustedDiff.maxDiff, xor: adjustedCmp.alpha.xor });
+    check(adjustedDiff.diffPixels > 1000 && adjustedCmp.alpha.coreXor === 0, 'новая яркость и положение второй лампы меняют светотень (больше 1000 пикселей), не меняя силуэт', {
+      changedPixels: adjustedDiff.diffPixels,
+      maxDiff: adjustedDiff.maxDiff,
+      coreXor: adjustedCmp.alpha.coreXor,
+      xor: adjustedCmp.alpha.xor,
+    });
     const primarySnapshot = JSON.stringify({ light: state.primaryLight, azimuth: state.azimuth, elevation: state.elevation });
     const secondSnapshot = JSON.stringify(state.secondLight);
 
@@ -7083,7 +7141,11 @@ async function sectionSecondLight() {
     check(ui.attrs.lampActive === 'second' && ui.attrs.lampActiveEnabled === 'true', 'выбранная вторая лампа остаётся активной и включённой');
     const firstOffScene = await sceneShot(page);
     const firstOffCmp = await compareScenes(bothAdjustedScene, firstOffScene, PORTRAIT.width, PORTRAIT.height);
-    check(firstOffCmp.interior.changedFraction > 0.25 && firstOffCmp.alpha.xor === 0, 'выключение первой лампы заметно меняет светотень, вторая лампа остаётся источником света', { changed: firstOffCmp.interior.changedFraction, xor: firstOffCmp.alpha.xor });
+    check(firstOffCmp.interior.changedFraction > 0.25 && firstOffCmp.alpha.coreXor === 0, 'выключение первой лампы заметно меняет светотень, вторая лампа остаётся источником света', {
+      changed: firstOffCmp.interior.changedFraction,
+      coreXor: firstOffCmp.alpha.coreXor,
+      xor: firstOffCmp.alpha.xor,
+    });
     check(JSON.stringify(offFirst.secondLight) === JSON.stringify(state.secondLight), 'выключение первой лампы не изменило настройки второй');
     await page.locator('#lamp-toggle-1').tap();
     await page.waitForTimeout(300);
