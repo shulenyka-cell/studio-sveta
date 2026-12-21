@@ -4,20 +4,20 @@
  * Здесь только чистая логика без DOM: стек состояний «до операции» и правила
  * отмены. Одна непрерывная операция (поворот, pinch/перемещение кадра, серия
  * колеса, ведение лампы, перетаскивание ползунка яркости или высоты, выбор
- * цвета, включение лампы, добавление/удаление второй лампы) коммитится один
+ * цвета, включение лампы, добавление/удаление любой лампы, смена типа/насадки) коммитится один
  * раз — когда main.ts решает, что она закончилась. Нулевые изменения в историю
  * не попадают.
  *
  * Снимок хранит все параметры сцены, кроме флага hasRotated: поворот головы,
- * масштаб и сдвиг кадра, положение, включение, яркость и цвет обеих ламп,
- * выбранная учебная модель (этап 6), а также выбранные фон и поверхность с их
- * цветами (этап 7).
+ * масштаб и сдвиг кадра, положение, включение, яркость, цвет, тип и насадку
+ * всех трёх ламп, выбранную учебную модель (этап 6), а также выбранные фон и
+ * поверхность с их цветами (этап 7).
  * hasRotated не откатывается: подсказка первого поворота не должна возвращаться
  * после отмены (правило этапа 1). История живёт в памяти; после перезагрузки
  * она пуста, а сама сцена восстанавливается из localStorage как обычно.
  */
 
-import type { SceneState } from './state';
+import { lightSettingsEqual, type LampState, type SceneState } from './state';
 
 /** Сколько шагов отмены хранится в памяти. Старые шаги вытесняются первыми. */
 export const HISTORY_LIMIT = 50;
@@ -37,6 +37,7 @@ function cloneSceneValues(state: SceneValues): SceneValues {
     elevation: state.elevation,
     primaryLight: { ...state.primaryLight },
     secondLight: state.secondLight ? { ...state.secondLight } : null,
+    thirdLight: state.thirdLight ? { ...state.thirdLight } : null,
     subject: state.subject,
     backdrop: state.backdrop ? { ...state.backdrop } : null,
     surface: state.surface ? { ...state.surface } : null,
@@ -47,8 +48,9 @@ export function sceneValues(state: SceneState): SceneValues {
   return cloneSceneValues(state);
 }
 
-function lightsEqual(a: SceneValues['primaryLight'], b: SceneValues['primaryLight']): boolean {
-  return a.enabled === b.enabled && a.intensity === b.intensity && a.color === b.color;
+function lampsEqual(a: LampState | null, b: LampState | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.azimuth === b.azimuth && a.elevation === b.elevation && lightSettingsEqual(a, b);
 }
 
 function choicesEqual(
@@ -72,16 +74,13 @@ export function valuesEqual(a: SceneValues, b: SceneValues): boolean {
     a.subject !== b.subject ||
     !choicesEqual(a.backdrop, b.backdrop) ||
     !choicesEqual(a.surface, b.surface) ||
-    !lightsEqual(a.primaryLight, b.primaryLight)
+    !lightSettingsEqual(a.primaryLight, b.primaryLight) ||
+    !lampsEqual(a.secondLight, b.secondLight) ||
+    !lampsEqual(a.thirdLight, b.thirdLight)
   ) {
     return false;
   }
-  if (a.secondLight === null || b.secondLight === null) return a.secondLight === b.secondLight;
-  return (
-    a.secondLight.azimuth === b.secondLight.azimuth &&
-    a.secondLight.elevation === b.secondLight.elevation &&
-    lightsEqual(a.secondLight, b.secondLight)
-  );
+  return true;
 }
 
 /** Совпадают ли изменяемые параметры двух состояний (флаг hasRotated не сравнивается). */

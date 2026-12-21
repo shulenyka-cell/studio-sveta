@@ -6,31 +6,49 @@ import {
   LIMITS,
   PRIMARY_LIGHT_DEFAULTS,
   SECOND_LIGHT_DEFAULTS,
+  THIRD_LIGHT_DEFAULTS,
   STORAGE_KEY,
   STATE_VERSION,
   createDefaultState,
   getLamp,
   isLightColorId,
+  isLightColorValue,
+  lightColorCss,
   lightColorHex,
+  normalizeLightColorValue,
+  resolveLightColorHex,
   loadSceneState,
   normalizeAngle,
   parseSceneState,
   saveSceneState,
   validateState,
   withAddedSecondLight,
+  withAddedThirdLight,
   withAzimuth,
   withElevation,
   withHasRotated,
   withLightColor,
   withLightEnabled,
   withLightIntensity,
+  withLightModifier,
+  withLightType,
   withRemovedSecondLight,
+  withRemovedThirdLight,
   withRotation,
   withSubject,
   withZoomFactor,
   type SceneState,
   type StateStorage,
 } from '../src/state';
+import {
+  LIGHT_TYPE_IDS,
+  LIGHT_TYPE_LABELS,
+  MODIFIER_IDS,
+  MODIFIER_LABELS,
+  isLightTypeId,
+  isModifierId,
+  resolveLampOptics,
+} from '../src/lightTypes';
 import { DEFAULT_SUBJECT, LEGACY_SUBJECT_ALIASES, SUBJECT_IDS, isSubjectId, normalizeSubject } from '../src/subjects';
 
 class MemoryStorage implements StateStorage {
@@ -59,10 +77,10 @@ function validState(overrides: Partial<SceneState> = {}): SceneState {
 }
 
 describe('исходное состояние сцены', () => {
-  it('задаёт голову в три четверти, масштаб 1, одну белую лампу и верхний боковой свет', () => {
+  it('задаёт голову в три четверти, масштаб 1, одну белую лампу (естественный свет без насадки) и верхний боковой свет', () => {
     const state = createDefaultState();
     expect(state).toEqual({
-      version: 5,
+      version: 6,
       yaw: 26,
       pitch: -3,
       zoom: 1,
@@ -70,8 +88,9 @@ describe('исходное состояние сцены', () => {
       panY: 0,
       azimuth: 322,
       elevation: 36,
-      primaryLight: { enabled: true, intensity: 100, color: 'white' },
+      primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'window', modifier: 'none' },
       secondLight: null,
+      thirdLight: null,
       subject: 'houdon',
       backdrop: null,
       surface: null,
@@ -138,7 +157,8 @@ describe('validateState: границы и типы', () => {
     ['массив', []],
     ['строка', 'state'],
     ['пустой объект', {}],
-    ['другая версия', { ...createDefaultState(), version: 6 }],
+    ['другая версия', { ...createDefaultState(), version: 7 }],
+    ['прежняя версия 5', { ...createDefaultState(), version: 5 }],
     ['прежняя версия 4', { ...createDefaultState(), version: 4 }],
     ['прежняя версия 3', { ...createDefaultState(), version: 3 }],
     ['прежняя версия 2', { ...createDefaultState(), version: 2 }],
@@ -171,12 +191,30 @@ describe('validateState: границы и типы', () => {
     ['primaryLight.intensity ниже предела', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, intensity: 9 } }],
     ['primaryLight.intensity выше предела', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, intensity: 201 } }],
     ['primaryLight.color неизвестен', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, color: 'green' } }],
+    ['primaryLight.color короткий hex', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, color: '#fff' } }],
+    ['primaryLight.color hex без решётки', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, color: 'ffc78a' } }],
+    ['primaryLight.color hex с лишним символом', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, color: '#ffc78aa' } }],
+    ['primaryLight.color не строка', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, color: 123 } }],
+    ['primaryLight.type отсутствует', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, type: undefined } }],
+    ['primaryLight.type неизвестен', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, type: 'laser' } }],
+    ['primaryLight.modifier отсутствует', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, modifier: undefined } }],
+    ['primaryLight.modifier неизвестен', { primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, modifier: 'umbrella' } }],
     ['secondLight строкой', { secondLight: 'cold' }],
     ['secondLight без enabled', { secondLight: { ...SECOND_LIGHT_DEFAULTS, enabled: undefined } }],
     ['secondLight.azimuth NaN', { secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: Number.NaN } }],
     ['secondLight.elevation выше предела', { secondLight: { ...SECOND_LIGHT_DEFAULTS, elevation: 76 } }],
     ['secondLight.intensity ниже предела', { secondLight: { ...SECOND_LIGHT_DEFAULTS, intensity: 0 } }],
     ['secondLight.color неизвестен', { secondLight: { ...SECOND_LIGHT_DEFAULTS, color: 'pink' } }],
+    ['secondLight.type неизвестен', { secondLight: { ...SECOND_LIGHT_DEFAULTS, type: 'candle' } }],
+    ['secondLight.modifier неизвестен', { secondLight: { ...SECOND_LIGHT_DEFAULTS, modifier: 'grid' } }],
+    ['thirdLight отсутствует', { thirdLight: undefined }],
+    ['thirdLight строкой', { thirdLight: 'warm' }],
+    ['thirdLight без типа', { thirdLight: { ...THIRD_LIGHT_DEFAULTS, type: undefined } }],
+    ['thirdLight без насадки', { thirdLight: { ...THIRD_LIGHT_DEFAULTS, modifier: undefined } }],
+    ['thirdLight.azimuth NaN', { thirdLight: { ...THIRD_LIGHT_DEFAULTS, azimuth: Number.NaN } }],
+    ['thirdLight.elevation ниже предела', { thirdLight: { ...THIRD_LIGHT_DEFAULTS, elevation: -56 } }],
+    ['thirdLight.intensity выше предела', { thirdLight: { ...THIRD_LIGHT_DEFAULTS, intensity: 250 } }],
+    ['thirdLight.color короткий hex', { thirdLight: { ...THIRD_LIGHT_DEFAULTS, color: '#abc' } }],
   ])('отклоняет некорректное поле: %s', (_name, patch) => {
     expect(validateState({ ...createDefaultState(), ...patch })).toBeNull();
   });
@@ -189,8 +227,9 @@ describe('validateState: границы и типы', () => {
         panX: 0,
         panY: 0,
         elevation: LIMITS.elevationMin,
-        primaryLight: { enabled: false, intensity: LIGHT_LIMITS.intensityMin, color: 'warm' },
+        primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, enabled: false, intensity: LIGHT_LIMITS.intensityMin, color: 'warm', type: 'sun', modifier: 'octabox' },
         secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: -10, elevation: LIMITS.elevationMin },
+        thirdLight: { ...THIRD_LIGHT_DEFAULTS, azimuth: 720, elevation: LIMITS.elevationMax, color: '#10AAFF' },
       }),
     );
     const high = validateState(
@@ -200,27 +239,33 @@ describe('validateState: границы и типы', () => {
         panX: LIMITS.panMax,
         panY: -LIMITS.panMax,
         elevation: LIMITS.elevationMax,
-        primaryLight: { enabled: true, intensity: LIGHT_LIMITS.intensityMax, color: 'cool' },
+        primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, enabled: true, intensity: LIGHT_LIMITS.intensityMax, color: 'cool', type: 'bulb', modifier: 'beauty' },
         secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: 725, elevation: LIMITS.elevationMax },
+        thirdLight: { ...THIRD_LIGHT_DEFAULTS, azimuth: 0, elevation: LIMITS.elevationMin, color: '#000000' },
       }),
     );
     expect(low).toMatchObject({
       pitch: LIMITS.pitchMin,
       zoom: LIMITS.zoomMin,
       elevation: LIMITS.elevationMin,
-      primaryLight: { enabled: false, intensity: LIGHT_LIMITS.intensityMin, color: 'warm' },
+      primaryLight: { enabled: false, intensity: LIGHT_LIMITS.intensityMin, color: 'warm', type: 'sun', modifier: 'octabox' },
     });
     expect(low?.secondLight?.azimuth).toBe(350);
     expect(low?.secondLight?.elevation).toBe(LIMITS.elevationMin);
+    expect(low?.thirdLight?.azimuth).toBe(0);
+    expect(low?.thirdLight?.elevation).toBe(LIMITS.elevationMax);
+    expect(low?.thirdLight?.color).toBe('#10aaff');
     expect(high).toMatchObject({
       pitch: LIMITS.pitchMax,
       zoom: LIMITS.zoomMax,
       panX: LIMITS.panMax,
       panY: -LIMITS.panMax,
-      primaryLight: { enabled: true, intensity: LIGHT_LIMITS.intensityMax, color: 'cool' },
+      primaryLight: { enabled: true, intensity: LIGHT_LIMITS.intensityMax, color: 'cool', type: 'bulb', modifier: 'beauty' },
     });
     expect(high?.secondLight?.azimuth).toBe(5);
     expect(high?.secondLight?.elevation).toBe(LIMITS.elevationMax);
+    expect(high?.thirdLight?.azimuth).toBe(0);
+    expect(high?.thirdLight?.elevation).toBe(LIMITS.elevationMin);
   });
 
   it.each([
@@ -253,14 +298,15 @@ describe('разбор и загрузка сохранения', () => {
     expect(parseSceneState('{"version":1}')).toBeNull();
   });
 
-  it('parseSceneState читает сохранённый снимок версии 5', () => {
+  it('parseSceneState читает сохранённый снимок версии 6', () => {
     const parsed = parseSceneState(JSON.stringify(validState({ yaw: 370, hasRotated: true })));
     expect(parsed).not.toBeNull();
     expect(parsed?.yaw).toBe(10);
     expect(parsed?.hasRotated).toBe(true);
+    expect(parsed?.version).toBe(6);
   });
 
-  it('старый снимок версии 1 переводится в версию 5 без потери света и ракурса', () => {
+  it('старый снимок версии 1 переводится в версию 6 без потери света и ракурса', () => {
     const legacy = {
       version: 1,
       yaw: 48,
@@ -272,7 +318,7 @@ describe('разбор и загрузка сохранения', () => {
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toEqual({
-      version: 5,
+      version: 6,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -280,8 +326,9 @@ describe('разбор и загрузка сохранения', () => {
       panY: 0,
       azimuth: 100,
       elevation: 20,
-      primaryLight: { enabled: true, intensity: 100, color: 'white' },
+      primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'window', modifier: 'none' },
       secondLight: null,
+      thirdLight: null,
       subject: 'houdon',
       backdrop: null,
       surface: null,
@@ -290,7 +337,7 @@ describe('разбор и загрузка сохранения', () => {
     expect(validateState(legacy)).toBeNull();
   });
 
-  it('снимок версии 2 переводится в версию 5: обе лампы, кадр и поворот сохраняются, модель — обрубовка', () => {
+  it('снимок версии 2 переводится в версию 6: обе лампы, кадр и поворот сохраняются, модель — обрубовка, лампам добавлены type/modifier по умолчанию', () => {
     const legacy = {
       version: 2,
       yaw: 48,
@@ -301,21 +348,40 @@ describe('разбор и загрузка сохранения', () => {
       azimuth: 100,
       elevation: 20,
       primaryLight: { enabled: false, intensity: 85, color: 'warm' },
-      secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: 210, elevation: -15 },
+      secondLight: { enabled: true, intensity: 65, color: 'cool', azimuth: 210, elevation: -15 },
       hasRotated: true,
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toEqual({
-      ...legacy,
-      version: 5,
+      version: 6,
+      yaw: 48,
+      pitch: 5,
+      zoom: 1.37,
+      panX: 0.2,
+      panY: -0.1,
+      azimuth: 100,
+      elevation: 20,
+      primaryLight: { enabled: false, intensity: 85, color: 'warm', type: 'window', modifier: 'none' },
+      secondLight: {
+        enabled: true,
+        intensity: 65,
+        color: 'cool',
+        azimuth: 210,
+        elevation: -15,
+        type: 'window',
+        modifier: 'none',
+      },
+      thirdLight: null,
       subject: 'houdon',
       backdrop: null,
       surface: null,
+      hasRotated: true,
     });
     expect(validateState(legacy)).toBeNull();
+    expect(validateState(migrated)).toEqual(migrated);
   });
 
-  it('снимок версии 3 переводится в версию 5: свет, поза, масштаб, кадр и лампы сохраняются, hairVisible отбрасывается', () => {
+  it('снимок версии 3 переводится в версию 6: свет, поза, масштаб, кадр и лампы сохраняются, hairVisible отбрасывается', () => {
     const legacy = {
       version: 3,
       yaw: 48,
@@ -326,14 +392,14 @@ describe('разбор и загрузка сохранения', () => {
       azimuth: 100,
       elevation: 20,
       primaryLight: { enabled: false, intensity: 85, color: 'warm' },
-      secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: 210, elevation: -15 },
+      secondLight: { enabled: true, intensity: 65, color: 'cool', azimuth: 210, elevation: -15 },
       hairVisible: false,
       hasRotated: true,
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).not.toBeNull();
     expect(migrated).toEqual({
-      version: 5,
+      version: 6,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -341,8 +407,17 @@ describe('разбор и загрузка сохранения', () => {
       panY: -0.1,
       azimuth: 100,
       elevation: 20,
-      primaryLight: { enabled: false, intensity: 85, color: 'warm' },
-      secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: 210, elevation: -15 },
+      primaryLight: { enabled: false, intensity: 85, color: 'warm', type: 'window', modifier: 'none' },
+      secondLight: {
+        enabled: true,
+        intensity: 65,
+        color: 'cool',
+        azimuth: 210,
+        elevation: -15,
+        type: 'window',
+        modifier: 'none',
+      },
+      thirdLight: null,
       subject: 'houdon',
       backdrop: null,
       surface: null,
@@ -369,7 +444,7 @@ describe('разбор и загрузка сохранения', () => {
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toMatchObject({
-      version: 5,
+      version: 6,
       subject: 'houdon',
       backdrop: null,
       surface: null,
@@ -380,6 +455,7 @@ describe('разбор и загрузка сохранения', () => {
       hasRotated: false,
     });
     expect(migrated?.secondLight).toBeNull();
+    expect(migrated?.thirdLight).toBeNull();
   });
 
   it('некорректный старый снимок версии 2 не мигрирует', () => {
@@ -402,7 +478,131 @@ describe('разбор и загрузка сохранения', () => {
     expect(parseSceneState(JSON.stringify({ ...legacy, primaryLight: { enabled: true, intensity: 100, color: 'white' }, pitch: 99 }))).toBeNull();
   });
 
-  it('loadSceneState читает валидный снимок версии 5', () => {
+  it('снимок версии 4 переводится в версию 6: поза, кадр, обе лампы, subject и hasRotated сохраняются, лампам добавлены type/modifier, thirdLight=null', () => {
+    const legacy = {
+      version: 4,
+      yaw: 48,
+      pitch: 5,
+      zoom: 1.37,
+      panX: 0.2,
+      panY: -0.1,
+      azimuth: 100,
+      elevation: 20,
+      primaryLight: { enabled: false, intensity: 85, color: 'warm' },
+      secondLight: { enabled: true, intensity: 70, color: 'cool', azimuth: 210, elevation: -15 },
+      subject: 'david',
+      hasRotated: true,
+    };
+    const raw = JSON.stringify(legacy);
+    const storage = new MemoryStorage();
+    storage.data.set(STORAGE_KEY, raw);
+    const loaded = loadSceneState(storage);
+    expect(loaded).toEqual({
+      version: 6,
+      yaw: 48,
+      pitch: 5,
+      zoom: 1.37,
+      panX: 0.2,
+      panY: -0.1,
+      azimuth: 100,
+      elevation: 20,
+      primaryLight: { enabled: false, intensity: 85, color: 'warm', type: 'window', modifier: 'none' },
+      secondLight: {
+        enabled: true,
+        intensity: 70,
+        color: 'cool',
+        azimuth: 210,
+        elevation: -15,
+        type: 'window',
+        modifier: 'none',
+      },
+      thirdLight: null,
+      subject: 'david',
+      backdrop: null,
+      surface: null,
+      hasRotated: true,
+    });
+    expect(parseSceneState(raw)).toEqual(loaded);
+    // Чтение v4 не пишет в localStorage: сырые байты остаются прежними до первого save.
+    expect(storage.writes).toBe(0);
+    expect(storage.data.get(STORAGE_KEY)).toBe(raw);
+    expect(loadSceneState(storage)).toEqual(loaded);
+    expect(storage.writes).toBe(0);
+    // validateState — строгая проверка только текущей версии.
+    expect(validateState(legacy)).toBeNull();
+    // Первое сохранение (после любого действия) пишет уже версию 6.
+    expect(saveSceneState(storage, loaded)).toBe(true);
+    const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
+    expect(rewritten.version).toBe(6);
+    expect(rewritten.thirdLight).toBeNull();
+    expect(rewritten.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
+    expect(rewritten.secondLight).toMatchObject({ type: 'window', modifier: 'none' });
+  });
+
+  it('при миграции v2–v4 старые type/modifier и посторонний thirdLight не подменяют значения по умолчанию', () => {
+    const legacy = {
+      version: 4,
+      yaw: 26,
+      pitch: -3,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      azimuth: 322,
+      elevation: 36,
+      primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'spot', modifier: 'softbox' },
+      secondLight: { enabled: true, intensity: 65, color: 'cool', azimuth: 120, elevation: 24, type: 'sun' },
+      thirdLight: { junk: true },
+      subject: 'houdon',
+      hasRotated: false,
+    };
+    const migrated = parseSceneState(JSON.stringify(legacy));
+    expect(migrated?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
+    expect(migrated?.secondLight).toMatchObject({ type: 'window', modifier: 'none' });
+    expect(migrated?.thirdLight).toBeNull();
+  });
+
+  it('некорректный старый снимок версии 4 не мигрирует: битые поля и hex-цвет, которого в v4 не было', () => {
+    const legacy = {
+      ...createDefaultState(),
+      version: 4,
+      primaryLight: { enabled: true, intensity: 100, color: 'white' },
+      secondLight: null,
+      subject: 'houdon',
+    };
+    expect(parseSceneState(JSON.stringify(legacy))).not.toBeNull();
+    expect(parseSceneState(JSON.stringify({ ...legacy, primaryLight: { enabled: 'да', intensity: 100, color: 'white' } }))).toBeNull();
+    expect(parseSceneState(JSON.stringify({ ...legacy, primaryLight: { enabled: true, intensity: 100, color: '#ff0000' } }))).toBeNull();
+    expect(parseSceneState(JSON.stringify({ ...legacy, secondLight: { ...legacy.primaryLight, azimuth: 10, elevation: 0, color: '#abcdef' } }))).toBeNull();
+    expect(parseSceneState(JSON.stringify({ ...legacy, subject: 'washington' }))).toBeNull();
+    expect(parseSceneState(JSON.stringify({ ...legacy, elevation: 99 }))).toBeNull();
+  });
+
+  it('v6 строго требует thirdLight: отсутствие ключа отклоняет снимок, null и полная лампа допустимы', () => {
+    const state = createDefaultState();
+    const { thirdLight: _omitted, ...withoutThird } = state;
+    void _omitted;
+    expect('thirdLight' in withoutThird).toBe(false);
+    expect(validateState(withoutThird)).toBeNull();
+    expect(parseSceneState(JSON.stringify(withoutThird))).toBeNull();
+    expect(validateState({ ...state, thirdLight: undefined })).toBeNull();
+    expect(validateState({ ...state, thirdLight: null })).toEqual(state);
+    const withThird = withAddedThirdLight(state);
+    expect(validateState(withThird)?.thirdLight).toEqual(THIRD_LIGHT_DEFAULTS);
+  });
+
+  it('v6 нормализует hex-цвет лампы в нижний регистр при чтении, а остальные поля проверяет строго', () => {
+    const state = validState({
+      primaryLight: { ...PRIMARY_LIGHT_DEFAULTS, color: '#AABBCC' },
+      thirdLight: { ...THIRD_LIGHT_DEFAULTS, color: '#10AAFF' },
+    });
+    const restored = validateState(state);
+    expect(restored?.primaryLight.color).toBe('#aabbcc');
+    expect(restored?.thirdLight?.color).toBe('#10aaff');
+    expect(restored?.thirdLight?.type).toBe('window');
+    expect(restored?.thirdLight?.modifier).toBe('none');
+  });
+
+  it('loadSceneState читает валидный снимок версии 6', () => {
     const storage = new MemoryStorage();
     const saved = validState({
       yaw: 123.5,
@@ -414,6 +614,7 @@ describe('разбор и загрузка сохранения', () => {
       elevation: -20,
       hasRotated: true,
       secondLight: { ...SECOND_LIGHT_DEFAULTS },
+      thirdLight: { ...THIRD_LIGHT_DEFAULTS, type: 'sun', modifier: 'softbox', color: '#a1b2c3' },
       subject: 'david',
     });
     storage.data.set(STORAGE_KEY, JSON.stringify(saved));
@@ -450,9 +651,10 @@ describe('разбор и загрузка сохранения', () => {
     const state = withAddedSecondLight(
       validState({ yaw: 41, zoom: 1.6, panX: 0.3, panY: 0.2, azimuth: 12, elevation: 70, hasRotated: true }),
     );
-    expect(saveSceneState(storage, state)).toBe(true);
+    const withThird = withAddedThirdLight(state);
+    expect(saveSceneState(storage, withThird)).toBe(true);
     expect(storage.data.has(STORAGE_KEY)).toBe(true);
-    expect(loadSceneState(storage)).toEqual(state);
+    expect(loadSceneState(storage)).toEqual(withThird);
     const raw = JSON.parse(storage.data.get(STORAGE_KEY) as string);
     // Открытая панель, выбранная лампа и прочие временные поля в снимок не попадают.
     expect(Object.keys(raw).sort()).toEqual(
@@ -466,6 +668,7 @@ describe('разбор и загрузка сохранения', () => {
         'pitch',
         'primaryLight',
         'secondLight',
+        'thirdLight',
         'subject',
         'surface',
         'version',
@@ -481,7 +684,7 @@ describe('разбор и загрузка сохранения', () => {
     expect(saveSceneState(null, createDefaultState())).toBe(false);
   });
 
-  it('полный цикл сохранение → перезапуск сохраняет обе лампы, масштаб и кадр', () => {
+  it('полный цикл сохранение → перезапуск сохраняет все три лампы (цвет, тип, насадку), масштаб и кадр', () => {
     const storage = new MemoryStorage();
     let state = createDefaultState();
     state = withRotation(state, -55, 10);
@@ -491,22 +694,44 @@ describe('разбор и загрузка сохранения', () => {
     state = withAzimuth(state, 15);
     state = withElevation(state, 64);
     state = withLightIntensity(withLightColor(state, 'primary', 'warm'), 'primary', 140);
+    state = withLightType(state, 'primary', 'sun');
+    state = withLightModifier(state, 'primary', 'octabox');
     state = withAddedSecondLight(state, { azimuth: 180, elevation: -20, intensity: 85, color: 'cool' });
     state = withAzimuth(state, 200, 'second');
     state = withElevation(state, 10, 'second');
     state = withLightEnabled(state, 'second', false);
+    state = withAddedThirdLight(state, { azimuth: 240, elevation: 8, intensity: 40, color: '#A1B2C3' });
+    state = withLightIntensity(withLightColor(state, 'third', '#10aaff'), 'third', 55);
+    state = withLightModifier(withLightType(state, 'third', 'bulb'), 'third', 'beauty');
     expect(saveSceneState(storage, state)).toBe(true);
     const restored = loadSceneState(storage);
     expect(restored).toEqual(state);
     expect(restored.hasRotated).toBe(true);
     expect(restored.zoom).toBeCloseTo(1.5, 9);
-    expect(restored.primaryLight).toEqual({ enabled: true, intensity: 140, color: 'warm' });
+    expect(restored.primaryLight).toEqual({
+      enabled: true,
+      intensity: 140,
+      color: 'warm',
+      type: 'sun',
+      modifier: 'octabox',
+    });
     expect(restored.secondLight).toEqual({
       enabled: false,
       intensity: 85,
       color: 'cool',
       azimuth: 200,
       elevation: 10,
+      type: 'window',
+      modifier: 'none',
+    });
+    expect(restored.thirdLight).toEqual({
+      enabled: true,
+      intensity: 55,
+      color: '#10aaff',
+      azimuth: 240,
+      elevation: 8,
+      type: 'bulb',
+      modifier: 'beauty',
     });
   });
 });
@@ -615,8 +840,11 @@ describe('две независимые лампы (этап 4)', () => {
       color: 'white',
       azimuth: 322,
       elevation: 36,
+      type: 'window',
+      modifier: 'none',
     });
     expect(getLamp(state, 'second')).toBeNull();
+    expect(getLamp(state, 'third')).toBeNull();
   });
 
   it('«Добавить свет» создаёт вторую лампу с исходными настройками, не меняя первую', () => {
@@ -649,6 +877,8 @@ describe('две независимые лампы (этап 4)', () => {
       color: 'warm',
       azimuth: 340,
       elevation: 40,
+      type: 'window',
+      modifier: 'none',
     });
     expect(withAddedSecondLight(createDefaultState(), { color: 'pink' as never })).toEqual(
       withAddedSecondLight(createDefaultState(), { color: 'pink' as never }),
@@ -739,17 +969,365 @@ describe('две независимые лампы (этап 4)', () => {
     both = withAzimuth(withElevation(both, 12, 'primary'), 12, 'primary');
     const removed = withRemovedSecondLight(both);
     expect(removed.secondLight).toBeNull();
-    expect(removed.primaryLight).toEqual({ enabled: true, intensity: 125, color: 'warm' });
+    expect(removed.primaryLight).toEqual({
+      enabled: true,
+      intensity: 125,
+      color: 'warm',
+      type: 'window',
+      modifier: 'none',
+    });
     expect(removed.azimuth).toBe(12);
     expect(removed.elevation).toBe(12);
     expect(withRemovedSecondLight(removed)).toBe(removed);
   });
 });
 
+describe('три независимые лампы: добавление, удаление и настройки по умолчанию', () => {
+  it('у всех трёх ламп по умолчанию естественный свет без насадки; значения второй и третьей заданы явно', () => {
+    for (const defaults of [PRIMARY_LIGHT_DEFAULTS, SECOND_LIGHT_DEFAULTS, THIRD_LIGHT_DEFAULTS]) {
+      expect(defaults.type).toBe('window');
+      expect(defaults.modifier).toBe('none');
+    }
+    expect(PRIMARY_LIGHT_DEFAULTS).toEqual({
+      enabled: true,
+      intensity: 100,
+      color: 'white',
+      type: 'window',
+      modifier: 'none',
+    });
+    expect(SECOND_LIGHT_DEFAULTS).toMatchObject({
+      enabled: true,
+      intensity: 65,
+      color: 'cool',
+      azimuth: 120,
+      elevation: 24,
+    });
+    expect(THIRD_LIGHT_DEFAULTS).toEqual({
+      enabled: true,
+      intensity: 40,
+      color: 'warm',
+      azimuth: 240,
+      elevation: 8,
+      type: 'window',
+      modifier: 'none',
+    });
+  });
+
+  it('withAddedThirdLight создаёт третью лампу с исходными настройками и не трогает первую, вторую и позу', () => {
+    const before = withAddedSecondLight(
+      validState({ yaw: 80, pitch: 12, zoom: 1.4, panX: 0.2, panY: -0.1, azimuth: 44, elevation: -12 }),
+    );
+    const after = withAddedThirdLight(before);
+    expect(after).not.toBe(before);
+    expect(after.thirdLight).toEqual(THIRD_LIGHT_DEFAULTS);
+    expect(after.thirdLight).not.toBe(THIRD_LIGHT_DEFAULTS);
+    expect(after.primaryLight).toEqual(before.primaryLight);
+    expect(after.secondLight).toEqual(before.secondLight);
+    expect(after.thirdLight).not.toBe(before.secondLight);
+    expect(after.azimuth).toBe(44);
+    expect(after.elevation).toBe(-12);
+    expect(after.yaw).toBe(80);
+    expect(after.panX).toBe(0.2);
+    // Третья уже есть — повторное добавление ничего не меняет.
+    expect(withAddedThirdLight(after)).toBe(after);
+    expect(withAddedSecondLight(after)).toBe(after);
+    expect(getLamp(after, 'third')).toEqual(THIRD_LIGHT_DEFAULTS);
+  });
+
+  it('третью лампу можно добавить и без второй; вторая при этом не появляется', () => {
+    const after = withAddedThirdLight(createDefaultState());
+    expect(after.secondLight).toBeNull();
+    expect(after.thirdLight).toEqual(THIRD_LIGHT_DEFAULTS);
+    expect(getLamp(after, 'second')).toBeNull();
+    expect(getLamp(after, 'third')).not.toBeNull();
+  });
+
+  it('настройки третьей лампы задаются при добавлении, включая hex, тип и насадку, и проверяются', () => {
+    const custom = withAddedThirdLight(createDefaultState(), {
+      enabled: false,
+      intensity: 120,
+      color: '#A1B2C3',
+      azimuth: -20,
+      elevation: 40,
+      type: 'sun',
+      modifier: 'softbox',
+    });
+    expect(custom.thirdLight).toEqual({
+      enabled: false,
+      intensity: 120,
+      color: '#a1b2c3',
+      azimuth: 340,
+      elevation: 40,
+      type: 'sun',
+      modifier: 'softbox',
+    });
+    for (const bad of [
+      { color: 'pink' },
+      { color: '#fff' },
+      { elevation: 999 },
+      { intensity: 0 },
+      { type: 'laser' },
+      { modifier: 'umbrella' },
+      { azimuth: Number.NaN },
+    ]) {
+      expect(withAddedThirdLight(createDefaultState(), bad as never)).toEqual(createDefaultState());
+    }
+    expect(withAddedSecondLight(createDefaultState(), { type: 'spot', modifier: 'beauty' }).secondLight).toMatchObject({
+      type: 'spot',
+      modifier: 'beauty',
+    });
+    expect(withAddedSecondLight(createDefaultState(), { color: '#ABCDEF' }).secondLight?.color).toBe('#abcdef');
+  });
+
+  it('удаление третьей и второй взаимно независимо и не меняет оставшиеся лампы', () => {
+    let state = withAddedThirdLight(withAddedSecondLight(validState({ yaw: 71, zoom: 1.3 })));
+    state = withLightType(state, 'third', 'bulb');
+    state = withLightColor(state, 'third', '#112233');
+    state = withLightIntensity(state, 'second', 95);
+    const snapshotSecond = { ...state.secondLight };
+    const snapshotPrimary = { ...state.primaryLight };
+    const withoutSecond = withRemovedSecondLight(state);
+    expect(withoutSecond.secondLight).toBeNull();
+    expect(withoutSecond.thirdLight).toEqual(state.thirdLight);
+    expect(withoutSecond.primaryLight).toEqual(snapshotPrimary);
+    expect(withoutSecond.yaw).toBe(71);
+    const withoutThird = withRemovedThirdLight(state);
+    expect(withoutThird.thirdLight).toBeNull();
+    expect(withoutThird.secondLight).toEqual(snapshotSecond);
+    expect(withoutThird.primaryLight).toEqual(snapshotPrimary);
+    expect(withoutThird.zoom).toBe(1.3);
+    expect(withRemovedThirdLight(withoutThird)).toBe(withoutThird);
+    const single = createDefaultState();
+    expect(withRemovedThirdLight(single)).toBe(single);
+    expect(withRemovedSecondLight(single)).toBe(single);
+  });
+});
+
+describe('три независимые лампы: положение, включение, яркость, цвет, тип и насадка', () => {
+  function three(): SceneState {
+    return withAddedThirdLight(withAddedSecondLight(validState()));
+  }
+
+  it('getLamp возвращает полные настройки каждого слота; отсутствующие — null', () => {
+    const state = validState();
+    expect(getLamp(state, 'primary')).toEqual({
+      ...PRIMARY_LIGHT_DEFAULTS,
+      azimuth: 322,
+      elevation: 36,
+    });
+    expect(getLamp(state, 'second')).toBeNull();
+    expect(getLamp(state, 'third')).toBeNull();
+    const all = three();
+    expect(getLamp(all, 'second')).toEqual(SECOND_LIGHT_DEFAULTS);
+    expect(getLamp(all, 'third')).toEqual(THIRD_LIGHT_DEFAULTS);
+    // getLamp отдаёт копию: её изменение не мутирует состояние.
+    const copy = getLamp(all, 'third');
+    if (copy) copy.azimuth = 1;
+    expect(all.thirdLight?.azimuth).toBe(240);
+  });
+
+  it('положение каждой из трёх ламп меняется независимо, азимут нормализуется, высота ограничивается', () => {
+    let state = three();
+    state = withAzimuth(state, 125, 'second');
+    state = withElevation(state, 29.5, 'second');
+    state = withAzimuth(state, -30, 'third');
+    state = withElevation(state, 999, 'third');
+    state = withAzimuth(state, 15, 'primary');
+    state = withElevation(state, -999, 'primary');
+    expect(state.azimuth).toBe(15);
+    expect(state.elevation).toBe(LIMITS.elevationMin);
+    expect(state.secondLight).toMatchObject({ azimuth: 125, elevation: 29.5 });
+    expect(state.thirdLight).toMatchObject({ azimuth: 330, elevation: LIMITS.elevationMax });
+    expect(withAzimuth(state, 360.5, 'third').thirdLight?.azimuth).toBe(0.5);
+    expect(withAzimuth(state, Number.NaN, 'third')).toBe(state);
+    expect(withElevation(state, Number.POSITIVE_INFINITY, 'third')).toBe(state);
+    const single = validState();
+    expect(withAzimuth(single, 100, 'third')).toBe(single);
+    expect(withElevation(single, 10, 'third')).toBe(single);
+  });
+
+  it('включение и яркость каждой лампы независимы и не меняют остальные', () => {
+    const base = three();
+    const secondOff = withLightEnabled(base, 'second', false);
+    expect(secondOff.primaryLight.enabled).toBe(true);
+    expect(secondOff.thirdLight?.enabled).toBe(true);
+    expect(secondOff.secondLight?.enabled).toBe(false);
+    const thirdOff = withLightEnabled(base, 'third', false);
+    expect(thirdOff.primaryLight.enabled).toBe(true);
+    expect(thirdOff.secondLight?.enabled).toBe(true);
+    expect(thirdOff.thirdLight?.enabled).toBe(false);
+    expect(withLightEnabled(thirdOff, 'third', true)).toEqual(base);
+    expect(withLightEnabled(base, 'third', true)).toBe(base);
+    expect(withLightEnabled(base, 'primary', 'да' as never)).toBe(base);
+
+    let state = withLightIntensity(base, 'primary', 135);
+    state = withLightIntensity(state, 'second', 30);
+    state = withLightIntensity(state, 'third', 999);
+    expect(state.primaryLight.intensity).toBe(135);
+    expect(state.secondLight?.intensity).toBe(30);
+    expect(state.thirdLight?.intensity).toBe(LIGHT_LIMITS.intensityMax);
+    expect(withLightIntensity(base, 'third', 0).thirdLight?.intensity).toBe(LIGHT_LIMITS.intensityMin);
+    expect(withLightIntensity(base, 'third', Number.NaN)).toBe(base);
+    expect(withLightIntensity(base, 'third', 40)).toBe(base);
+  });
+
+  it('пресеты и произвольный RGB-цвет доступны каждой лампе; hex нормализуется в нижний регистр', () => {
+    const base = three();
+    const warm = withLightColor(base, 'primary', 'warm');
+    expect(warm.primaryLight.color).toBe('warm');
+    expect(warm.secondLight?.color).toBe('cool');
+    expect(warm.thirdLight?.color).toBe('warm');
+    const custom = withLightColor(warm, 'second', '#AbCdEf');
+    expect(custom.secondLight?.color).toBe('#abcdef');
+    expect(custom.primaryLight.color).toBe('warm');
+    expect(custom.thirdLight?.color).toBe('warm');
+    const thirdCustom = withLightColor(custom, 'third', '#FF0000');
+    expect(thirdCustom.thirdLight?.color).toBe('#ff0000');
+    expect(thirdCustom.secondLight?.color).toBe('#abcdef');
+    // '#FF0000' и '#ff0000' — один и тот же цвет: второй вызов ничего не меняет.
+    expect(withLightColor(thirdCustom, 'third', '#FF0000')).toBe(thirdCustom);
+    expect(withLightColor(thirdCustom, 'third', '#ff0000')).toBe(thirdCustom);
+    // Пресет и эквивалентный ему hex дают один и тот же итоговый цвет света и CSS,
+    // хотя в состоянии хранятся по-разному (пресет остаётся пресетом).
+    const presetWarm = withLightColor(three(), 'third', 'warm').thirdLight!;
+    const hexWarm = withLightColor(three(), 'third', '#FFC78A').thirdLight!;
+    expect(resolveLightColorHex(hexWarm.color)).toBe(resolveLightColorHex(presetWarm.color));
+    expect(lightColorCss(hexWarm.color)).toBe(lightColorCss(presetWarm.color));
+    expect(hexWarm.color).toBe('#ffc78a');
+    expect(presetWarm.color).toBe('warm');
+    const stable = three();
+    for (const bad of ['green', '#fff', '#gggggg', 'abcdef', '#abcdef0', '', ' #abcdef', '#abcdef ', 123, null, undefined, {}]) {
+      expect(withLightColor(stable, 'third', bad as never)).toBe(stable);
+    }
+  });
+
+  it('isLightColorValue / normalizeLightColorValue / resolveLightColorHex / lightColorCss согласованы', () => {
+    expect(isLightColorValue('white')).toBe(true);
+    expect(isLightColorValue('warm')).toBe(true);
+    expect(isLightColorValue('cool')).toBe(true);
+    expect(isLightColorValue('#000000')).toBe(true);
+    expect(isLightColorValue('#FFFFFF')).toBe(true);
+    expect(isLightColorValue('#a1B2c3')).toBe(true);
+    expect(normalizeLightColorValue('#A1B2C3')).toBe('#a1b2c3');
+    expect(normalizeLightColorValue('WARM')).toBeNull();
+    for (const bad of ['#FFF', '#fff', 'fff', '#ffff', '#fffffff', '#gggggg', '#12345z', '', 'white ', ' white', 0, 255, null, undefined, {}, [], true]) {
+      expect(isLightColorValue(bad)).toBe(false);
+      expect(normalizeLightColorValue(bad)).toBeNull();
+      expect(resolveLightColorHex(bad as never)).toBe(0xffffff);
+      expect(lightColorCss(bad as never)).toBe('#ffffff');
+    }
+    expect(resolveLightColorHex('white')).toBe(0xffffff);
+    expect(resolveLightColorHex('warm')).toBe(0xffc78a);
+    expect(resolveLightColorHex('cool')).toBe(0x9fc8ff);
+    expect(resolveLightColorHex('#FFC78A')).toBe(0xffc78a);
+    expect(resolveLightColorHex('#000000')).toBe(0);
+    expect(resolveLightColorHex('#a1b2c3')).toBe(0xa1b2c3);
+    expect(lightColorHex('warm')).toBe(0xffc78a);
+    expect(lightColorHex('#A1B2C3')).toBe(0xa1b2c3);
+    expect(lightColorCss('white')).toBe('#ffffff');
+    expect(lightColorCss('warm')).toBe('#ffc78a');
+    expect(lightColorCss('cool')).toBe('#9fc8ff');
+    expect(lightColorCss('#A1B2C3')).toBe('#a1b2c3');
+  });
+
+  it('тип света и насадка принимают все допустимые идентификаторы и независимы у каждой лампы', () => {
+    expect(LIGHT_TYPE_IDS).toEqual(['window', 'sun', 'bulb', 'spot']);
+    expect(MODIFIER_IDS).toEqual(['none', 'octabox', 'softbox', 'beauty']);
+    expect(LIGHT_TYPE_IDS.map((id) => LIGHT_TYPE_LABELS[id])).toEqual([
+      'Естественный свет',
+      'Солнце',
+      'Лампочка',
+      'Прожектор',
+    ]);
+    expect(MODIFIER_IDS.map((id) => MODIFIER_LABELS[id])).toEqual([
+      'Без насадки',
+      'Октобокс',
+      'Софтбокс',
+      'Портретная тарелка',
+    ]);
+    for (const id of LIGHT_TYPE_IDS) expect(isLightTypeId(id)).toBe(true);
+    for (const id of MODIFIER_IDS) expect(isModifierId(id)).toBe(true);
+    for (const bad of ['', 'laser', 'Window', null, undefined, 0, {}, []]) {
+      expect(isLightTypeId(bad)).toBe(false);
+      expect(isModifierId(bad)).toBe(false);
+    }
+    let state = three();
+    state = withLightType(state, 'primary', 'sun');
+    state = withLightType(state, 'second', 'bulb');
+    state = withLightType(state, 'third', 'spot');
+    state = withLightModifier(state, 'primary', 'octabox');
+    state = withLightModifier(state, 'second', 'softbox');
+    state = withLightModifier(state, 'third', 'beauty');
+    expect(state.primaryLight).toMatchObject({ type: 'sun', modifier: 'octabox' });
+    expect(state.secondLight).toMatchObject({ type: 'bulb', modifier: 'softbox' });
+    expect(state.thirdLight).toMatchObject({ type: 'spot', modifier: 'beauty' });
+    // Повтор и недопустимые значения не создают новый объект.
+    expect(withLightType(state, 'primary', 'sun')).toBe(state);
+    expect(withLightType(state, 'primary', 'laser' as never)).toBe(state);
+    expect(withLightType(state, 'third', null as never)).toBe(state);
+    expect(withLightModifier(state, 'second', 'softbox')).toBe(state);
+    expect(withLightModifier(state, 'second', 'umbrella' as never)).toBe(state);
+    expect(withLightModifier(state, 'third', 5 as never)).toBe(state);
+    // Без второй/третьей лампы операции с ними ничего не добавляют.
+    const single = validState();
+    expect(withLightType(single, 'second', 'sun')).toBe(single);
+    expect(withLightModifier(single, 'third', 'softbox')).toBe(single);
+    // Все 16 комбинаций типа и насадки проходят строгую проверку состояния.
+    for (const type of LIGHT_TYPE_IDS) {
+      for (const modifier of MODIFIER_IDS) {
+        const candidate = withLightModifier(
+          withLightType(withAddedThirdLight(createDefaultState()), 'third', type),
+          'third',
+          modifier,
+        );
+        expect(validateState(candidate)?.thirdLight).toMatchObject({ type, modifier });
+      }
+    }
+  });
+
+  it('resolveLampOptics: пара window/none точно равна прежним LOOK-значениям, насадки меняют оптику в нужную сторону', () => {
+    expect(resolveLampOptics('window', 'none')).toEqual({
+      angleRad: 0.76,
+      penumbra: 0.55,
+      shadowRadius: 5,
+      intensityFactor: 1,
+    });
+    for (const type of LIGHT_TYPE_IDS) {
+      const base = resolveLampOptics(type, 'none');
+      for (const modifier of MODIFIER_IDS) {
+        const optics = resolveLampOptics(type, modifier);
+        for (const value of Object.values(optics)) expect(Number.isFinite(value)).toBe(true);
+        expect(optics.angleRad).toBeGreaterThan(0);
+        expect(optics.angleRad).toBeLessThan(Math.PI / 2);
+        expect(optics.penumbra).toBeGreaterThanOrEqual(0);
+        expect(optics.penumbra).toBeLessThanOrEqual(1);
+        expect(optics.shadowRadius).toBeGreaterThan(0);
+        expect(optics.intensityFactor).toBeGreaterThan(0);
+        if (modifier === 'none') continue;
+        if (modifier === 'octabox' || modifier === 'softbox') {
+          expect(optics.angleRad).toBeGreaterThan(base.angleRad);
+          expect(optics.penumbra).toBeGreaterThan(base.penumbra);
+          expect(optics.shadowRadius).toBeGreaterThan(base.shadowRadius);
+          expect(optics.intensityFactor).toBeLessThan(base.intensityFactor);
+        } else {
+          expect(optics.angleRad).toBeLessThan(base.angleRad);
+          expect(optics.penumbra).toBeLessThan(base.penumbra);
+          expect(optics.shadowRadius).toBeLessThan(base.shadowRadius);
+          expect(optics.intensityFactor).toBeGreaterThan(base.intensityFactor);
+        }
+      }
+      if (type === 'window') continue;
+      expect(base).not.toEqual(resolveLampOptics('window', 'none'));
+    }
+    // Неизвестные id безопасно трактуются как window/none.
+    expect(resolveLampOptics('laser' as never, 'umbrella' as never)).toEqual(resolveLampOptics('window', 'none'));
+  });
+});
+
 describe('версия формата сохранения', () => {
-  it('текущая версия — пятая (этап 7), прежние снимки переводятся при чтении', () => {
-    expect(STATE_VERSION).toBe(5);
-    expect(createDefaultState().version).toBe(5);
+  it('текущая версия — шестая (три лампы, RGB, типы и насадки, фон и поверхность), прежние снимки переводятся при чтении', () => {
+    expect(STATE_VERSION).toBe(6);
+    expect(createDefaultState().version).toBe(6);
   });
 });
 
@@ -837,7 +1415,7 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(withSubject(state, 'ilya' as never)).toBe(state);
   });
 
-  it('снимок v4 с subject: aphrodite, faustina или model_woman читается как female_anatomy, а с ilya — как male_anatomy, и сохраняет свет, позу, кадр и обе лампы', () => {
+﻿  it('снимок v4 с legacy subject читается как ближайшая анатомическая голова, сохраняет свет, позу, кадр и обе лампы; лампам добавлены type/modifier', () => {
     const saved = {
       version: 4,
       yaw: 48,
@@ -854,23 +1432,25 @@ describe('выбор учебной модели (этап 6)', () => {
     };
     const expected = {
       ...saved,
-      version: 5,
+      version: 6,
+      primaryLight: { ...saved.primaryLight, type: 'window', modifier: 'none' },
+      secondLight: { ...saved.secondLight, type: 'window', modifier: 'none' },
+      thirdLight: null,
       subject: 'female_anatomy',
-      secondLight: { ...saved.secondLight },
       backdrop: null,
       surface: null,
     };
     const expectedMale = { ...expected, subject: 'male_anatomy' };
     // validateState проверяет только актуальную версию; v4 читает parseSceneState/loadSceneState.
     expect(validateState(saved)).toBeNull();
-    expect(validateState({ ...saved, version: 5, backdrop: null, surface: null })?.subject).toBe('female_anatomy');
-    expect(validateState({ ...saved, version: 5, subject: 'faustina', backdrop: null, surface: null })).toEqual(expected);
-    expect(validateState({ ...saved, version: 5, subject: 'model_woman', backdrop: null, surface: null })).toEqual(expected);
-    expect(validateState({ ...saved, version: 5, subject: 'ilya', backdrop: null, surface: null })).toEqual(expectedMale);
     expect(parseSceneState(JSON.stringify(saved))).toEqual(expected);
     expect(parseSceneState(JSON.stringify({ ...saved, subject: 'faustina' }))).toEqual(expected);
     expect(parseSceneState(JSON.stringify({ ...saved, subject: 'model_woman' }))).toEqual(expected);
     expect(parseSceneState(JSON.stringify({ ...saved, subject: 'ilya' }))).toEqual(expectedMale);
+    // В актуальном формате алиасы subject нормализуются и при прямой проверке.
+    expect(validateState({ ...expected, subject: 'aphrodite' })).toEqual(expected);
+    expect(validateState({ ...expected, subject: 'model_woman' })).toEqual(expected);
+    expect(validateState({ ...expectedMale, subject: 'ilya' })).toEqual(expectedMale);
     // loadSceneState из localStorage: прежние снимки открываются как оставшиеся анатомические головы,
     // свет, поза, кадр и обе лампы сохраняются.
     const seeds: Array<{ legacy: string; canonical: 'female_anatomy' | 'male_anatomy' }> = [
@@ -884,14 +1464,7 @@ describe('выбор учебной модели (этап 6)', () => {
       const storage = new MemoryStorage();
       storage.data.set(STORAGE_KEY, JSON.stringify(seed));
       const loaded = loadSceneState(storage);
-      expect(loaded).toEqual({
-        ...saved,
-        version: 5,
-        subject: canonical,
-        secondLight: { ...saved.secondLight },
-        backdrop: null,
-        surface: null,
-      });
+      expect(loaded).toEqual({ ...expected, subject: canonical });
       expect(loaded.subject).toBe(canonical);
       expect(loaded.yaw).toBe(48);
       expect(loaded.pitch).toBe(5);
@@ -900,18 +1473,23 @@ describe('выбор учебной модели (этап 6)', () => {
       expect(loaded.panY).toBe(-0.1);
       expect(loaded.azimuth).toBe(100);
       expect(loaded.elevation).toBe(20);
-      expect(loaded.primaryLight).toEqual({ enabled: true, intensity: 85, color: 'warm' });
-      expect(loaded.secondLight).toEqual({ enabled: true, intensity: 70, color: 'cool', azimuth: 210, elevation: -15 });
+      expect(loaded.primaryLight).toEqual({ enabled: true, intensity: 85, color: 'warm', type: 'window', modifier: 'none' });
+      expect(loaded.secondLight).toEqual({ enabled: true, intensity: 70, color: 'cool', azimuth: 210, elevation: -15, type: 'window', modifier: 'none' });
+      expect(loaded.thirdLight).toBeNull();
+      expect(loaded.backdrop).toBeNull();
+      expect(loaded.surface).toBeNull();
       expect(loaded.hasRotated).toBe(true);
-      // Первое сохранение пишет уже актуальный идентификатор, а не прежний.
+      // Первое сохранение пишет уже актуальный идентификатор и версию 6, а не прежние.
       expect(saveSceneState(storage, loaded)).toBe(true);
-      expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe(canonical);
+      const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
+      expect(rewritten.subject).toBe(canonical);
+      expect(rewritten.version).toBe(6);
       expect(loadSceneState(storage)).toEqual(loaded);
     }
     // До первого действия сырые байты старого снимка в localStorage не переписываются.
     const untouched = new MemoryStorage();
     untouched.data.set(STORAGE_KEY, JSON.stringify(saved));
-    expect(loadSceneState(untouched).subject).toBe('female_anatomy');
+    expect(loadSceneState(untouched)).toEqual(expected);
     expect(JSON.parse(untouched.data.get(STORAGE_KEY) as string).subject).toBe('aphrodite');
     expect(untouched.writes).toBe(0);
     const loaded = loadSceneState(untouched);
@@ -937,14 +1515,16 @@ describe('выбор учебной модели (этап 6)', () => {
     };
     const expected = {
       ...snapshot,
-      version: 5,
+      version: 6,
+      primaryLight: { ...snapshot.primaryLight, type: 'window', modifier: 'none' },
+      secondLight: { ...snapshot.secondLight, type: 'window', modifier: 'none' },
+      thirdLight: null,
       subject: 'female_anatomy',
-      secondLight: { ...snapshot.secondLight },
       backdrop: null,
       surface: null,
     };
     expect(validateState(snapshot)).toBeNull();
-    expect(validateState({ ...snapshot, version: 5, backdrop: null, surface: null })).toEqual(expected);
+    expect(validateState(expected)).toEqual(expected);
     expect(parseSceneState(JSON.stringify(snapshot))).toEqual(expected);
     const storage = new MemoryStorage();
     storage.data.set(STORAGE_KEY, JSON.stringify(snapshot));
@@ -957,10 +1537,12 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(loaded.panY).toBe(0.3);
     expect(loaded.azimuth).toBe(132);
     expect(loaded.elevation).toBe(34);
-    expect(loaded.primaryLight).toEqual(snapshot.primaryLight);
-    expect(loaded.secondLight).toEqual(snapshot.secondLight);
+    expect(loaded.primaryLight).toEqual({ enabled: true, intensity: 110, color: 'cool', type: 'window', modifier: 'none' });
+    expect(loaded.secondLight).toEqual({ enabled: true, intensity: 65, color: 'warm', azimuth: 240, elevation: -28, type: 'window', modifier: 'none' });
     expect(saveSceneState(storage, loaded)).toBe(true);
-    expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe('female_anatomy');
+    const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
+    expect(rewritten.subject).toBe('female_anatomy');
+    expect(rewritten.version).toBe(6);
     expect(loadSceneState(storage)).toEqual(expected);
   });
 
@@ -981,14 +1563,16 @@ describe('выбор учебной модели (этап 6)', () => {
     };
     const expected = {
       ...snapshot,
-      version: 5,
+      version: 6,
+      primaryLight: { ...snapshot.primaryLight, type: 'window', modifier: 'none' },
+      secondLight: { ...snapshot.secondLight, type: 'window', modifier: 'none' },
+      thirdLight: null,
       subject: 'male_anatomy',
-      secondLight: { ...snapshot.secondLight },
       backdrop: null,
       surface: null,
     };
     expect(validateState(snapshot)).toBeNull();
-    expect(validateState({ ...snapshot, version: 5, backdrop: null, surface: null })).toEqual(expected);
+    expect(validateState(expected)).toEqual(expected);
     expect(parseSceneState(JSON.stringify(snapshot))).toEqual(expected);
     const storage = new MemoryStorage();
     storage.data.set(STORAGE_KEY, JSON.stringify(snapshot));
@@ -1001,13 +1585,14 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(loaded.panY).toBe(-0.25);
     expect(loaded.azimuth).toBe(58);
     expect(loaded.elevation).toBe(-41);
-    expect(loaded.primaryLight).toEqual(snapshot.primaryLight);
-    expect(loaded.secondLight).toEqual(snapshot.secondLight);
+    expect(loaded.primaryLight).toEqual({ enabled: false, intensity: 90, color: 'warm', type: 'window', modifier: 'none' });
+    expect(loaded.secondLight).toEqual({ enabled: true, intensity: 75, color: 'cool', azimuth: 199, elevation: 12, type: 'window', modifier: 'none' });
     expect(saveSceneState(storage, loaded)).toBe(true);
-    expect(JSON.parse(storage.data.get(STORAGE_KEY) as string).subject).toBe('male_anatomy');
+    const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
+    expect(rewritten.subject).toBe('male_anatomy');
+    expect(rewritten.version).toBe(6);
     expect(loadSceneState(storage)).toEqual(expected);
   });
-
   it('битые и неизвестные subject по-прежнему отклоняются целиком, даже если остальные поля валидны', () => {
     const base = validState({ subject: 'female_anatomy' });
     for (const bad of ['faustina2', 'APHRODITE', 'Афродита', 'Фаустина', 'washington', '', 7, null, {}, ['aphrodite'], ' aphrodite', 'Model_Woman', 'ilya ', 'Ilya', 'ILYA', ' ilya', 'ilya2', 'model_woman ', 'modelwoman', 'Портрет модели', 'Илья']) {
@@ -1019,5 +1604,151 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(validateState({ ...base, subject: 'faustina' })?.subject).toBe('female_anatomy');
     expect(validateState({ ...base, subject: 'model_woman' })?.subject).toBe('female_anatomy');
     expect(validateState({ ...base, subject: 'ilya' })?.subject).toBe('male_anatomy');
+  });
+});
+
+describe('миграция двух несовместимых снимков версии 5 в версию 6', () => {
+  const lightsV5 = {
+    version: 5,
+    yaw: 48,
+    pitch: 5,
+    zoom: 1.37,
+    panX: 0.2,
+    panY: -0.1,
+    azimuth: 100,
+    elevation: 20,
+    primaryLight: { enabled: true, intensity: 85, color: '#AA00FF', type: 'sun', modifier: 'octabox' },
+    secondLight: {
+      enabled: true,
+      intensity: 70,
+      color: 'warm',
+      azimuth: 210,
+      elevation: -15,
+      type: 'bulb',
+      modifier: 'softbox',
+    },
+    thirdLight: {
+      enabled: true,
+      intensity: 40,
+      color: 'cool',
+      azimuth: 240,
+      elevation: 8,
+      type: 'spot',
+      modifier: 'beauty',
+    },
+    subject: 'model_woman',
+    hasRotated: true,
+  };
+  const backdropV5 = {
+    version: 5,
+    yaw: 350,
+    pitch: -8,
+    zoom: 1.2,
+    panX: -0.2,
+    panY: 0.1,
+    azimuth: 322,
+    elevation: 36,
+    primaryLight: { enabled: true, intensity: 100, color: 'warm' },
+    secondLight: { enabled: true, intensity: 65, color: 'cool', azimuth: 120, elevation: 24 },
+    subject: 'ilya',
+    backdrop: { id: 'curtain', color: '#B77355' },
+    surface: { id: 'pedestal_marble', color: '#5A5C60' },
+    hasRotated: true,
+  };
+
+  it('снимок ветки света (есть thirdLight, нет фона/поверхности) получает пустые фон и поверхность, hex и тип/насадки сохраняются', () => {
+    const expected = {
+      ...lightsV5,
+      version: 6,
+      primaryLight: { ...lightsV5.primaryLight, color: '#aa00ff' },
+      subject: 'female_anatomy',
+      backdrop: null,
+      surface: null,
+    };
+    expect(validateState(lightsV5)).toBeNull();
+    expect(parseSceneState(JSON.stringify(lightsV5))).toEqual(expected);
+    const storage = new MemoryStorage();
+    storage.data.set(STORAGE_KEY, JSON.stringify(lightsV5));
+    const loaded = loadSceneState(storage);
+    expect(loaded).toEqual(expected);
+    expect(loaded.thirdLight).toEqual(lightsV5.thirdLight);
+    expect(loaded.backdrop).toBeNull();
+    expect(loaded.surface).toBeNull();
+    expect(storage.writes).toBe(0);
+    expect(saveSceneState(storage, loaded)).toBe(true);
+    const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
+    expect(rewritten.version).toBe(6);
+    expect(rewritten.subject).toBe('female_anatomy');
+    expect(rewritten.backdrop).toBeNull();
+    expect(rewritten.surface).toBeNull();
+    expect(loadSceneState(storage)).toEqual(expected);
+  });
+
+  it('снимок ветки фона (есть backdrop и surface, нет thirdLight) получает type=window, modifier=none, thirdLight=null; фон, цвета и surface сохраняются', () => {
+    const expected = {
+      ...backdropV5,
+      version: 6,
+      primaryLight: { ...backdropV5.primaryLight, type: 'window', modifier: 'none' },
+      secondLight: { ...backdropV5.secondLight, type: 'window', modifier: 'none' },
+      thirdLight: null,
+      subject: 'male_anatomy',
+      backdrop: { id: 'curtain', color: '#b77355' },
+      surface: { id: 'pedestal_marble', color: '#5a5c60' },
+    };
+    expect(validateState(backdropV5)).toBeNull();
+    expect(parseSceneState(JSON.stringify(backdropV5))).toEqual(expected);
+    const storage = new MemoryStorage();
+    storage.data.set(STORAGE_KEY, JSON.stringify(backdropV5));
+    const loaded = loadSceneState(storage);
+    expect(loaded).toEqual(expected);
+    expect(loaded.primaryLight).toEqual({ enabled: true, intensity: 100, color: 'warm', type: 'window', modifier: 'none' });
+    expect(loaded.secondLight).toEqual({
+      enabled: true,
+      intensity: 65,
+      color: 'cool',
+      azimuth: 120,
+      elevation: 24,
+      type: 'window',
+      modifier: 'none',
+    });
+    expect(loaded.thirdLight).toBeNull();
+    expect(loaded.backdrop).toEqual({ id: 'curtain', color: '#b77355' });
+    expect(loaded.surface).toEqual({ id: 'pedestal_marble', color: '#5a5c60' });
+    expect(storage.writes).toBe(0);
+    expect(saveSceneState(storage, loaded)).toBe(true);
+    const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
+    expect(rewritten.version).toBe(6);
+    expect(rewritten.subject).toBe('male_anatomy');
+    expect(rewritten.thirdLight).toBeNull();
+    expect(rewritten.backdrop).toEqual({ id: 'curtain', color: '#b77355' });
+    expect(loadSceneState(storage)).toEqual(expected);
+  });
+
+  it('смешанные, неполные и испорченные снимки версии 5 отклоняются целиком', () => {
+    const { thirdLight: _third, ...lightsWithoutThird } = lightsV5;
+    void _third;
+    const { backdrop: _b, surface: _s, ...backdropWithoutEnv } = backdropV5;
+    void _b;
+    void _s;
+    const bad = [
+      { ...lightsV5, backdrop: null, surface: null },
+      { ...lightsV5, backdrop: { id: 'curtain', color: '#b77355' }, surface: null },
+      { ...lightsV5, backdrop: null },
+      lightsWithoutThird,
+      backdropWithoutEnv,
+      { ...backdropV5, surface: undefined },
+      { ...backdropV5, thirdLight: null },
+      { ...backdropV5, primaryLight: { ...backdropV5.primaryLight, color: '#ff0000' } },
+      { ...backdropV5, secondLight: { ...backdropV5.secondLight, color: '#00ff00' } },
+      { ...lightsV5, primaryLight: { ...lightsV5.primaryLight, type: 'laser' } },
+      { ...lightsV5, secondLight: { ...lightsV5.secondLight, modifier: 'umbrella' } },
+      { ...lightsV5, thirdLight: { ...lightsV5.thirdLight, color: '#abc' } },
+      { ...backdropV5, backdrop: { id: 'glass', color: '#ffffff' } },
+      { ...lightsV5, zoom: 99 },
+    ];
+    for (const raw of bad) {
+      expect(validateState(raw)).toBeNull();
+      expect(parseSceneState(JSON.stringify(raw))).toBeNull();
+    }
   });
 });

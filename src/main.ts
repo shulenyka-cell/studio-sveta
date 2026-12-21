@@ -49,6 +49,7 @@ import {
 import { SceneHistory, sceneValuesEqual } from './history';
 import { LightPanel, type LightOperationKind } from './light';
 import { nextAzimuth } from './lightAnimation';
+import { LIGHT_TYPE_LABELS, MODIFIER_LABELS } from './lightTypes';
 import {
   PNG_MIME_TYPE,
   canSharePngFile,
@@ -67,14 +68,20 @@ import { ScenePanel } from './scenePanel';
 import { getBackdrop, getSurface } from './environment';
 import { getSubject, isSubjectId, type SubjectId } from './subjects';
 import {
+  LAMP_SLOTS,
   getBrowserStorage,
   getLamp,
+  isLightColorId,
+  isLightColorValue,
+  lightColorCss,
   loadSceneState,
   saveSceneState,
   withAzimuth,
   withAddedSecondLight,
+  withAddedThirdLight,
   withHasRotated,
   withRemovedSecondLight,
+  withRemovedThirdLight,
   withRotation,
   withSubject,
   type LampSlot,
@@ -682,7 +689,9 @@ function undoLast(): void {
   }
   const hadSurface = state.surface !== null;
   state = previous;
-  if (activeLamp === 'second' && !state.secondLight) activeLamp = 'primary';
+  // Отмена могла убрать выбранную вторую или третью лампу — тогда активной
+  // снова становится первая; если выбранная лампа на месте, выбор сохраняется.
+  if (!getLamp(state, activeLamp)) activeLamp = 'primary';
   if (activeSources.size > 0) operationBase = state;
   // Синхронно: 3D-сцена, панель (точка лампы, ползунок, aria), кнопка и localStorage.
   scene?.apply(state);
@@ -901,6 +910,7 @@ function onPanelChange(next: SceneState, source: 'panel' | 'animation' = 'panel'
   if (activeSources.size === 0) flushWheelGroup();
   const envPresenceChanged = (before.surface !== null) !== (next.surface !== null);
   state = next;
+  const lightAnnouncement = lightChangeAnnouncement(before, state);
   scene?.apply(state);
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
@@ -908,6 +918,30 @@ function onPanelChange(next: SceneState, source: 'panel' | 'animation' = 'panel'
   if (envPresenceChanged) refreshLayout();
   scheduleSave();
   if (activeSources.size === 0) commitOperation(before, state);
+  if (lightAnnouncement) announce(lightAnnouncement);
+}
+
+/**
+ * Короткая озвучка дискретных изменений света, у которых нет собственной
+ * подписи в live-регионе: типа источника, насадки и произвольного RGB-цвета.
+ * Возвращает null для движений, яркости, пресетов и остальных действий.
+ */
+function lightChangeAnnouncement(before: SceneState, after: SceneState): string | null {
+  for (const slot of LAMP_SLOTS) {
+    const previous = getLamp(before, slot);
+    const next = getLamp(after, slot);
+    if (!previous || !next) continue;
+    if (previous.type !== next.type) return `Тип света: ${LIGHT_TYPE_LABELS[next.type]}.`;
+    if (previous.modifier !== next.modifier) return `Насадка: ${MODIFIER_LABELS[next.modifier]}.`;
+    if (
+      previous.color !== next.color &&
+      isLightColorValue(next.color) &&
+      !isLightColorId(next.color)
+    ) {
+      return `Свой цвет: ${lightColorCss(next.color)}.`;
+    }
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -989,7 +1023,7 @@ function onAnimationToggle(): void {
 /** Выбор лампы для настройки — только интерфейс, без шага истории и без записи сцены. */
 function selectLamp(slot: LampSlot): void {
   if (drawingMode.active || fatalShown) return;
-  if (slot === 'second' && !state.secondLight) return;
+  if (!getLamp(state, slot)) return;
   if (activeLamp === slot) return;
   // Переключение лампы — ручное действие: бег прежней лампы прекращается
   // (один шаг истории), новая лампа стоит на месте, пока её не запустят.
@@ -998,20 +1032,43 @@ function selectLamp(slot: LampSlot): void {
   lightPanel?.sync(state, activeLamp);
 }
 
-/** «Добавить свет»: появляется вторая независимая лампа, она сразу выбрана. */
-function addSecondLight(): void {
-  if (drawingMode.active || fatalShown || state.secondLight) return;
-  const next = withAddedSecondLight(state);
-  if (!next.secondLight) return;
-  activeLamp = 'second';
+/**
+ * «Добавить свет»: сначала появляется вторая независимая лампа, а когда она
+ * уже есть — третья (после удаления второй «Добавить свет» снова добавит её,
+ * даже если третья осталась). Только что добавленная лампа сразу выбирается.
+ */
+function addLight(): void {
+  if (drawingMode.active || fatalShown) return;
+  let next: SceneState;
+  let slot: LampSlot;
+  if (!state.secondLight) {
+    next = withAddedSecondLight(state);
+    if (!next.secondLight) return;
+    slot = 'second';
+  } else if (!state.thirdLight) {
+    next = withAddedThirdLight(state);
+    if (!next.thirdLight) return;
+    slot = 'third';
+  } else {
+    return;
+  }
+  activeLamp = slot;
   onPanelChange(next);
+  announce(slot === 'third' ? 'Добавлена лампа 03.' : 'Добавлена лампа 02.');
 }
 
-/** Удаление второй лампы: первая остаётся на своём месте со всеми настройками. */
-function removeSecondLight(): void {
-  if (drawingMode.active || fatalShown || !state.secondLight) return;
-  activeLamp = 'primary';
-  onPanelChange(withRemovedSecondLight(state));
+/**
+ * Удаление второй или третьей лампы. Если удалили активную — активной снова
+ * становится первая; если неактивную — выбор художника не меняется. Остальные
+ * лампы сохраняют все свои настройки.
+ */
+function removeLight(slot: LampSlot): void {
+  if (drawingMode.active || fatalShown || slot === 'primary') return;
+  const exists = slot === 'second' ? state.secondLight !== null : state.thirdLight !== null;
+  if (!exists) return;
+  if (activeLamp === slot) activeLamp = 'primary';
+  onPanelChange(slot === 'second' ? withRemovedSecondLight(state) : withRemovedThirdLight(state));
+  announce(slot === 'third' ? 'Лампа 03 удалена.' : 'Лампа 02 удалена.');
 }
 
 function openPanel(kind: PanelKind): void {
@@ -1205,8 +1262,8 @@ function boot(): void {
     getState: () => state,
     onChange: onPanelChange,
     onSelectLamp: selectLamp,
-    onAddLight: addSecondLight,
-    onRemoveLight: removeSecondLight,
+    onAddLight: addLight,
+    onRemoveLight: removeLight,
     onAnimationToggle,
     onOperationStart: beginContinuous,
     onOperationEnd: endContinuous,

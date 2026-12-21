@@ -1,8 +1,9 @@
 /**
- * Компактная панель света (этапы 1–4): список ламп с выключателями, выбор
- * активной лампы, круговая схема сверху, высота, яркость и цвет. На этапе 4
- * можно добавить второй независимый источник, выключить каждую лампу отдельно,
- * менять её положение, яркость и цвет; у второй лампы есть удаление.
+ * Компактная панель света: список ламп с выключателями, выбор активной лампы,
+ * круговая схема сверху, высота, яркость, цвет (три пресета и свой RGB),
+ * тип источника и насадка. До трёх независимых источников: лампа 01 включена
+ * по умолчанию, 02 и 03 появляются по «Добавить свет»; у второй и третьей есть
+ * удаление.
  *
  * Панель только сообщает о намерениях пользователя через колбэки; состоянием
  * сцены владеет main.ts. Панель не управляет камерой и не меняет кадр. Все её
@@ -19,16 +20,21 @@ import {
   schemeLampPoint,
   sliderToElevation,
 } from './lightMath';
+import { isLightTypeId, isModifierId } from './lightTypes';
 import {
-  LIGHT_COLORS,
+  LAMP_SLOTS,
   LIGHT_LIMITS,
   getLamp,
   isLightColorId,
+  isLightColorValue,
+  lightColorCss,
   withAzimuth,
   withElevation,
   withLightColor,
   withLightEnabled,
   withLightIntensity,
+  withLightModifier,
+  withLightType,
   type LampSlot,
   type SceneState,
 } from './state';
@@ -52,14 +58,14 @@ export interface LightPanelCallbacks {
    * колесом/pinch, и изменение света не должно откатывать эти параметры.
    */
   getState(): SceneState;
-  /** Новое состояние сцены (например, положение, яркость, цвет или включение лампы). */
+  /** Новое состояние сцены (например, положение, яркость, цвет, тип или насадка лампы). */
   onChange(next: SceneState): void;
   /** Художник выбрал лампу для настройки (только интерфейс, не шаг истории). */
   onSelectLamp(slot: LampSlot): void;
-  /** Нажата «Добавить свет» — main.ts добавляет вторую лампу и выбирает её. */
+  /** Нажата «Добавить свет» — main.ts добавляет следующую свободную лампу (02, затем 03). */
   onAddLight(): void;
-  /** Нажато удаление второй лампы. */
-  onRemoveLight(): void;
+  /** Нажато удаление конкретной лампы (вторая или третья). */
+  onRemoveLight(slot: LampSlot): void;
   /** Нажата «Анимация»: main.ts запускает или останавливает бег активной лампы. */
   onAnimationToggle(): void;
   /**
@@ -78,15 +84,20 @@ interface LampTileDom {
   select: HTMLButtonElement;
   toggle: HTMLButtonElement;
   state: HTMLElement;
+  remove: HTMLButtonElement | null;
+}
+
+interface OtherLampDom {
+  group: SVGGElement;
+  dot: SVGCircleElement;
+  halo: SVGCircleElement;
 }
 
 interface LightPanelDom {
   panel: HTMLElement;
   number: HTMLElement;
   orbit: SVGSVGElement;
-  otherLamp: SVGGElement;
-  otherDot: SVGCircleElement;
-  otherHalo: SVGCircleElement;
+  others: OtherLampDom[];
   lamp: SVGGElement;
   ray: SVGLineElement;
   height: HTMLInputElement;
@@ -94,10 +105,19 @@ interface LightPanelDom {
   brightnessValue: HTMLOutputElement;
   tiles: Record<LampSlot, LampTileDom>;
   add: HTMLButtonElement;
-  remove: HTMLButtonElement;
   animation: HTMLButtonElement;
   colorButtons: HTMLButtonElement[];
+  customColor: HTMLInputElement;
+  colorValue: HTMLOutputElement;
+  typeSelect: HTMLSelectElement;
+  modifierSelect: HTMLSelectElement;
 }
+
+const SLOT_NUMBER: Readonly<Record<LampSlot, string>> = {
+  primary: '01',
+  second: '02',
+  third: '03',
+};
 
 function need<T extends Element>(root: ParentNode, selector: string): T {
   const element = root.querySelector<T>(selector);
@@ -106,35 +126,43 @@ function need<T extends Element>(root: ParentNode, selector: string): T {
 }
 
 function readDom(panel: HTMLElement): LightPanelDom {
-  const tile = (selector: string): LampTileDom => {
+  const tile = (selector: string, removeSelector: string | null): LampTileDom => {
     const root = need<HTMLElement>(panel, selector);
     return {
       tile: root,
       select: need<HTMLButtonElement>(root, '.lamp-select'),
       toggle: need<HTMLButtonElement>(root, '.lamp-toggle'),
       state: need<HTMLElement>(root, '.lamp-state'),
+      remove: removeSelector ? need<HTMLButtonElement>(root, removeSelector) : null,
     };
   };
+  const other = (selector: string): OtherLampDom => ({
+    group: need<SVGGElement>(panel, selector),
+    dot: need<SVGCircleElement>(panel, `${selector}-dot`),
+    halo: need<SVGCircleElement>(panel, `${selector}-halo`),
+  });
   return {
     panel,
     number: need<HTMLElement>(panel, '#light-number'),
     orbit: need<SVGSVGElement>(panel, '#orbit'),
-    otherLamp: need<SVGGElement>(panel, '#orbit-other'),
-    otherDot: need<SVGCircleElement>(panel, '#orbit-other-dot'),
-    otherHalo: need<SVGCircleElement>(panel, '#orbit-other-halo'),
+    others: [other('#orbit-other'), other('#orbit-other-2')],
     lamp: need<SVGGElement>(panel, '#orbit-lamp'),
     ray: need<SVGLineElement>(panel, '#orbit-ray'),
     height: need<HTMLInputElement>(panel, '#light-height'),
     brightness: need<HTMLInputElement>(panel, '#light-brightness'),
     brightnessValue: need<HTMLOutputElement>(panel, '#light-brightness-value'),
     tiles: {
-      primary: tile('#lamp-list [data-lamp="primary"]'),
-      second: tile('#lamp-tile-2'),
+      primary: tile('#lamp-list [data-lamp="primary"]', null),
+      second: tile('#lamp-tile-2', '#light-remove'),
+      third: tile('#lamp-tile-3', '#light-remove-3'),
     },
     add: need<HTMLButtonElement>(panel, '#light-add'),
-    remove: need<HTMLButtonElement>(panel, '#light-remove'),
     animation: need<HTMLButtonElement>(panel, '#light-animation'),
     colorButtons: Array.from(panel.querySelectorAll<HTMLButtonElement>('#light-colors .color-chip')),
+    customColor: need<HTMLInputElement>(panel, '#light-color-custom'),
+    colorValue: need<HTMLOutputElement>(panel, '#light-color-value'),
+    typeSelect: need<HTMLSelectElement>(panel, '#light-type'),
+    modifierSelect: need<HTMLSelectElement>(panel, '#light-modifier'),
   };
 }
 
@@ -176,29 +204,27 @@ export class LightPanel {
     brightness.addEventListener('pointercancel', this.onBrightnessPointerEnd);
     brightness.addEventListener('lostpointercapture', this.onBrightnessPointerEnd);
 
-    for (const slot of ['primary', 'second'] as const) {
+    for (const slot of LAMP_SLOTS) {
       const tile = this.dom.tiles[slot];
       tile.select.addEventListener('click', () => this.onSelectLamp(slot));
       tile.toggle.addEventListener('click', () => this.onToggleLamp(slot));
+      tile.remove?.addEventListener('click', () => this.onRemoveLamp(slot));
     }
     this.dom.add.addEventListener('click', () => {
       this.callbacks.onAddLight();
-      // Кнопка «Добавить свет» после добавления скрывается — переводим фокус
-      // на только что выбранную вторую лампу, чтобы он не потерялся.
-      if (!this.dom.tiles.second.tile.hidden) {
-        this.dom.tiles.second.select.focus({ preventScroll: true });
-      }
-    });
-    this.dom.remove.addEventListener('click', () => {
-      this.callbacks.onRemoveLight();
-      // Кнопка удаления исчезла вместе со второй лампой — фокус на первую.
-      if (this.dom.tiles.second.tile.hidden) {
-        this.dom.tiles.primary.select.focus({ preventScroll: true });
-      }
+      // Кнопка «Добавить свет» после третьей лампы скрывается — переводим фокус
+      // на только что выбранную лампу, чтобы он не потерялся.
+      this.focusActiveTile();
     });
     for (const button of this.dom.colorButtons) {
       button.addEventListener('click', () => this.onColorClick(button));
     }
+    // Системный выбор цвета может присылать много input-событий, пока художник
+    // ведёт указатель в палитре. Слушаем только change: закрытие палитры — один
+    // дискретный шаг истории и одна запись сцены.
+    this.dom.customColor.addEventListener('change', this.onCustomColorChange);
+    this.dom.typeSelect.addEventListener('change', this.onTypeChange);
+    this.dom.modifierSelect.addEventListener('change', this.onModifierChange);
     this.dom.animation.addEventListener('click', () => this.callbacks.onAnimationToggle());
     window.addEventListener('blur', this.onWindowBlur);
     need<HTMLButtonElement>(panel, '#light-done').addEventListener('click', this.onDoneClick);
@@ -214,18 +240,19 @@ export class LightPanel {
     this.dom.animation.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
 
-  /** Обновляет список ламп, схему, подписи, ползунки и цвета под текущее состояние. */
+  /** Обновляет список ламп, схему, подписи, ползунки, цвета, тип и насадку под состояние. */
   sync(state: SceneState, activeLamp: LampSlot = this.activeLamp): void {
-    const chosen: LampSlot = activeLamp === 'second' && !state.secondLight ? 'primary' : activeLamp;
+    // Активной может оказаться только существующая лампа. Если после отмены
+    // выбранного слота больше нет — откатываемся на первую.
+    const chosen: LampSlot = getLamp(state, activeLamp) ? activeLamp : 'primary';
     this.activeLamp = chosen;
     const active = getLamp(state, chosen);
     if (!active) return;
-    const otherSlot: LampSlot = chosen === 'primary' ? 'second' : 'primary';
-    const other = getLamp(state, otherSlot);
+    const number = SLOT_NUMBER[chosen];
 
     this.dom.panel.dataset.activeLamp = chosen;
     this.dom.panel.dataset.activeEnabled = String(active.enabled);
-    this.dom.number.textContent = chosen === 'second' ? '02' : '01';
+    this.dom.number.textContent = number;
 
     const lamp = schemeLampPoint(active.azimuth, SCHEME_ORBIT_RADIUS, SCHEME_CENTER);
     this.dom.lamp.setAttribute('transform', `translate(${lamp.x.toFixed(2)} ${lamp.y.toFixed(2)})`);
@@ -239,24 +266,28 @@ export class LightPanel {
     this.dom.ray.setAttribute('y2', rayEndY.toFixed(2));
 
     const orbit = this.dom.orbit;
-    orbit.setAttribute('aria-label', `Лампа ${chosen === 'second' ? '02' : '01'} вокруг головы, вид сверху`);
+    orbit.setAttribute('aria-label', `Лампа ${number} вокруг головы, вид сверху`);
     orbit.setAttribute('aria-valuenow', String(Math.floor(active.azimuth) % 360));
     orbit.setAttribute('aria-valuetext', describeLight(active.azimuth, active.elevation));
 
-    if (other) {
+    // Две «другие» лампы на схеме: в фиксированном порядке primary, second, third.
+    const others = LAMP_SLOTS.filter((slot) => slot !== chosen)
+      .map((slot) => getLamp(state, slot))
+      .filter((value): value is NonNullable<typeof value> => value !== null);
+    this.dom.others.forEach((dom, index) => {
+      const other = others[index];
+      if (!other) {
+        dom.group.setAttribute('hidden', '');
+        return;
+      }
       const otherPoint = schemeLampPoint(other.azimuth, SCHEME_ORBIT_RADIUS, SCHEME_CENTER);
-      this.dom.otherLamp.setAttribute(
-        'transform',
-        `translate(${otherPoint.x.toFixed(2)} ${otherPoint.y.toFixed(2)})`,
-      );
-      const css = LIGHT_COLORS.find((color) => color.id === other.color)?.css ?? '#ffffff';
-      this.dom.otherDot.style.fill = css;
-      this.dom.otherHalo.style.fill = css;
-      this.dom.otherLamp.removeAttribute('hidden');
-      this.dom.otherLamp.style.opacity = other.enabled ? '1' : '0.32';
-    } else {
-      this.dom.otherLamp.setAttribute('hidden', '');
-    }
+      dom.group.setAttribute('transform', `translate(${otherPoint.x.toFixed(2)} ${otherPoint.y.toFixed(2)})`);
+      const css = lightColorCss(other.color);
+      dom.dot.style.fill = css;
+      dom.halo.style.fill = css;
+      dom.group.removeAttribute('hidden');
+      dom.group.style.opacity = other.enabled ? '1' : '0.32';
+    });
 
     const slider = elevationToSlider(active.elevation);
     const height = this.dom.height;
@@ -278,10 +309,17 @@ export class LightPanel {
       button.setAttribute('aria-pressed', String(button.dataset.color === active.color));
     }
 
-    this.syncTile('primary', state, chosen);
-    this.syncTile('second', state, chosen);
-    this.dom.add.hidden = Boolean(state.secondLight);
-    this.dom.remove.hidden = !state.secondLight;
+    const cssColor = lightColorCss(active.color);
+    if (this.dom.customColor.value.toLowerCase() !== cssColor) this.dom.customColor.value = cssColor;
+    this.dom.colorValue.textContent = cssColor.toUpperCase();
+    if (this.dom.typeSelect.value !== active.type) this.dom.typeSelect.value = active.type;
+    if (this.dom.modifierSelect.value !== active.modifier) {
+      this.dom.modifierSelect.value = active.modifier;
+    }
+
+    for (const slot of LAMP_SLOTS) this.syncTile(slot, state, chosen);
+    // «Добавить свет» доступна, пока нет хотя бы одной из ламп 02/03.
+    this.dom.add.hidden = Boolean(state.secondLight && state.thirdLight);
   }
 
   private syncTile(slot: LampSlot, state: SceneState, active: LampSlot): void {
@@ -289,9 +327,11 @@ export class LightPanel {
     const tile = this.dom.tiles[slot];
     if (!lamp) {
       tile.tile.hidden = true;
+      if (tile.remove) tile.remove.hidden = true;
       return;
     }
     tile.tile.hidden = false;
+    if (tile.remove) tile.remove.hidden = false;
     tile.tile.dataset.active = String(slot === active);
     tile.tile.dataset.enabled = String(lamp.enabled);
     tile.select.setAttribute('aria-pressed', String(slot === active));
@@ -299,9 +339,15 @@ export class LightPanel {
     tile.state.textContent = lamp.enabled ? 'вкл' : 'выкл';
   }
 
+  /** Переводит фокус на выбранную (существующую) плитку; запасной вариант — первая лампа. */
+  private focusActiveTile(): void {
+    const active = this.dom.tiles[this.activeLamp];
+    const target = active && !active.tile.hidden ? active : this.dom.tiles.primary;
+    target.select.focus({ preventScroll: true });
+  }
+
   private isActivePointerSlot(slot: LampSlot): boolean {
-    const state = this.callbacks.getState();
-    return slot === 'primary' || Boolean(state.secondLight);
+    return getLamp(this.callbacks.getState(), slot) !== null;
   }
 
   /** Текущий азимут из координат указателя (клиентские CSS-пиксели). */
@@ -459,6 +505,24 @@ export class LightPanel {
     this.callbacks.onChange(withLightColor(this.callbacks.getState(), this.activeLamp, color));
   };
 
+  private readonly onCustomColorChange = (): void => {
+    const color = this.dom.customColor.value;
+    if (!isLightColorValue(color)) return;
+    this.callbacks.onChange(withLightColor(this.callbacks.getState(), this.activeLamp, color));
+  };
+
+  private readonly onTypeChange = (): void => {
+    const type = this.dom.typeSelect.value;
+    if (!isLightTypeId(type)) return;
+    this.callbacks.onChange(withLightType(this.callbacks.getState(), this.activeLamp, type));
+  };
+
+  private readonly onModifierChange = (): void => {
+    const modifier = this.dom.modifierSelect.value;
+    if (!isModifierId(modifier)) return;
+    this.callbacks.onChange(withLightModifier(this.callbacks.getState(), this.activeLamp, modifier));
+  };
+
   private onSelectLamp(slot: LampSlot): void {
     if (!this.isActivePointerSlot(slot)) return;
     this.callbacks.onSelectLamp(slot);
@@ -469,6 +533,15 @@ export class LightPanel {
     const lamp = getLamp(state, slot);
     if (!lamp) return;
     this.callbacks.onChange(withLightEnabled(state, slot, !lamp.enabled));
+  }
+
+  private onRemoveLamp(slot: LampSlot): void {
+    if (slot === 'primary') return;
+    this.callbacks.onRemoveLight(slot);
+    // После удаления активной лампы main.ts сделал активной первую, а после
+    // удаления неактивной — оставил прежнюю. Фокус — на получившейся активной
+    // плите (она точно существует); если её почему-то нет, на первую.
+    this.focusActiveTile();
   }
 
   private readonly onDoneClick = (): void => {

@@ -12,8 +12,10 @@
  * Свет и самозатенение считает WebGL-рендерер Three.js по реальной геометрии
  * выбранной модели. Положение каждой лампы задаётся в мировых координатах и
  * не зависит от поворота модели; поворот, в свою очередь, не двигает камеру
- * и лампы. До двух независимых прожекторов (SpotLight) с картами теней:
- * первая лампа включена по умолчанию, вторая появляется после «Добавить свет».
+ * и лампы. До трёх независимых прожекторов (SpotLight) с картами теней:
+ * первая лампа включена по умолчанию, вторая и третья появляются после
+ * «Добавить свет». У каждой лампы свой цвет (пресет или RGB), тип источника
+ * и насадка; их оптику считает resolveLampOptics из lightTypes.ts.
  */
 
 import * as THREE from 'three';
@@ -37,12 +39,14 @@ import {
 import { clampViewPan, computeFrame, computePhotoFrame } from './framing';
 import { LAMP_MARKER_SIZE, lampMarkers, type LampMarkerKind } from './lampVisuals';
 import { LIGHT_RADIUS, degToRad, lightPosition } from './lightMath';
+import { resolveLampOptics } from './lightTypes';
 import { prefersTouchQuality, qualityFor, type SceneQuality } from './quality';
 import {
-  LIGHT_COLORS,
   createDefaultState,
-  lightColorHex,
-  type LightColorId,
+  getLamp,
+  lightColorCss,
+  resolveLightColorHex,
+  type LampState,
   type SceneState,
 } from './state';
 import { getSubject, type SubjectId } from './subjects';
@@ -138,6 +142,7 @@ export class StudioScene {
   private readonly pivot = new THREE.Group();
   private readonly spot: THREE.SpotLight;
   private readonly secondSpot: THREE.SpotLight;
+  private readonly thirdSpot: THREE.SpotLight;
   private readonly bounce: THREE.PointLight;
   private readonly ambient: THREE.HemisphereLight;
   /**
@@ -157,7 +162,7 @@ export class StudioScene {
   private backdropKey: string | null = null;
   private surfaceKey: string | null = null;
   /**
-   * Шарики-маркеры источников света (ключ, вторая лампа, рефлекс). Это только
+   * Шарики-маркеры источников света (ключ, вторая и третья лампы, рефлекс). Это только
    * визуализация: свет сцены считается по-прежнему в applyLamp/applyBounce,
    * а маркеры рисуются на уменьшенном радиусе, чтобы быть в кадре.
    */
@@ -237,7 +242,17 @@ export class StudioScene {
     this.secondSpot = this.createSpot('SecondSpot');
     this.secondSpot.visible = false;
     this.secondSpot.castShadow = false;
-    this.scene.add(this.spot, this.spot.target, this.secondSpot, this.secondSpot.target);
+    this.thirdSpot = this.createSpot('ThirdSpot');
+    this.thirdSpot.visible = false;
+    this.thirdSpot.castShadow = false;
+    this.scene.add(
+      this.spot,
+      this.spot.target,
+      this.secondSpot,
+      this.secondSpot.target,
+      this.thirdSpot,
+      this.thirdSpot.target,
+    );
 
     // Отражённый свет (рефлекс): без карты теней, включается только вместе с ключом.
     this.bounce = new THREE.PointLight(0xffffff, 0, 0, LOOK.spotDecay);
@@ -298,6 +313,7 @@ export class StudioScene {
     this.lampMarkerMeshes = {
       key: makeMarker('key', 'KeyLampMarker'),
       second: makeMarker('second', 'SecondLampMarker'),
+      third: makeMarker('third', 'ThirdLampMarker'),
       bounce: makeMarker('bounce', 'BounceLampMarker'),
     };
     this.scene.add(this.lampMarkersGroup);
@@ -587,28 +603,22 @@ export class StudioScene {
         : 0;
     this.pivot.position.y = lift;
 
-    this.applyLamp(
-      this.spot,
-      state.primaryLight.enabled,
-      state.primaryLight.intensity,
-      state.primaryLight.color,
-      state.azimuth,
-      state.elevation,
-    );
+    const primary = getLamp(state, 'primary');
+    if (primary) this.applyLamp(this.spot, primary);
     this.applyBounce();
     const second = state.secondLight;
     if (second) {
-      this.applyLamp(
-        this.secondSpot,
-        second.enabled,
-        second.intensity,
-        second.color,
-        second.azimuth,
-        second.elevation,
-      );
+      this.applyLamp(this.secondSpot, second);
     } else {
       this.secondSpot.visible = false;
       this.secondSpot.castShadow = false;
+    }
+    const third = state.thirdLight;
+    if (third) {
+      this.applyLamp(this.thirdSpot, third);
+    } else {
+      this.thirdSpot.visible = false;
+      this.thirdSpot.castShadow = false;
     }
     this.applyEnvBounce();
     this.updateLampMarkers();
@@ -644,7 +654,7 @@ export class StudioScene {
       {
         enabled: state.primaryLight.enabled,
         intensity: state.primaryLight.intensity,
-        color: LIGHT_COLORS.find((item) => item.id === state.primaryLight.color)?.css ?? '#ffffff',
+        color: lightColorCss(state.primaryLight.color),
       },
     ];
     const second = state.secondLight;
@@ -652,7 +662,15 @@ export class StudioScene {
       lamps.push({
         enabled: second.enabled,
         intensity: second.intensity,
-        color: LIGHT_COLORS.find((item) => item.id === second.color)?.css ?? '#ffffff',
+        color: lightColorCss(second.color),
+      });
+    }
+    const third = state.thirdLight;
+    if (third) {
+      lamps.push({
+        enabled: third.enabled,
+        intensity: third.intensity,
+        color: lightColorCss(third.color),
       });
     }
     const channels = computeEnvBounce(lamps, state.backdrop?.color ?? null, state.surface?.color ?? null);
@@ -773,10 +791,10 @@ export class StudioScene {
   }
 
   /**
-   * Переносит шарики-маркеры туда, где сейчас источники: ключ и вторая лампа —
-   * на своём направлении от центра, рефлекс — по тому же правилу, что
+   * Переносит шарики-маркеры туда, где сейчас источники: ключ, вторая и третья
+   * лампы — на своём направлении от центра, рефлекс — по тому же правилу, что
    * applyBounce (азимут ключа + смещение, высота рефлекса). Погашенные лампы
-   * своих маркеров не показывают; без второй лампы её шарик скрыт.
+   * своих маркеров не показывают; без второй/третьей лампы их шарики скрыты.
    */
   private updateLampMarkers(): void {
     const markers = lampMarkers(this.state, LOOK);
@@ -788,7 +806,7 @@ export class StudioScene {
       mesh.position.set(marker.position.x, marker.position.y, marker.position.z);
       mesh.material.color.setHex(marker.colorHex);
     }
-    for (const kind of ['key', 'second', 'bounce'] as const) {
+    for (const kind of ['key', 'second', 'third', 'bounce'] as const) {
       if (!present.has(kind)) this.lampMarkerMeshes[kind].visible = false;
     }
   }
@@ -813,34 +831,36 @@ export class StudioScene {
    * рефлекс; двигаем лампу — рефлекс остаётся на противоположной теневой стороне.
    */
   private applyBounce(): void {
-    const primary = this.state.primaryLight;
-    const on = primary.enabled && primary.intensity > 0;
+    const primary = getLamp(this.state, 'primary');
+    const on = primary !== null && primary.enabled && primary.intensity > 0;
     this.bounce.visible = on;
-    if (!on) {
+    if (!on || !primary) {
       this.bounce.intensity = 0;
       return;
     }
+    const optics = resolveLampOptics(primary.type, primary.modifier);
     const azimuth = ((this.state.azimuth + LOOK.bounceAzimuthOffsetDeg) % 360 + 360) % 360;
     const position = lightPosition(azimuth, LOOK.bounceElevationDeg, LIGHT_RADIUS);
     this.bounce.position.set(position.x, position.y, position.z);
-    this.bounce.color.setHex(lightColorHex(primary.color));
-    this.bounce.intensity = LOOK.spotIntensity * LOOK.bounceFactor * (primary.intensity / 100);
+    this.bounce.color.setHex(resolveLightColorHex(primary.color));
+    // Рефлекс следует за фактической силой ключа, включая множитель оптики
+    // (для пары window/none множитель равен 1 — прежний вид не меняется).
+    this.bounce.intensity =
+      LOOK.spotIntensity * LOOK.bounceFactor * (primary.intensity / 100) * optics.intensityFactor;
   }
 
-  private applyLamp(
-    spot: THREE.SpotLight,
-    enabled: boolean,
-    intensityPercent: number,
-    color: LightColorId,
-    azimuth: number,
-    elevation: number,
-  ): void {
-    const on = enabled && intensityPercent > 0;
+  /** Применяет полные настройки лампы: оптику типа и насадки, цвет, яркость и положение. */
+  private applyLamp(spot: THREE.SpotLight, lamp: LampState): void {
+    const on = lamp.enabled && lamp.intensity > 0;
     spot.visible = on;
     spot.castShadow = on;
-    spot.color.setHex(lightColorHex(color));
-    spot.intensity = LOOK.spotIntensity * (intensityPercent / 100);
-    const position = lightPosition(azimuth, elevation, LIGHT_RADIUS);
+    const optics = resolveLampOptics(lamp.type, lamp.modifier);
+    spot.angle = optics.angleRad;
+    spot.penumbra = optics.penumbra;
+    spot.shadow.radius = optics.shadowRadius;
+    spot.color.setHex(resolveLightColorHex(lamp.color));
+    spot.intensity = LOOK.spotIntensity * (lamp.intensity / 100) * optics.intensityFactor;
+    const position = lightPosition(lamp.azimuth, lamp.elevation, LIGHT_RADIUS);
     spot.position.set(position.x, position.y, position.z);
     spot.target.position.set(0, 0, 0);
     spot.target.updateMatrixWorld();
@@ -991,6 +1011,7 @@ export class StudioScene {
     this.canvas.removeEventListener('webglcontextlost', this.handleContextLost);
     this.spot.shadow.map?.dispose();
     this.secondSpot.shadow.map?.dispose();
+    this.thirdSpot.shadow.map?.dispose();
     this.disposeBackdropMesh();
     this.disposeSurfaceMesh();
     this.scene.remove(this.envGroup, this.envBounceSurface, this.envBounceBackdrop);

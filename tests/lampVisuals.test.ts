@@ -13,7 +13,9 @@ import {
   DEFAULTS,
   normalizeAngle,
   SECOND_LIGHT_DEFAULTS,
+  THIRD_LIGHT_DEFAULTS,
   withAddedSecondLight,
+  withAddedThirdLight,
   withAzimuth,
   withLightColor,
   withLightEnabled,
@@ -46,10 +48,11 @@ function project(cssWidth: number, cssHeight: number, p: Vec3): { x: number; y: 
 }
 
 describe('визуализация источников света: маркеры', () => {
-  it('по умолчанию — ключевая лампа и рефлекс; второй лампы нет и её маркера тоже', () => {
+  it('по умолчанию — ключевая лампа и рефлекс; второй и третьей ламп нет и их маркеров тоже', () => {
     const markers = lampMarkers(createDefaultState(), LOOK);
     expect(markers.map((marker) => marker.kind)).toEqual(['key', 'bounce']);
     expect(byKind(markers, 'second')).toBeUndefined();
+    expect(byKind(markers, 'third')).toBeUndefined();
   });
 
   it('ключевая лампа: то же направление, что у настоящего света, но на уменьшенном радиусе 4,5', () => {
@@ -152,9 +155,53 @@ describe('визуализация источников света: маркер
     );
   });
 
-  it('размеры шариков: ключ и вторая лампа 0,28, рефлекс 0,16 условных единиц', () => {
+  it('третья лампа добавляет маркер third: порядок key, second, third, bounce, своё положение, цвет и видимость', () => {
+    let state = withAddedThirdLight(withAddedSecondLight(createDefaultState()));
+    state = withLightColor(state, 'third', '#12AB34');
+    const markers = lampMarkers(state, LOOK);
+    expect(markers.map((marker) => marker.kind)).toEqual(['key', 'second', 'third', 'bounce']);
+    const third = byKind(markers, 'third') as LampMarker;
+    expect(third.visible).toBe(true);
+    expect(third.colorHex).toBe(0x12ab34);
+    expectVec(
+      third.position,
+      lightPosition(THIRD_LIGHT_DEFAULTS.azimuth, THIRD_LIGHT_DEFAULTS.elevation, LAMP_MARKER_RADIUS),
+    );
+    expect(radiusOf(third.position)).toBeCloseTo(LAMP_MARKER_RADIUS, 9);
+    // Вторая лампа и рефлекс остались на своих местах и со своими цветами.
+    expect(byKind(markers, 'second')?.colorHex).toBe(0x9fc8ff);
+    expectVec(byKind(markers, 'second')?.position as Vec3, lightPosition(120, 24, LAMP_MARKER_RADIUS));
+    expectVec(byKind(markers, 'bounce')?.position as Vec3, lightPosition(107, -24, LAMP_MARKER_RADIUS));
+    expect(byKind(markers, 'bounce')?.colorHex).toBe(0xffffff);
+  });
+
+  it('маркер third слушается только своей лампы: выключение, нулевая яркость, перемещение и цвет', () => {
+    const base = withAddedThirdLight(withAddedSecondLight(createDefaultState()));
+    expect(byKind(lampMarkers(withLightEnabled(base, 'third', false), LOOK), 'third')?.visible).toBe(false);
+    // Выключение третьей не влияет на ключ, вторую и рефлекс.
+    const off = lampMarkers(withLightEnabled(base, 'third', false), LOOK);
+    expect(byKind(off, 'key')?.visible).toBe(true);
+    expect(byKind(off, 'second')?.visible).toBe(true);
+    expect(byKind(off, 'bounce')?.visible).toBe(true);
+    const zero = { ...base, thirdLight: { ...base.thirdLight!, intensity: 0 } };
+    expect(byKind(lampMarkers(zero, LOOK), 'third')?.visible).toBe(false);
+    const moved = lampMarkers(
+      withLightColor(withAzimuth(withAddedThirdLight(withAddedSecondLight(createDefaultState())), 15, 'third'), 'third', '#000000'),
+      LOOK,
+    );
+    expectVec(byKind(moved, 'third')?.position as Vec3, lightPosition(15, THIRD_LIGHT_DEFAULTS.elevation, LAMP_MARKER_RADIUS));
+    expect(byKind(moved, 'third')?.colorHex).toBe(0x000000);
+    // Остальные лампы и рефлекс от движения третьей не сдвигаются.
+    expectVec(byKind(moved, 'second')?.position as Vec3, lightPosition(120, 24, LAMP_MARKER_RADIUS));
+    expectVec(byKind(moved, 'bounce')?.position as Vec3, lightPosition(107, -24, LAMP_MARKER_RADIUS));
+    // Если есть только третья (без второй), порядок всё равно key, third, bounce.
+    expect(lampMarkers(withAddedThirdLight(createDefaultState()), LOOK).map((m) => m.kind)).toEqual(['key', 'third', 'bounce']);
+  });
+
+  it('размеры шариков: ключ, вторая и третья лампы 0,28, рефлекс 0,16 условных единиц', () => {
     expect(LAMP_MARKER_SIZE.key).toBe(0.28);
     expect(LAMP_MARKER_SIZE.second).toBe(0.28);
+    expect(LAMP_MARKER_SIZE.third).toBe(0.28);
     expect(LAMP_MARKER_SIZE.bounce).toBe(0.16);
   });
 });
@@ -184,6 +231,13 @@ describe('маркеры видимы при zoom = 1 на всех штатны
             state = {
               ...state,
               secondLight: { ...state.secondLight, azimuth: normalizeAngle(azimuth + 180), elevation },
+            };
+          }
+          state = withAddedThirdLight(state);
+          if (state.thirdLight) {
+            state = {
+              ...state,
+              thirdLight: { ...state.thirdLight, azimuth: normalizeAngle(azimuth + 90), elevation },
             };
           }
           for (const marker of lampMarkers(state, LOOK)) {

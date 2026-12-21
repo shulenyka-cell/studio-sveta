@@ -510,6 +510,10 @@
                 <circle id="orbit-other-halo" class="orbit-dot-other-halo" cx="0" cy="0" r="11" />
                 <circle id="orbit-other-dot" class="orbit-dot-other" cx="0" cy="0" r="5.5" />
               </g>
+              <g id="orbit-other-2" class="orbit-lamp-other" transform="translate(0 0)" hidden>
+                <circle id="orbit-other-2-halo" class="orbit-dot-other-halo" cx="0" cy="0" r="11" />
+                <circle id="orbit-other-2-dot" class="orbit-dot-other" cx="0" cy="0" r="5.5" />
+              </g>
               <line id="orbit-ray" class="orbit-ray" x1="0" y1="0" x2="0" y2="0" />
               <g id="orbit-lamp" class="orbit-lamp" transform="translate(66 189)">
                 <circle class="orbit-dot-halo" cx="0" cy="0" r="16" />
@@ -577,6 +581,43 @@
                     type="button"
                     aria-label="Удалить лампу 02"
                     title="Удалить вторую лампу"
+                  >
+                    <svg class="lamp-remove-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M4.5 7h15M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7M10 10.5v5.5M14 10.5v5.5" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div id="lamp-tile-3" class="lamp-tile" data-lamp="third" data-active="false" data-enabled="true" hidden>
+                  <button
+                    id="lamp-select-3"
+                    class="lamp-select"
+                    type="button"
+                    aria-pressed="false"
+                    aria-label="Выбрать лампу 03"
+                  >
+                    <span class="lamp-index" aria-hidden="true">03</span>
+                    <span id="lamp-state-3" class="lamp-state">вкл</span>
+                  </button>
+                  <button
+                    id="lamp-toggle-3"
+                    class="lamp-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="Лампа 03"
+                  >
+                    <svg class="lamp-power-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M12 3v8" />
+                      <path d="M7.2 6.2a7 7 0 1 0 9.6 0" />
+                    </svg>
+                  </button>
+                  <button
+                    id="light-remove-3"
+                    class="lamp-remove"
+                    type="button"
+                    aria-label="Удалить лампу 03"
+                    title="Удалить третью лампу"
                   >
                     <svg class="lamp-remove-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                       <path d="M4.5 7h15M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7M10 10.5v5.5M14 10.5v5.5" />
@@ -660,7 +701,39 @@
                     <path d="M5 12.5l4.2 4.2L19 6.8" />
                   </svg>
                 </button>
+                <label class="color-custom" for="light-color-custom">
+                  <span class="color-custom-label">Свой</span>
+                  <input
+                    id="light-color-custom"
+                    class="color-input"
+                    type="color"
+                    value="#ffffff"
+                    autocomplete="off"
+                  />
+                  <output id="light-color-value" class="color-value" for="light-color-custom">#FFFFFF</output>
+                </label>
               </div>
+            </div>
+
+            <div class="light-optics">
+              <label class="optics-field" for="light-type">
+                <span class="control-label">Тип света</span>
+                <select id="light-type" class="light-select" autocomplete="off">
+                  <option value="window">Естественный свет</option>
+                  <option value="sun">Солнце</option>
+                  <option value="bulb">Лампочка</option>
+                  <option value="spot">Прожектор</option>
+                </select>
+              </label>
+              <label class="optics-field" for="light-modifier">
+                <span class="control-label">Насадка</span>
+                <select id="light-modifier" class="light-select" autocomplete="off">
+                  <option value="none">Без насадки</option>
+                  <option value="octabox">Октобокс</option>
+                  <option value="softbox">Софтбокс</option>
+                  <option value="beauty">Портретная тарелка</option>
+                </select>
+              </label>
             </div>
           </div>
         </div>

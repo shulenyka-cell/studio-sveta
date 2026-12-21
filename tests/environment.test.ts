@@ -36,10 +36,12 @@ import { SECOND_LIGHT_DEFAULTS } from '../src/state';
 
 class MemoryStorage implements StateStorage {
   readonly data = new Map<string, string>();
+  writes = 0;
   getItem(key: string): string | null {
     return this.data.has(key) ? (this.data.get(key) as string) : null;
   }
   setItem(key: string, value: string): void {
+    this.writes += 1;
     this.data.set(key, value);
   }
 }
@@ -224,11 +226,11 @@ describe('цвета: строгий формат и нормализация', 
   });
 });
 
-describe('состояние версии 5: выбор фона и поверхности', () => {
-  it('по умолчанию фон и поверхность не выбраны, версия 5', () => {
+describe('состояние версии 6: выбор фона и поверхности', () => {
+  it('по умолчанию фон и поверхность не выбраны, версия 6', () => {
     const state = createDefaultState();
-    expect(STATE_VERSION).toBe(5);
-    expect(state.version).toBe(5);
+    expect(STATE_VERSION).toBe(6);
+    expect(state.version).toBe(6);
     expect(state.backdrop).toBeNull();
     expect(state.surface).toBeNull();
   });
@@ -309,7 +311,7 @@ describe('состояние версии 5: выбор фона и поверх
     expect(state.backdrop?.color).toBe('#334455');
   });
 
-  it('validateState принимает v5 с фоном/поверхностью, нормализует цвет и не требует палитры', () => {
+  it('validateState принимает v6 с фоном/поверхностью, нормализует цвет и не требует палитры', () => {
     const state: SceneState = {
       ...withBackdropColor(withSurface(createDefaultState(), 'pedestal_wood'), '#A1B2C3'),
       backdrop: { id: 'curtain', color: '#D4C5A6' },
@@ -372,13 +374,13 @@ describe('состояние версии 5: выбор фона и поверх
     expect(loaded.backdrop).toEqual({ id: 'curtain', color: '#b77355' });
     expect(loaded.surface).toEqual({ id: 'pedestal_plaster', color: '#5a5c60' });
     const raw = JSON.parse(storage.data.get('studio-sveta.scene.v1') as string);
-    expect(raw.version).toBe(5);
+    expect(raw.version).toBe(6);
     expect(raw.backdrop).toEqual({ id: 'curtain', color: '#b77355' });
     expect(raw.surface).toEqual({ id: 'pedestal_plaster', color: '#5a5c60' });
   });
 });
 
-describe('миграция старых снимков в версию 5', () => {
+describe('миграция старых снимков в версию 6', () => {
   const v4 = {
     version: 4,
     yaw: 48,
@@ -389,26 +391,39 @@ describe('миграция старых снимков в версию 5', () =>
     azimuth: 100,
     elevation: 20,
     primaryLight: { enabled: false, intensity: 85, color: 'warm' },
-    secondLight: { ...SECOND_LIGHT_DEFAULTS, azimuth: 210, elevation: -15, intensity: 80, enabled: true },
+    secondLight: { enabled: true, intensity: 80, color: 'cool', azimuth: 210, elevation: -15 },
     subject: 'david',
     hasRotated: true,
   };
+  const migratedV4 = {
+    ...v4,
+    version: 6,
+    primaryLight: { ...v4.primaryLight, type: 'window', modifier: 'none' },
+    secondLight: { ...v4.secondLight, type: 'window', modifier: 'none' },
+    thirdLight: null,
+    backdrop: null,
+    surface: null,
+  };
 
-  it('снимок v4 целиком сохраняется, фон и поверхность становятся пустыми, версия — 5', () => {
+  it('снимок v4 целиком сохраняется, лампам добавляются type/modifier, третьей лампы нет, фон и поверхность пустые, версия — 6', () => {
     const migrated = parseSceneState(JSON.stringify(v4));
-    expect(migrated).toEqual({ ...v4, version: 5, backdrop: null, surface: null });
+    expect(migrated).toEqual(migratedV4);
     // Строгая проверка текущей версии старый снимок не принимает.
     expect(validateState(v4)).toBeNull();
-    expect(validateState({ ...v4, version: 5 })).toBeNull();
+    expect(validateState({ ...v4, version: 6 })).toBeNull();
     // loadSceneState читает мигрированный снимок и сохраняет все прежние поля.
     const storage = new MemoryStorage();
     storage.data.set('studio-sveta.scene.v1', JSON.stringify(v4));
     const loaded = loadSceneState(storage);
-    expect(loaded).toEqual({ ...v4, version: 5, backdrop: null, surface: null });
-    expect(loaded.primaryLight).toEqual({ enabled: false, intensity: 85, color: 'warm' });
-    expect(loaded.secondLight).toEqual(v4.secondLight);
+    expect(loaded).toEqual(migratedV4);
+    expect(loaded.primaryLight).toEqual({ enabled: false, intensity: 85, color: 'warm', type: 'window', modifier: 'none' });
+    expect(loaded.secondLight).toEqual({ ...v4.secondLight, type: 'window', modifier: 'none' });
+    expect(loaded.thirdLight).toBeNull();
+    expect(loaded.backdrop).toBeNull();
+    expect(loaded.surface).toBeNull();
     expect(loaded.subject).toBe('david');
     expect(loaded.panX).toBe(0.2);
+    expect(storage.writes).toBe(0);
   });
 
   it('снимок v4 не может протащить фон/поверхность: даже с лишними полями они становятся null', () => {
@@ -421,16 +436,16 @@ describe('миграция старых снимков в версию 5', () =>
     );
     expect(migrated?.backdrop).toBeNull();
     expect(migrated?.surface).toBeNull();
-    expect(migrated?.version).toBe(5);
+    expect(migrated?.version).toBe(6);
   });
 
   it('прежние идентификаторы моделей в v4 по-прежнему нормализуются при миграции', () => {
     for (const legacy of ['aphrodite', 'faustina', 'model_woman']) {
       const migrated = parseSceneState(JSON.stringify({ ...v4, subject: legacy }));
-      expect(migrated).toEqual({ ...v4, version: 5, subject: 'female_anatomy', backdrop: null, surface: null });
+      expect(migrated).toEqual({ ...migratedV4, subject: 'female_anatomy' });
     }
     const migratedMale = parseSceneState(JSON.stringify({ ...v4, subject: 'ilya' }));
-    expect(migratedMale).toEqual({ ...v4, version: 5, subject: 'male_anatomy', backdrop: null, surface: null });
+    expect(migratedMale).toEqual({ ...migratedV4, subject: 'male_anatomy' });
   });
 
   it('битый снимок v4 не мигрирует', () => {
@@ -440,7 +455,7 @@ describe('миграция старых снимков в версию 5', () =>
     expect(parseSceneState(JSON.stringify({ version: 4 }))).toBeNull();
   });
 
-  it('v1–v3 тоже приводятся ровно к версии 5 с пустыми фоном и поверхностью', () => {
+  it('v1–v3 тоже приводятся ровно к версии 6 с пустыми фоном и поверхностью, третьей лампы нет', () => {
     const base = {
       yaw: 12,
       pitch: 5,
@@ -450,7 +465,8 @@ describe('миграция старых снимков в версию 5', () =>
       hasRotated: true,
     };
     const v1 = parseSceneState(JSON.stringify({ version: 1, ...base }));
-    expect(v1).toMatchObject({ version: 5, backdrop: null, surface: null, subject: 'houdon', panX: 0, panY: 0 });
+    expect(v1).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'houdon', panX: 0, panY: 0 });
+    expect(v1?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
     const v2 = parseSceneState(
       JSON.stringify({
         version: 2,
@@ -461,7 +477,8 @@ describe('миграция старых снимков в версию 5', () =>
         secondLight: null,
       }),
     );
-    expect(v2).toMatchObject({ version: 5, backdrop: null, surface: null, subject: 'houdon', panX: 0.2 });
+    expect(v2).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'houdon', panX: 0.2 });
+    expect(v2?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
     const v3 = parseSceneState(
       JSON.stringify({
         version: 3,
@@ -473,7 +490,8 @@ describe('миграция старых снимков в версию 5', () =>
         hairVisible: true,
       }),
     );
-    expect(v3).toMatchObject({ version: 5, backdrop: null, surface: null, subject: 'houdon' });
+    expect(v3).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'houdon' });
+    expect(v3?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
     expect(v3 && 'hairVisible' in v3).toBe(false);
   });
 });

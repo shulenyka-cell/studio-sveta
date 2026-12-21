@@ -1,29 +1,42 @@
 /**
  * Состояние сцены «Студии света» и его безопасное сохранение в localStorage.
  *
- * Версия 5 (этап 7): добавлены выбранные фон и поверхность под моделью —
- * `backdrop` и `surface` (id из каталога environment.ts + цвет `#rrggbb`).
- * По умолчанию оба равны null: «Без фона» / «Без поверхности», сцена выглядит
- * и ведёт себя точно так же, как в версии 4. Снимки версий 1–4 переводятся в
- * версию 5 с сохранением всех прежних полей; фон и поверхность у них пустые.
+ * Версия 6 объединяет обе линии развития и содержит:
+ * — три независимых источника света: у каждой лампы есть включение, яркость,
+ *   цвет (три пресета или произвольный `#rrggbb`), тип источника
+ *   (`window | sun | bulb | spot`) и насадка (`none | octabox | softbox |
+ *   beauty`); третья лампа независима от второй и может отсутствовать
+ *   (`thirdLight: null`); тип и насадка первой и второй ламп появились только
+ *   в версии 5 ветки света, до неё вид ламп не менялся (`window` + `none`);
+ * — выбранные фон и поверхность под моделью: `backdrop` и `surface` (id из
+ *   каталога environment.ts + цвет `#rrggbb`); по умолчанию оба null —
+ *   «Без фона» / «Без поверхности»; в версии 5 ветки света этих полей не было;
+ * — шесть учебных моделей: Гудон, Давид, анатомия женщины, анатомия мужчины,
+ *   куб, шар. «Портрет модели» и «Илья» убраны по просьбе художника 21.12.2026;
+ *   при чтении прежние идентификаторы `aphrodite`, `faustina`, `model_woman`
+ *   приводятся к `female_anatomy`, а `ilya` — к `male_anatomy`. Пишутся только
+ *   актуальные идентификаторы; неизвестные и битые значения отклоняются.
  *
- * Версия 4 (этап 6): съёмная причёска и её переключатель убраны совсем; на
- * голове по умолчанию — обрубовка по Гудону. В состояние добавлена выбранная
- * учебная модель `subject` (шесть моделей: Гудон, Давид, анатомия женщины,
- * анатомия мужчины, куб, шар; «Портрет модели» и «Илья» убраны по просьбе
- * художника 21.12.2026). Снимки версий 1–3 читаются и переводятся в версию 4:
- * свет, поворот, масштаб и кадр художника сохраняются, а моделью становится
- * обрубовка (волосы из старых снимков отбрасываются). Открытая панель,
- * выбранная для настройки лампа и режим рисования в сохранение не входят.
- *
- * Совместимость снимков версии 4: прежние идентификаторы `aphrodite` (Афродита),
- * `faustina` (Фаустина Младшая) и `model_woman` («Портрет модели» — женщина с
- * пучком) при чтении приводятся к `female_anatomy` («Анатомия женщины»), а `ilya`
- * («Илья») — к `male_anatomy` («Анатомия мужчины»); свет, поза, лампы и кадр
- * сохраняются. Пишутся только актуальные идентификаторы (isSubjectId/withSubject
- * удалённые id не принимают); неизвестные и битые значения по-прежнему отклоняются.
+ * Миграции. Снимки версий 1–4 (до фона и трёх ламп) получают `type:'window'` и
+ * `modifier:'none'` у старых ламп, `thirdLight: null`, `backdrop: null`,
+ * `surface: null`; в версиях 1–4 цвет мог быть только пресетом. Версия 5
+ * существовала в двух независимых ветках с разными форматами, поэтому обе
+ * распознаются по составу ключей и переводятся в версию 6:
+ * — снимок ветки света: есть `thirdLight`, нет `backdrop`/`surface`, цвета —
+ *   пресеты или hex; получает `backdrop: null`, `surface: null`;
+ * — снимок ветки фона: есть `backdrop` и `surface`, нет `thirdLight`, цвета —
+ *   только пресеты; лампам дописываются `type:'window'`, `modifier:'none'`,
+ *   добавляется `thirdLight: null`.
+ * Смешанные, неполные и непонятные снимки версии 5 отклоняются целиком.
+ * Открытая панель, выбранная лампа и режим рисования в сохранение не входят.
  */
 
+import {
+  isLightTypeId,
+  isModifierId,
+  type LightTypeId,
+  type ModifierId,
+} from './lightTypes';
 import { DEFAULT_SUBJECT, isSubjectId, normalizeSubject, type SubjectId } from './subjects';
 import {
   getBackdrop,
@@ -36,7 +49,7 @@ import {
 } from './environment';
 
 export const STORAGE_KEY = 'studio-sveta.scene.v1';
-export const STATE_VERSION = 5;
+export const STATE_VERSION = 6;
 
 export const LIMITS = {
   /** Наклон головы вокруг собственной оси X, градусы. */
@@ -68,6 +81,8 @@ export const DEFAULTS = {
 } as const;
 
 export type LightColorId = 'white' | 'warm' | 'cool';
+/** Цвет лампы: один из пресетов или произвольный RGB-оттенок в виде `#rrggbb`. */
+export type LightColorValue = LightColorId | `#${string}`;
 
 export interface LightColorOption {
   id: LightColorId;
@@ -96,23 +111,36 @@ export interface LightSettings {
   enabled: boolean;
   /** Яркость в процентах, [intensityMin, intensityMax]. */
   intensity: number;
-  color: LightColorId;
+  /** Пресет «white/warm/cool» или нормализованный hex `#rrggbb` (нижний регистр). */
+  color: LightColorValue;
+  /** Тип источника света (базовая оптика). */
+  type: LightTypeId;
+  /** Насадка/модификатор, меняющая оптику относительно типа. */
+  modifier: ModifierId;
 }
 
-export interface SecondLight extends LightSettings {
+/** Полные настройки лампы с положением. Одинаково устроены вторая и третья лампы. */
+export interface LampState extends LightSettings {
   /** Направление вокруг головы, градусы [0, 360). */
   azimuth: number;
   /** Высота над центром головы, градусы [elevationMin, elevationMax]. */
   elevation: number;
 }
 
-export type LampSlot = 'primary' | 'second';
+/** Прежнее имя типа настроек второй лампы — оставлено для совместимости импортов. */
+export type SecondLight = LampState;
+
+export type LampSlot = 'primary' | 'second' | 'third';
+
+export const LAMP_SLOTS: readonly LampSlot[] = ['primary', 'second', 'third'];
 
 /** Исходная первая лампа: включена, белая, полная яркость (тон этапов 1–3). */
 export const PRIMARY_LIGHT_DEFAULTS: LightSettings = {
   enabled: true,
   intensity: LIGHT_LIMITS.defaultIntensity,
   color: 'white',
+  type: 'window',
+  modifier: 'none',
 };
 
 /**
@@ -122,12 +150,29 @@ export const PRIMARY_LIGHT_DEFAULTS: LightSettings = {
  * повторяет первую лампу; прежние 205° почти полностью закрывались головой.
  * Уже сохранённые сцены сохраняют своё положение лампы.
  */
-export const SECOND_LIGHT_DEFAULTS: SecondLight = {
+export const SECOND_LIGHT_DEFAULTS: LampState = {
   enabled: true,
   intensity: 65,
   color: 'cool',
   azimuth: 120,
   elevation: 24,
+  type: 'window',
+  modifier: 'none',
+};
+
+/**
+ * Третья лампа по умолчанию: тёплый низкий контровой свет сзади слева (240°, 8°),
+ * ярче фона, но заметно слабее ключа (40%). Как и вторая лампа, добавляется
+ * только по явному действию «Добавить свет» и дальше настраивается независимо.
+ */
+export const THIRD_LIGHT_DEFAULTS: LampState = {
+  enabled: true,
+  intensity: 40,
+  color: 'warm',
+  azimuth: 240,
+  elevation: 8,
+  type: 'window',
+  modifier: 'none',
 };
 
 export interface SceneState {
@@ -146,10 +191,12 @@ export interface SceneState {
   azimuth: number;
   /** Высота первой лампы над центром головы, градусы [elevationMin, elevationMax]. */
   elevation: number;
-  /** Включение, яркость и цвет первой лампы. */
+  /** Включение, яркость, цвет, тип и насадка первой лампы. */
   primaryLight: LightSettings;
   /** Вторая независимая лампа; null — её ещё не добавляли. */
-  secondLight: SecondLight | null;
+  secondLight: LampState | null;
+  /** Третья независимая лампа; null — её ещё не добавляли. */
+  thirdLight: LampState | null;
   /** Выбранная учебная модель сцены (этап 6). */
   subject: SubjectId;
   /** Выбранный фон (этап 7); null — «Без фона», прежний серый градиент. */
@@ -192,9 +239,49 @@ export function isLightColorId(value: unknown): value is LightColorId {
   return value === 'white' || value === 'warm' || value === 'cool';
 }
 
-/** Цвет источника по идентификатору; неизвестное значение безопасно даёт белый. */
-export function lightColorHex(id: LightColorId): number {
-  return LIGHT_COLORS.find((color) => color.id === id)?.hex ?? 0xffffff;
+const HEX_COLOR_PATTERN = /^#[0-9a-f]{6}$/;
+
+/**
+ * Приводит цвет к каноническому виду для записи в состояние: пресет остаётся
+ * собой, hex `#rrggbb` (регистр на входе любой) — в нижнем регистре.
+ * Короткая запись `#fff`, цвет без `#`, не-строки и посторонние символы
+ * отклоняются (null).
+ */
+export function normalizeLightColorValue(value: unknown): LightColorValue | null {
+  if (isLightColorId(value)) return value;
+  if (typeof value !== 'string') return null;
+  const lower = value.toLowerCase();
+  return HEX_COLOR_PATTERN.test(lower) ? (lower as LightColorValue) : null;
+}
+
+/** Допустимый цвет лампы: пресет или hex `#rrggbb` (регистр букв не важен). */
+export function isLightColorValue(value: unknown): value is LightColorValue {
+  return normalizeLightColorValue(value) !== null;
+}
+
+/** Цвет источника (sRGB, 0xRRGGBB); неизвестное значение безопасно даёт белый. */
+export function resolveLightColorHex(color: LightColorValue): number {
+  const normalized = normalizeLightColorValue(color);
+  if (normalized === null) return 0xffffff;
+  if (isLightColorId(normalized)) {
+    return LIGHT_COLORS.find((option) => option.id === normalized)?.hex ?? 0xffffff;
+  }
+  return Number.parseInt(normalized.slice(1), 16);
+}
+
+/** CSS-цвет источника: пресет — его палитровый hex, свой оттенок — `#rrggbb`. */
+export function lightColorCss(color: LightColorValue): string {
+  const normalized = normalizeLightColorValue(color);
+  if (normalized === null) return '#ffffff';
+  if (isLightColorId(normalized)) {
+    return LIGHT_COLORS.find((option) => option.id === normalized)?.css ?? '#ffffff';
+  }
+  return normalized;
+}
+
+/** Совместимая обёртка прежних версий: цвет источника по идентификатору/hex. */
+export function lightColorHex(color: LightColorValue): number {
+  return resolveLightColorHex(color);
 }
 
 export function createDefaultState(): SceneState {
@@ -209,6 +296,7 @@ export function createDefaultState(): SceneState {
     elevation: DEFAULTS.elevation,
     primaryLight: { ...PRIMARY_LIGHT_DEFAULTS },
     secondLight: null,
+    thirdLight: null,
     subject: DEFAULT_SUBJECT,
     backdrop: null,
     surface: null,
@@ -216,18 +304,30 @@ export function createDefaultState(): SceneState {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function readLightSettings(raw: unknown): LightSettings | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  if (!isRecord(raw)) return null;
   const value = raw as Record<string, unknown>;
   if (typeof value.enabled !== 'boolean') return null;
   if (!isFiniteNumber(value.intensity)) return null;
   if (value.intensity < LIGHT_LIMITS.intensityMin || value.intensity > LIGHT_LIMITS.intensityMax) return null;
-  if (!isLightColorId(value.color)) return null;
-  return { enabled: value.enabled, intensity: value.intensity, color: value.color };
+  const color = normalizeLightColorValue(value.color);
+  if (color === null) return null;
+  if (!isLightTypeId(value.type) || !isModifierId(value.modifier)) return null;
+  return {
+    enabled: value.enabled,
+    intensity: value.intensity,
+    color,
+    type: value.type,
+    modifier: value.modifier,
+  };
 }
 
-function readSecondLight(raw: unknown): SecondLight | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+function readLamp(raw: unknown): LampState | null {
+  if (!isRecord(raw)) return null;
   const value = raw as Record<string, unknown>;
   const settings = readLightSettings(value);
   if (!settings) return null;
@@ -270,6 +370,7 @@ function migrateVersion1(raw: Record<string, unknown>): SceneState | null {
     elevation: raw.elevation,
     primaryLight: { ...PRIMARY_LIGHT_DEFAULTS },
     secondLight: null,
+    thirdLight: null,
     subject: DEFAULT_SUBJECT,
     backdrop: null,
     surface: null,
@@ -278,47 +379,102 @@ function migrateVersion1(raw: Record<string, unknown>): SceneState | null {
 }
 
 /**
- * Снимок версии 2 (две лампы и сдвиг кадра) переводится в актуальную версию:
- * проверяем все поля прежней версии, моделью ставим обрубовку по Гудону, а фон
- * и поверхность оставляем пустыми (в версии 2 их не было).
+ * Готовит снимок версий 2–4 к строгой проверке актуальной версии. Старым
+ * лампам дописываются тип `window` и насадка `none` (ровно прежний вид),
+ * третьей лампы нет, фон и поверхность пустые. В снимках до версии 5 ветки
+ * света цвет мог быть только пресетом: hex там не допускался и не должен
+ * проходить миграцию.
  */
-function migrateVersion2(raw: Record<string, unknown>): SceneState | null {
-  return validateState({
+function upcastLegacyState(
+  raw: Record<string, unknown>,
+  version: 2 | 3 | 4,
+): SceneState | null {
+  if (raw.version !== version) return null;
+  const primary = raw.primaryLight;
+  const second = raw.secondLight;
+  if (isRecord(primary) && 'color' in primary && !isLightColorId(primary.color)) return null;
+  if (isRecord(second) && 'color' in second && !isLightColorId(second.color)) return null;
+  const upcast: Record<string, unknown> = {
     ...raw,
     version: STATE_VERSION,
-    subject: DEFAULT_SUBJECT,
+    primaryLight: isRecord(primary) ? { ...primary, type: 'window', modifier: 'none' } : primary,
+    secondLight: isRecord(second) ? { ...second, type: 'window', modifier: 'none' } : second,
+    // В старых версиях третьей лампы, фона и поверхности не было.
+    thirdLight: null,
     backdrop: null,
     surface: null,
-  });
+  };
+  if (version !== 4) upcast.subject = DEFAULT_SUBJECT;
+  return validateState(upcast);
+}
+
+/** Снимок версии 2 (две лампы и сдвиг кадра) → актуальная версия. */
+function migrateVersion2(raw: Record<string, unknown>): SceneState | null {
+  return upcastLegacyState(raw, 2);
 }
 
 /**
- * Снимок версии 3 (появилась съёмная причёска) переводится в актуальную версию:
- * hairVisible из старого снимка отбрасывается, остальные поля проверяются,
- * моделью становится обрубовка, фон и поверхность пустые.
+ * Снимок версии 3 (появилась съёмная причёска) → актуальная версия:
+ * hairVisible из старого снимка отбрасывается.
  */
 function migrateVersion3(raw: Record<string, unknown>): SceneState | null {
-  if (raw.version !== 3) return null;
-  return validateState({
-    ...raw,
-    version: STATE_VERSION,
-    subject: DEFAULT_SUBJECT,
-    backdrop: null,
-    surface: null,
-  });
+  return upcastLegacyState(raw, 3);
 }
 
 /**
- * Снимок версии 4 (восемь учебных моделей) переводится в версию 5: все прежние
- * поля (свет, поза, кадр, модель) проверяются и сохраняются, а фон и
- * поверхность становятся пустыми — старый снимок выглядит как раньше.
+ * Снимок версии 4 (выбранная учебная модель) → актуальная версия: subject
+ * сохраняется (алиасы нормализует validateState), лампам дописываются
+ * type/modifier по умолчанию.
  */
 function migrateVersion4(raw: Record<string, unknown>): SceneState | null {
-  if (raw.version !== 4) return null;
+  return upcastLegacyState(raw, 4);
+}
+
+/**
+ * Снимок версии 5 ветки света (третий источник, RGB, типы и насадки; поля
+ * фона и поверхности отсутствуют) → версия 6: фон и поверхность пустые.
+ */
+function upcastLightsV5(raw: Record<string, unknown>): SceneState | null {
+  if (raw.version !== 5) return null;
   return validateState({ ...raw, version: STATE_VERSION, backdrop: null, surface: null });
 }
 
-/** Читает выбор фона/поверхности из снимка версии 5: только null или {id, color}. */
+/**
+ * Снимок версии 5 ветки фона (фон и поверхность; старые две лампы без
+ * type/modifier, без thirdLight) → версия 6: лампам дописываются
+ * `window` + `none`, третьей лампы нет.
+ */
+function upcastBackdropV5(raw: Record<string, unknown>): SceneState | null {
+  if (raw.version !== 5) return null;
+  const primary = raw.primaryLight;
+  const second = raw.secondLight;
+  if (isRecord(primary) && 'color' in primary && !isLightColorId(primary.color)) return null;
+  if (isRecord(second) && 'color' in second && !isLightColorId(second.color)) return null;
+  return validateState({
+    ...raw,
+    version: STATE_VERSION,
+    primaryLight: isRecord(primary) ? { ...primary, type: 'window', modifier: 'none' } : primary,
+    secondLight: isRecord(second) ? { ...second, type: 'window', modifier: 'none' } : second,
+    thirdLight: null,
+  });
+}
+
+/**
+ * Снимок версии 5 существовал в двух несовместимых форматах: ветка света
+ * писала `thirdLight` без `backdrop`/`surface`, ветка фона — `backdrop` и
+ * `surface` без `thirdLight`. Формат определяется по составу ключей; снимок
+ * с обоими наборами или без них считается неполным и отклоняется.
+ */
+function migrateVersion5(raw: Record<string, unknown>): SceneState | null {
+  if (raw.version !== 5) return null;
+  const hasLightsShape = 'thirdLight' in raw && !('backdrop' in raw) && !('surface' in raw);
+  const hasBackdropShape = 'backdrop' in raw && 'surface' in raw && !('thirdLight' in raw);
+  if (hasLightsShape) return upcastLightsV5(raw);
+  if (hasBackdropShape) return upcastBackdropV5(raw);
+  return null;
+}
+
+/** Читает выбор фона/поверхности из снимка версии 6: только null или {id, color}. */
 function readEnvironmentChoice<Id extends string>(
   raw: unknown,
   isId: (value: unknown) => value is Id,
@@ -334,12 +490,12 @@ function readEnvironmentChoice<Id extends string>(
 }
 
 /**
- * Строгая проверка снимка текущей версии 5. Любое несоответствие (версия,
- * типы, NaN, бесконечность, выход за диапазон, неизвестный id фона или
- * поверхности, битый цвет) означает «снимка нет» — вызывающий код возьмёт
- * значения по умолчанию. Углы поворота и азимута нормализуются, цвет фона и
- * поверхности приводится к нижнему регистру. Свой цвет (не из палитры)
- * разрешён: палитра — только рекомендации.
+ * Строгая проверка снимка текущей версии 6. Любое несоответствие (версия,
+ * отсутствие обязательного ключа `thirdLight`, тип, NaN, бесконечность, выход
+ * за диапазон, неизвестный id фона или поверхности, битый цвет) означает
+ * «снимка нет» — вызывающий код возьмёт значения по умолчанию. Углы поворота и
+ * азимута нормализуются, hex-цвет лампы, цвет фона и поверхности приводится к
+ * нижнему регистру; свой цвет (не из палитры) разрешён.
  */
 export function validateState(raw: unknown): SceneState | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
@@ -368,11 +524,19 @@ export function validateState(raw: unknown): SceneState | null {
   if (Math.abs(value.panX) > LIMITS.panMax || Math.abs(value.panY) > LIMITS.panMax) return null;
   const primaryLight = readLightSettings(value.primaryLight);
   if (!primaryLight) return null;
-  let secondLight: SecondLight | null = null;
+  let secondLight: LampState | null = null;
   if (value.secondLight !== null && value.secondLight !== undefined) {
-    secondLight = readSecondLight(value.secondLight);
+    secondLight = readLamp(value.secondLight);
     if (!secondLight) return null;
   }
+  // В актуальной версии ключ thirdLight обязателен: либо null, либо полная корректная лампа.
+  if (!('thirdLight' in value) || value.thirdLight === undefined) return null;
+  let thirdLight: LampState | null = null;
+  if (value.thirdLight !== null) {
+    thirdLight = readLamp(value.thirdLight);
+    if (!thirdLight) return null;
+  }
+  // Фон и поверхность обязательны в снимке версии 6: null или корректная пара id + цвет.
   const backdrop = readEnvironmentChoice(value.backdrop, isBackdropId);
   if (backdrop === undefined) return null;
   const surface = readEnvironmentChoice(value.surface, isSurfaceId);
@@ -389,6 +553,7 @@ export function validateState(raw: unknown): SceneState | null {
     elevation: value.elevation,
     primaryLight,
     secondLight,
+    thirdLight,
     subject,
     backdrop,
     surface,
@@ -407,6 +572,7 @@ export function parseSceneState(serialized: string | null): SceneState | null {
     if (version === 2) return migrateVersion2(parsed as Record<string, unknown>);
     if (version === 3) return migrateVersion3(parsed as Record<string, unknown>);
     if (version === 4) return migrateVersion4(parsed as Record<string, unknown>);
+    if (version === 5) return migrateVersion5(parsed as Record<string, unknown>);
     return validateState(parsed);
   } catch {
     return null;
@@ -466,15 +632,37 @@ export function withZoomFactor(state: SceneState, factor: number): SceneState {
   return { ...state, zoom, panX: zoom > 1 ? state.panX : 0, panY: zoom > 1 ? state.panY : 0 };
 }
 
-/** Включение, яркость, цвет и положение выбранной лампы одним объектом (для панели и рендера). */
-export function getLamp(
-  state: SceneState,
-  slot: LampSlot,
-): (LightSettings & { azimuth: number; elevation: number }) | null {
+/** Совпадают ли настройки лампы (без положения): включение, яркость, цвет, тип, насадка. */
+export function lightSettingsEqual(a: LightSettings, b: LightSettings): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.intensity === b.intensity &&
+    a.color === b.color &&
+    a.type === b.type &&
+    a.modifier === b.modifier
+  );
+}
+
+/** Включение, яркость, цвет, тип, насадка и положение выбранной лампы одним объектом. */
+export function getLamp(state: SceneState, slot: LampSlot): LampState | null {
   if (slot === 'primary') {
     return { ...state.primaryLight, azimuth: state.azimuth, elevation: state.elevation };
   }
-  return state.secondLight ? { ...state.secondLight } : null;
+  const lamp = slot === 'second' ? state.secondLight : state.thirdLight;
+  return lamp ? { ...lamp } : null;
+}
+
+/** Внутренний доступ к «своему» объекту лампы без копии; первая лампа разнесена по полям. */
+function secondaryLamp(state: SceneState, slot: Exclude<LampSlot, 'primary'>): LampState | null {
+  return slot === 'second' ? state.secondLight : state.thirdLight;
+}
+
+function replaceSecondaryLamp(
+  state: SceneState,
+  slot: Exclude<LampSlot, 'primary'>,
+  lamp: LampState,
+): SceneState {
+  return slot === 'second' ? { ...state, secondLight: lamp } : { ...state, thirdLight: lamp };
 }
 
 function updateLampSettings(
@@ -483,27 +671,16 @@ function updateLampSettings(
   patch: Partial<LightSettings>,
 ): SceneState {
   if (slot === 'primary') {
-    const next: LightSettings = { ...state.primaryLight, ...patch };
-    if (
-      next.enabled === state.primaryLight.enabled &&
-      next.intensity === state.primaryLight.intensity &&
-      next.color === state.primaryLight.color
-    ) {
-      return state;
-    }
+    const current = state.primaryLight;
+    const next: LightSettings = { ...current, ...patch };
+    if (lightSettingsEqual(next, current)) return state;
     return { ...state, primaryLight: next };
   }
-  const current = state.secondLight;
+  const current = secondaryLamp(state, slot);
   if (!current) return state;
-  const next: SecondLight = { ...current, ...patch };
-  if (
-    next.enabled === current.enabled &&
-    next.intensity === current.intensity &&
-    next.color === current.color
-  ) {
-    return state;
-  }
-  return { ...state, secondLight: next };
+  const next: LampState = { ...current, ...patch };
+  if (lightSettingsEqual(next, current)) return state;
+  return replaceSecondaryLamp(state, slot, next);
 }
 
 export function withAzimuth(state: SceneState, degrees: number, slot: LampSlot = 'primary'): SceneState {
@@ -513,9 +690,9 @@ export function withAzimuth(state: SceneState, degrees: number, slot: LampSlot =
     if (azimuth === state.azimuth) return state;
     return { ...state, azimuth };
   }
-  const current = state.secondLight;
+  const current = secondaryLamp(state, slot);
   if (!current || current.azimuth === azimuth) return state;
-  return { ...state, secondLight: { ...current, azimuth } };
+  return replaceSecondaryLamp(state, slot, { ...current, azimuth });
 }
 
 export function withElevation(state: SceneState, degrees: number, slot: LampSlot = 'primary'): SceneState {
@@ -525,9 +702,9 @@ export function withElevation(state: SceneState, degrees: number, slot: LampSlot
     if (elevation === state.elevation) return state;
     return { ...state, elevation };
   }
-  const current = state.secondLight;
+  const current = secondaryLamp(state, slot);
   if (!current || current.elevation === elevation) return state;
-  return { ...state, secondLight: { ...current, elevation } };
+  return replaceSecondaryLamp(state, slot, { ...current, elevation });
 }
 
 export function withLightEnabled(state: SceneState, slot: LampSlot, enabled: boolean): SceneState {
@@ -541,23 +718,51 @@ export function withLightIntensity(state: SceneState, slot: LampSlot, intensity:
   return updateLampSettings(state, slot, { intensity: clamped });
 }
 
-export function withLightColor(state: SceneState, slot: LampSlot, color: LightColorId): SceneState {
-  if (!isLightColorId(color)) return state;
-  return updateLampSettings(state, slot, { color });
+/** Цвет лампы: пресет или произвольный `#rrggbb`; hex нормализуется в нижний регистр. */
+export function withLightColor(state: SceneState, slot: LampSlot, color: LightColorValue): SceneState {
+  const normalized = normalizeLightColorValue(color);
+  if (normalized === null) return state;
+  return updateLampSettings(state, slot, { color: normalized });
 }
 
-/** Добавляет вторую лампу с заданными или исходными настройками. Третьей лампы на этапе 4 нет. */
-export function withAddedSecondLight(state: SceneState, config: Partial<SecondLight> = {}): SceneState {
+/** Тип источника света выбранной лампы; неизвестный идентификатор игнорируется. */
+export function withLightType(state: SceneState, slot: LampSlot, type: LightTypeId): SceneState {
+  if (!isLightTypeId(type)) return state;
+  return updateLampSettings(state, slot, { type });
+}
+
+/** Насадка выбранной лампы; неизвестный идентификатор игнорируется. */
+export function withLightModifier(state: SceneState, slot: LampSlot, modifier: ModifierId): SceneState {
+  if (!isModifierId(modifier)) return state;
+  return updateLampSettings(state, slot, { modifier });
+}
+
+/** Добавляет вторую лампу с заданными или исходными настройками. */
+export function withAddedSecondLight(state: SceneState, config: Partial<LampState> = {}): SceneState {
   if (state.secondLight) return state;
-  const candidate = readSecondLight({ ...SECOND_LIGHT_DEFAULTS, ...config });
+  const candidate = readLamp({ ...SECOND_LIGHT_DEFAULTS, ...config });
   if (!candidate) return state;
   return { ...state, secondLight: candidate };
 }
 
-/** Убирает вторую лампу; первая остаётся на своём месте со всеми настройками. */
+/** Убирает вторую лампу; первая и третья остаются на своих местах. */
 export function withRemovedSecondLight(state: SceneState): SceneState {
   if (!state.secondLight) return state;
   return { ...state, secondLight: null };
+}
+
+/** Добавляет третью независимую лампу с заданными или исходными настройками. */
+export function withAddedThirdLight(state: SceneState, config: Partial<LampState> = {}): SceneState {
+  if (state.thirdLight) return state;
+  const candidate = readLamp({ ...THIRD_LIGHT_DEFAULTS, ...config });
+  if (!candidate) return state;
+  return { ...state, thirdLight: candidate };
+}
+
+/** Убирает третью лампу; первая и вторая остаются нетронутыми. */
+export function withRemovedThirdLight(state: SceneState): SceneState {
+  if (!state.thirdLight) return state;
+  return { ...state, thirdLight: null };
 }
 
 export function withHasRotated(state: SceneState): SceneState {
