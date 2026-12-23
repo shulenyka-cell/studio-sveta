@@ -363,23 +363,6 @@
                 </svg>
               </button>
               <button
-                id="model-card-female_plaster"
-                class="model-card"
-                type="button"
-                data-subject="female_plaster"
-                aria-pressed="false"
-                aria-label="Гипсовая девушка — бюст"
-              >
-                <span class="model-thumb">
-                  <img data-thumb="ui/models/female_plaster.png" alt="" width="160" height="120" draggable="false" decoding="async" />
-                </span>
-                <span class="model-name">Гипсовая девушка</span>
-                <span class="model-kind">бюст</span>
-                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                  <path d="M5 12.5l4.2 4.2L19 6.8" />
-                </svg>
-              </button>
-              <button
                 id="model-card-lips"
                 class="model-card"
                 type="button"
@@ -855,7 +838,6 @@
               <label class="optics-field" for="light-type">
                 <span class="control-label">Тип света</span>
                 <select id="light-type" class="light-select" autocomplete="off">
-                  <option value="window">Естественный свет</option>
                   <option value="sun">Солнце</option>
                   <option value="bulb">Лампочка</option>
                   <option value="spot">Прожектор</option>
@@ -870,6 +852,7 @@
                   <option value="beauty">Портретная тарелка</option>
                 </select>
               </label>
+              <p id="light-character" class="light-character" aria-live="polite"></p>
             </div>
           </div>
         </div>

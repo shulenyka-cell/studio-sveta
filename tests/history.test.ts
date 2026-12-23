@@ -52,7 +52,7 @@ function distinctState(index: number): SceneState {
       enabled: index % 3 !== 0,
       intensity: 60 + (index % 5) * 20,
       color: index % 3 === 0 ? 'warm' : index % 3 === 1 ? 'white' : 'cool',
-      type: index % 4 === 0 ? 'sun' : index % 4 === 1 ? 'bulb' : index % 4 === 2 ? 'spot' : 'window',
+      type: index % 3 === 0 ? 'sun' : index % 3 === 1 ? 'bulb' : 'spot',
       modifier: index % 3 === 0 ? 'softbox' : index % 3 === 1 ? 'octabox' : 'none',
     },
     hasRotated: index > 0,
@@ -130,14 +130,14 @@ describe('чистые помощники истории', () => {
       panY: -0.15,
       azimuth: 99,
       elevation: -5,
-      primaryLight: { enabled: true, intensity: 120, color: 'warm', type: 'window', modifier: 'none' },
+      primaryLight: { enabled: true, intensity: 120, color: 'warm', type: 'sun', modifier: 'softbox' },
       secondLight: {
         enabled: true,
         intensity: 70,
         color: 'cool',
         azimuth: 210,
         elevation: 15,
-        type: 'window',
+        type: 'sun',
         modifier: 'none',
       },
       thirdLight: {
@@ -193,8 +193,8 @@ describe('чистые помощники истории', () => {
       withLightEnabled(a, 'primary', false),
       withLightIntensity(a, 'primary', 101),
       withLightColor(a, 'primary', 'warm'),
-      withLightType(a, 'primary', 'sun'),
-      withLightModifier(a, 'primary', 'softbox'),
+      withLightType(a, 'primary', 'bulb'),
+      withLightModifier(a, 'primary', 'octabox'),
       withLightColor(a, 'primary', '#ff0000'),
       withLightEnabled(a, 'second', false),
       withLightIntensity(a, 'second', 66),
@@ -258,7 +258,7 @@ describe('чистые помощники истории', () => {
     expect(state.secondLight?.azimuth).toBe(120);
     expect(state.thirdLight?.azimuth).toBe(240);
     expect(state.thirdLight?.color).toBe('#a1b2c3');
-    expect(state.thirdLight?.type).toBe('window');
+    expect(state.thirdLight?.type).toBe('sun');
     expect(state.thirdLight?.modifier).toBe('none');
   });
 });
@@ -316,7 +316,7 @@ describe('SceneHistory: пустая история и commit', () => {
       (s) => withLightEnabled(s, 'primary', false),
       (s) => withLightIntensity(s, 'primary', 130),
       (s) => withLightColor(s, 'primary', 'warm'),
-      (s) => withLightType(s, 'primary', 'sun'),
+      (s) => withLightType(s, 'primary', 'bulb'),
       (s) => withLightModifier(s, 'primary', 'octabox'),
       (s) => withAzimuth(s, 180, 'second'),
       (s) => withElevation(s, 30, 'second'),
@@ -334,7 +334,7 @@ describe('SceneHistory: пустая история и commit', () => {
       (s) => withSubject(s, 'sphere'),
       (s) => withSubject(s, 'head_structure'),
       (s) => withAddedThirdLight(s),
-      (s) => withLightType(s, 'third', 'sun'),
+      (s) => withLightType(s, 'third', 'bulb'),
       (s) => withLightModifier(s, 'third', 'softbox'),
       (s) => withLightColor(s, 'third', '#FF8800'),
       (s) => withLightEnabled(s, 'third', false),
@@ -414,7 +414,7 @@ describe('SceneHistory: отмена', () => {
     const operations: Array<[string, (s: SceneState) => SceneState]> = [
       ['добавление третьей', (s) => withAddedThirdLight(s)],
       ['hex-цвет #FF8800', (s) => withLightColor(s, 'third', '#FF8800')],
-      ['тип «солнце»', (s) => withLightType(s, 'third', 'sun')],
+      ['тип «лампочка»', (s) => withLightType(s, 'third', 'bulb')],
       ['насадка «софтбокс»', (s) => withLightModifier(s, 'third', 'softbox')],
       ['яркость 75%', (s) => withLightIntensity(s, 'third', 75)],
       ['выключение', (s) => withLightEnabled(s, 'third', false)],
@@ -429,10 +429,10 @@ describe('SceneHistory: отмена', () => {
       expect(history.commit(states[states.length - 1]!, next), `${name}: шаг записан`).toBe(true);
       states.push(next);
     }
-    expect(states[1]!.thirdLight).toMatchObject({ color: 'warm', type: 'window', modifier: 'none' });
-    expect(states[1]!.thirdLight?.type).toBe('window');
+    expect(states[1]!.thirdLight).toMatchObject({ color: 'warm', type: 'sun', modifier: 'none' });
+    expect(states[1]!.thirdLight?.type).toBe('sun');
     expect(states[2]!.thirdLight?.color).toBe('#ff8800');
-    expect(states[3]!.thirdLight?.type).toBe('sun');
+    expect(states[3]!.thirdLight?.type).toBe('bulb');
     expect(states[4]!.thirdLight?.modifier).toBe('softbox');
     expect(states[9]!.thirdLight).toBeNull();
     // Отменяем все шаги до исходного состояния: вторая лампа не появляется.
@@ -463,7 +463,7 @@ describe('SceneHistory: отмена', () => {
     const noopHistory = new SceneHistory();
     expect(noopHistory.commit(states[1]!, withAddedThirdLight(states[1]!))).toBe(false);
     expect(noopHistory.commit(states[0]!, withRemovedThirdLight(states[0]!))).toBe(false);
-    expect(noopHistory.commit(states[4]!, withLightType(states[4]!, 'third', 'sun'))).toBe(false);
+    expect(noopHistory.commit(states[4]!, withLightType(states[4]!, 'third', 'bulb'))).toBe(false);
     expect(noopHistory.commit(states[4]!, withLightModifier(states[4]!, 'third', 'softbox'))).toBe(false);
     expect(noopHistory.commit(states[2]!, withLightColor(states[2]!, 'third', '#FF8800'))).toBe(false);
     expect(noopHistory.size).toBe(0);
@@ -690,8 +690,8 @@ describe('SceneHistory: предел и независимость снимко�
       enabled: true,
       intensity: 130,
       color: 'warm',
-      type: 'window',
-      modifier: 'none',
+      type: 'sun',
+      modifier: 'softbox',
     });
     expect(restored.secondLight?.azimuth).toBe(120);
     expect(restored.hasRotated).toBe(after.hasRotated); // hasRotated не откатывается

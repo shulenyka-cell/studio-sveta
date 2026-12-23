@@ -1701,6 +1701,62 @@ input {
   color: #eef2f6;
 }
 
+.light-character {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(126, 211, 255, 0.2);
+  border-radius: 10px;
+  background: rgba(126, 211, 255, 0.075);
+  color: #d9ecfa;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.3;
+  text-wrap: pretty;
+}
+
+.light-character::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(126, 211, 255, 0.15);
+}
+
+.light-character[data-modifier="octabox"] {
+  border-color: rgba(255, 223, 154, 0.34);
+  background: rgba(255, 223, 154, 0.09);
+  color: #ffedc9;
+}
+
+.light-character[data-modifier="octabox"]::before,
+.light-character[data-modifier="softbox"]::before {
+  background: #ffd991;
+  box-shadow: 0 0 0 5px rgba(255, 217, 145, 0.16);
+}
+
+.light-character[data-modifier="beauty"] {
+  border-color: rgba(255, 160, 145, 0.32);
+  background: rgba(255, 160, 145, 0.085);
+  color: #ffd8d1;
+}
+
+.light-character[data-modifier="beauty"]::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: #ffad9d;
+  box-shadow: none;
+  transform: rotate(45deg);
+}
+
 .orbit-lamp-other {
   pointer-events: none;
 }
@@ -1848,7 +1904,10 @@ input {
   grid-template-columns: 150px minmax(0, 1fr);
   column-gap: 14px;
   row-gap: 0;
-  align-items: center;
+  /* С новой подсказкой о характере насадки правая колонка стала выше панели
+     и прокручивается; схему держим у верха, чтобы она оставалась видна
+     целиком, а не уезжала вниз вместе с центрированием высокой строки. */
+  align-items: start;
 }
 
 .app[data-layout="bottom"][data-narrow="true"] .orbit-caption {
@@ -2741,4 +2800,292 @@ input {
   .scene-palette-chip {
     transition: none;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Телефоны (этап 19): портрет шириной ≤480 px и короткий альбом        */
+/* (высота ≤500 px, соотношение сторон ≥1.6). Блок идёт в конце файла:  */
+/* каждая цепочка повторяет существующий селектор целиком, чтобы       */
+/* переопределение не зависело от порядка правил выше.                  */
+/* ------------------------------------------------------------------ */
+
+/* Верхние кнопки: компактные, но с зоной касания ≥44×44. На портрете
+   группы занимают по строке (top-controls переносится), правая прижата
+   вправо; в альбоме обе группы помещаются в одну строку. */
+.app[data-phone="true"] .top-controls {
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: calc(env(safe-area-inset-left, 0px) + 10px);
+  right: calc(env(safe-area-inset-right, 0px) + 10px);
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.app[data-phone="true"] .top-left,
+.app[data-phone="true"] .top-right {
+  gap: 6px;
+}
+
+.app[data-phone="true"] .top-right {
+  margin-left: auto;
+  justify-content: flex-end;
+}
+
+.app[data-phone="true"] .top-controls .pill-button,
+.app[data-phone="true"] .top-controls .light-trigger {
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 11px;
+  font-size: 0.875rem;
+}
+
+.app[data-phone="true"] .top-controls .button-icon,
+.app[data-phone="true"] .top-controls .light-icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* Крупный текст на телефоне: правая группа остаётся строкой с переносом,
+   а не столбцом во всю высоту — столбец отнимал бы у кадра ~150 px. */
+.app[data-phone="true"][data-layout="bottom"][data-text-scale="large"] .top-right {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.app[data-phone="true"] .hint {
+  max-width: calc(100% - 24px);
+  padding: 9px 14px;
+  font-size: 0.875rem;
+}
+
+.app[data-phone="true"] .return-button {
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: calc(env(safe-area-inset-left, 0px) + 10px);
+  min-height: 46px;
+  padding: 9px 16px 9px 14px;
+  font-size: 0.9375rem;
+}
+
+/* --- Телефон в портрете: нижняя панель в одну колонку --- */
+
+.app[data-phone="true"][data-layout="bottom"] .light-panel {
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  max-width: 560px;
+  padding: 10px 12px;
+  border-radius: 22px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-head {
+  margin-bottom: 4px;
+  gap: 4px 6px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-title {
+  font-size: 1.125rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-number {
+  font-size: 1.5rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-animation {
+  padding: 8px 9px;
+  font-size: 0.8125rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-done {
+  min-width: 80px;
+  padding: 8px 13px;
+  font-size: 0.9375rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-body {
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 0;
+  row-gap: 8px;
+  justify-items: stretch;
+  align-items: start;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .orbit-col {
+  justify-content: flex-start;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .orbit {
+  width: 132px;
+  height: 132px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .orbit-caption {
+  margin-bottom: 0;
+  font-size: 0.75rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-controls {
+  gap: 8px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .light-adjust {
+  gap: 10px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .height-ends {
+  font-size: 0.71875rem;
+  white-space: normal;
+}
+
+/* Панель «Сцена» на телефоне: заголовок с «Готово» и вкладки — двумя
+   строками, чтобы «Сцена», три вкладки и «Готово» не сжимались в 284 px. */
+.app[data-phone="true"][data-layout="bottom"] .model-panel {
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  padding: 10px 12px 12px;
+  border-radius: 22px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .scene-head {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] #model-done {
+  margin-left: auto;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .scene-tabs {
+  order: 4;
+  flex: 1 1 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .scene-top {
+  padding: 8px 10px 4px;
+  border-radius: 21px 21px 0 0;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .scene-pane {
+  padding: 2px 10px 8px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .scene-tab {
+  min-height: 44px;
+  padding: 5px 4px;
+  font-size: 0.75rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"][data-text-scale="normal"] .scene-pane .model-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* --- Телефон в альбоме: компактная боковая колонка 300 px --- */
+
+.app[data-phone="true"][data-layout="side"] .light-panel,
+.app[data-phone="true"][data-layout="side"] .model-panel {
+  top: calc(var(--top-bar-bottom, 64px) + 8px);
+  right: calc(env(safe-area-inset-right, 0px) + 8px);
+  width: var(--panel-side-width, 300px);
+  max-height: calc(
+    100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px)
+  );
+  padding: 10px 12px;
+  border-radius: 22px;
+}
+
+.app[data-phone="true"][data-layout="side"] .light-head {
+  margin-bottom: 4px;
+  gap: 4px 6px;
+}
+
+.app[data-phone="true"][data-layout="side"] .light-title {
+  font-size: 1.125rem;
+}
+
+.app[data-phone="true"][data-layout="side"] .light-number {
+  font-size: 1.5rem;
+}
+
+.app[data-phone="true"][data-layout="side"] .light-animation {
+  padding: 8px 9px;
+  font-size: 0.8125rem;
+}
+
+.app[data-phone="true"][data-layout="side"] .light-done {
+  min-width: 80px;
+  padding: 8px 13px;
+  font-size: 0.9375rem;
+}
+
+.app[data-phone="true"][data-layout="side"] .orbit {
+  width: 124px;
+  height: 124px;
+}
+
+.app[data-phone="true"][data-layout="side"] .orbit-caption {
+  margin-bottom: 2px;
+  font-size: 0.75rem;
+}
+
+.app[data-phone="true"][data-layout="side"] .height-col {
+  margin-top: 2px;
+}
+
+.app[data-phone="true"][data-layout="side"] .light-controls {
+  margin-top: 6px;
+  gap: 6px;
+}
+
+.app[data-phone="true"][data-layout="side"] .light-adjust {
+  gap: 10px;
+}
+
+.app[data-phone="true"][data-layout="side"] .height-ends {
+  font-size: 0.71875rem;
+}
+
+.app[data-phone="true"][data-layout="side"] .scene-top {
+  padding: 8px 10px 4px;
+}
+
+.app[data-phone="true"][data-layout="side"] .scene-pane {
+  padding: 2px 10px 8px;
+}
+
+.app[data-phone="true"][data-layout="side"] .scene-tab {
+  padding: 5px 4px;
+  font-size: 0.75rem;
+}
+
+/* --- Диалоги «В Фото» и запасного «Файлов» помещаются на 320–360 px --- */
+
+.app[data-phone="true"] .photo-format-panel,
+.app[data-phone="true"] .save-fallback-panel {
+  padding: 16px 14px 14px;
+}
+
+.app[data-phone="true"] .photo-format-title,
+.app[data-phone="true"] .save-fallback-title {
+  font-size: 1.1875rem;
+}
+
+.app[data-phone="true"] .photo-format-options {
+  grid-template-columns: repeat(auto-fit, minmax(4.5rem, 1fr));
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.app[data-phone="true"] .ratio-button {
+  min-height: 5.25rem;
+  padding: 0.55rem 0.25rem 0.5rem;
+}
+
+.app[data-phone="true"] .photo-format-actions,
+.app[data-phone="true"] .save-fallback-actions {
+  gap: 8px;
+  margin-top: 12px;
 }

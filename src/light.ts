@@ -20,7 +20,7 @@ import {
   schemeLampPoint,
   sliderToElevation,
 } from './lightMath';
-import { isLightTypeId, isModifierId } from './lightTypes';
+import { MODIFIER_CHARACTER, isLightTypeId, isModifierId } from './lightTypes';
 import {
   LAMP_SLOTS,
   LIGHT_LIMITS,
@@ -111,6 +111,7 @@ interface LightPanelDom {
   colorValue: HTMLOutputElement;
   typeSelect: HTMLSelectElement;
   modifierSelect: HTMLSelectElement;
+  character: HTMLElement;
 }
 
 const SLOT_NUMBER: Readonly<Record<LampSlot, string>> = {
@@ -163,6 +164,7 @@ function readDom(panel: HTMLElement): LightPanelDom {
     colorValue: need<HTMLOutputElement>(panel, '#light-color-value'),
     typeSelect: need<HTMLSelectElement>(panel, '#light-type'),
     modifierSelect: need<HTMLSelectElement>(panel, '#light-modifier'),
+    character: need<HTMLElement>(panel, '#light-character'),
   };
 }
 
@@ -316,6 +318,12 @@ export class LightPanel {
     if (this.dom.modifierSelect.value !== active.modifier) {
       this.dom.modifierSelect.value = active.modifier;
     }
+    // Короткая и понятная подсказка о характере насадки: мягкий рассеянный
+    // октобокс, мягкий софтбокс или жёсткая портретная тарелка.
+    const character = MODIFIER_CHARACTER[active.modifier];
+    this.dom.character.dataset.modifier = active.modifier;
+    this.dom.character.textContent = character.hint;
+    this.dom.modifierSelect.setAttribute('aria-description', character.hint);
 
     for (const slot of LAMP_SLOTS) this.syncTile(slot, state, chosen);
     // «Добавить свет» доступна, пока нет хотя бы одной из ламп 02/03.

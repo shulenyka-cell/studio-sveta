@@ -27,6 +27,7 @@
 import './style.css';
 import {
   FRAME,
+  SILHOUETTE_BOTTOM,
   computeFrame,
   layoutInfo,
   panViewByPixels,
@@ -106,12 +107,6 @@ const SAVE_NOTICE_MS = 3600;
  * Вернуться к прежнему порогу 4,0 нельзя: куб (≈ 4,28) оказался бы выше границы.
  */
 const SILHOUETTE_TOP = 4.6;
-/**
- * Самая низкая опора среди всех моделей линейки в системе pivot (Давид, −4.39).
- * Нужна, чтобы в нижней раскладке ограничить высоту панели «Сцена»: её верх
- * не поднимается выше силуэта модели, а длинные вкладки прокручиваются внутри.
- */
-const SILHOUETTE_BOTTOM = -4.39;
 /**
  * Наибольший подъём pivot при наклоне ±24° на активной поверхности (куб:
  * ≈ 1.53). Учитывается в верхнем отступе кадра только когда поверхность
@@ -754,12 +749,24 @@ function refreshLayout(): void {
 
   app.dataset.layout = layout.mode;
   app.dataset.narrow = String(layout.narrow);
+  app.dataset.phone = String(layout.phone);
   app.style.setProperty('--reserve-right', `${layout.reserveRight}px`);
   app.style.setProperty('--reserve-bottom', `${layout.reserveBottom}px`);
-  app.style.setProperty('--panel-side-width', `${FRAME.sidePanelWidth}px`);
+  app.style.setProperty(
+    '--panel-side-width',
+    `${layout.phone ? FRAME.sidePhonePanelWidth : FRAME.sidePanelWidth}px`,
+  );
+  // На телефоне высота панели уже посчитана в layoutInfo (короткий экран
+  // получает меньшую панель). Возвращаем её из резерва, чтобы CSS и кадр
+  // опирались на одно число.
+  const bottomPanelHeight = layout.phone
+    ? Math.max(0, layout.reserveBottom - FRAME.bottomInset - FRAME.bottomGap)
+    : layout.narrow
+      ? FRAME.bottomNarrowHeight
+      : FRAME.bottomHeight;
   app.style.setProperty(
     '--panel-bottom-height',
-    `${layout.narrow ? FRAME.bottomNarrowHeight : FRAME.bottomHeight}px`,
+    `${bottomPanelHeight}px`,
   );
 
   // Пока открыта панель, кнопки-открыватели скрыты, и верхняя строка может

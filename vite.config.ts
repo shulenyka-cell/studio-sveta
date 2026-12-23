@@ -33,8 +33,9 @@ export default defineConfig({
   build: {
     target: 'es2022',
     assetsInlineLimit: 0,
-    // Three.js целиком лежит одним бандлом ~640 КБ; для этапа 1 это нормально.
-    chunkSizeWarningLimit: 900,
+    // Three.js вместе с PBR-окружением и LTC-таблицами площадных источников
+    // лежит одним бандлом ~1 МБ: предупреждение поднято выше фактического размера.
+    chunkSizeWarningLimit: 1100,
   },
   test: {
     include: ['tests/**/*.test.ts'],

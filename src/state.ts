@@ -4,23 +4,26 @@
  * Версия 6 объединяет обе линии развития и содержит:
  * — три независимых источника света: у каждой лампы есть включение, яркость,
  *   цвет (три пресета или произвольный `#rrggbb`), тип источника
- *   (`window | sun | bulb | spot`) и насадка (`none | octabox | softbox |
- *   beauty`); третья лампа независима от второй и может отсутствовать
- *   (`thirdLight: null`); тип и насадка первой и второй ламп появились только
- *   в версии 5 ветки света, до неё вид ламп не менялся (`window` + `none`);
+ *   (`sun | bulb | spot`) и насадка (`none | octabox | softbox | beauty`);
+ *   третья лампа независима от второй и может отсутствовать (`thirdLight: null`).
+ *   23.12.2026 пункт «Естественный свет» (`window`) убран из типа источников:
+ *   его роль естественного света выполняет «Солнце». Старый идентификатор
+ *   `window` в сохранённом снимке читается как `sun` (миграция без потери
+ *   остальных настроек); новые снимки пишут только `sun | bulb | spot`;
  * — выбранные фон и поверхность под моделью: `backdrop` и `surface` (id из
  *   каталога environment.ts + цвет `#rrggbb`); по умолчанию оба null —
  *   «Без фона» / «Без поверхности»; в версии 5 ветки света этих полей не было;
- * — четырнадцать учебных моделей: обрубовка (плоскостная голова), Давид,
- *   анатомия женщины, анатомия мужчины, череп, гипсовая девушка, губы, глаз,
- *   нос, ухо, яблоко, лимон, куб, шар. Прежняя обрубовка по Гудону (`houdon`)
+ * — тринадцать учебных моделей: обрубовка (плоскостная голова), Давид,
+ *   анатомия женщины, анатомия мужчины, череп, губы, глаз, нос, ухо, яблоко,
+ *   лимон, куб, шар. Гипсовый женский бюст (`female_plaster`) убран 23.12.2026
+ *   и читается как `female_anatomy`. Прежняя обрубовка по Гудону (`houdon`)
  *   заменена 22.12.2026 и читается как `head_structure`. «Портрет модели» и
  *   «Илья» убраны по просьбе художника 21.12.2026; при чтении прежние
  *   идентификаторы `aphrodite`, `faustina`, `model_woman` приводятся к
  *   `female_anatomy`, а `ilya` — к `male_anatomy`. Пишутся только актуальные
  *   идентификаторы; неизвестные и битые значения отклоняются.
  *
- * Миграции. Снимки версий 1–4 (до фона и трёх ламп) получают `type:'window'` и
+ * Миграции. Снимки версий 1–4 (до фона и трёх ламп) получают `type:'sun'` и
  * `modifier:'none'` у старых ламп, `thirdLight: null`, `backdrop: null`,
  * `surface: null`; в версиях 1–4 цвет мог быть только пресетом. Версия 5
  * существовала в двух независимых ветках с разными форматами, поэтому обе
@@ -28,15 +31,17 @@
  * — снимок ветки света: есть `thirdLight`, нет `backdrop`/`surface`, цвета —
  *   пресеты или hex; получает `backdrop: null`, `surface: null`;
  * — снимок ветки фона: есть `backdrop` и `surface`, нет `thirdLight`, цвета —
- *   только пресеты; лампам дописываются `type:'window'`, `modifier:'none'`,
+ *   только пресеты; лампам дописываются `type:'sun'`, `modifier:'none'`,
  *   добавляется `thirdLight: null`.
  * Смешанные, неполные и непонятные снимки версии 5 отклоняются целиком.
  * Открытая панель, выбранная лампа и режим рисования в сохранение не входят.
  */
 
 import {
-  isLightTypeId,
   isModifierId,
+  normalizeLightType,
+  DEFAULT_LIGHT_TYPE,
+  DEFAULT_MODIFIER,
   type LightTypeId,
   type ModifierId,
 } from './lightTypes';
@@ -142,8 +147,8 @@ export const PRIMARY_LIGHT_DEFAULTS: LightSettings = {
   enabled: true,
   intensity: LIGHT_LIMITS.defaultIntensity,
   color: 'white',
-  type: 'window',
-  modifier: 'none',
+  type: DEFAULT_LIGHT_TYPE,
+  modifier: 'softbox',
 };
 
 /**
@@ -160,8 +165,8 @@ export const SECOND_LIGHT_DEFAULTS: LampState = {
   color: 'cool',
   azimuth: 120,
   elevation: 24,
-  type: 'window',
-  modifier: 'none',
+  type: DEFAULT_LIGHT_TYPE,
+  modifier: DEFAULT_MODIFIER,
 };
 
 /**
@@ -175,8 +180,8 @@ export const THIRD_LIGHT_DEFAULTS: LampState = {
   color: 'warm',
   azimuth: 240,
   elevation: 8,
-  type: 'window',
-  modifier: 'none',
+  type: DEFAULT_LIGHT_TYPE,
+  modifier: DEFAULT_MODIFIER,
 };
 
 export interface SceneState {
@@ -320,12 +325,15 @@ function readLightSettings(raw: unknown): LightSettings | null {
   if (value.intensity < LIGHT_LIMITS.intensityMin || value.intensity > LIGHT_LIMITS.intensityMax) return null;
   const color = normalizeLightColorValue(value.color);
   if (color === null) return null;
-  if (!isLightTypeId(value.type) || !isModifierId(value.modifier)) return null;
+  // Старый `window` («Естественный свет») читается как `sun`, остальные
+  // неизвестные и битые типы отклоняются, как прежде.
+  const type = normalizeLightType(value.type);
+  if (!type || !isModifierId(value.modifier)) return null;
   return {
     enabled: value.enabled,
     intensity: value.intensity,
     color,
-    type: value.type,
+    type,
     modifier: value.modifier,
   };
 }
@@ -384,7 +392,7 @@ function migrateVersion1(raw: Record<string, unknown>): SceneState | null {
 
 /**
  * Готовит снимок версий 2–4 к строгой проверке актуальной версии. Старым
- * лампам дописываются тип `window` и насадка `none` (ровно прежний вид),
+ * лампам дописываются тип `sun` и насадка `none` (как прежний прямой свет),
  * третьей лампы нет, фон и поверхность пустые. В снимках до версии 5 ветки
  * света цвет мог быть только пресетом: hex там не допускался и не должен
  * проходить миграцию.
@@ -401,8 +409,8 @@ function upcastLegacyState(
   const upcast: Record<string, unknown> = {
     ...raw,
     version: STATE_VERSION,
-    primaryLight: isRecord(primary) ? { ...primary, type: 'window', modifier: 'none' } : primary,
-    secondLight: isRecord(second) ? { ...second, type: 'window', modifier: 'none' } : second,
+    primaryLight: isRecord(primary) ? { ...primary, type: 'sun', modifier: 'none' } : primary,
+    secondLight: isRecord(second) ? { ...second, type: 'sun', modifier: 'none' } : second,
     // В старых версиях третьей лампы, фона и поверхности не было.
     thirdLight: null,
     backdrop: null,
@@ -446,7 +454,7 @@ function upcastLightsV5(raw: Record<string, unknown>): SceneState | null {
 /**
  * Снимок версии 5 ветки фона (фон и поверхность; старые две лампы без
  * type/modifier, без thirdLight) → версия 6: лампам дописываются
- * `window` + `none`, третьей лампы нет.
+ * `sun` + `none`, третьей лампы нет.
  */
 function upcastBackdropV5(raw: Record<string, unknown>): SceneState | null {
   if (raw.version !== 5) return null;
@@ -457,8 +465,8 @@ function upcastBackdropV5(raw: Record<string, unknown>): SceneState | null {
   return validateState({
     ...raw,
     version: STATE_VERSION,
-    primaryLight: isRecord(primary) ? { ...primary, type: 'window', modifier: 'none' } : primary,
-    secondLight: isRecord(second) ? { ...second, type: 'window', modifier: 'none' } : second,
+    primaryLight: isRecord(primary) ? { ...primary, type: 'sun', modifier: 'none' } : primary,
+    secondLight: isRecord(second) ? { ...second, type: 'sun', modifier: 'none' } : second,
     thirdLight: null,
   });
 }
@@ -731,8 +739,9 @@ export function withLightColor(state: SceneState, slot: LampSlot, color: LightCo
 
 /** Тип источника света выбранной лампы; неизвестный идентификатор игнорируется. */
 export function withLightType(state: SceneState, slot: LampSlot, type: LightTypeId): SceneState {
-  if (!isLightTypeId(type)) return state;
-  return updateLampSettings(state, slot, { type });
+  const normalized = normalizeLightType(type);
+  if (!normalized) return state;
+  return updateLampSettings(state, slot, { type: normalized });
 }
 
 /** Насадка выбранной лампы; неизвестный идентификатор игнорируется. */

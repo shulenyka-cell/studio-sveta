@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FRAME,
   PHOTO_FRAME,
+  SILHOUETTE_BOTTOM,
   clampViewPan,
   computeFrame,
   computePhotoFrame,
@@ -64,6 +65,7 @@ describe('раскладка', () => {
   it('iPad 1180×820: панель справа, под неё резервируется 368 px', () => {
     const info = layoutInfo(1180, 820);
     expect(info.mode).toBe('side');
+    expect(info.phone).toBe(false);
     expect(info.reserveRight).toBe(FRAME.sidePanelWidth + FRAME.sideInset + FRAME.sideGap);
     expect(info.reserveRight).toBe(368);
     expect(info.reserveBottom).toBe(0);
@@ -73,6 +75,7 @@ describe('раскладка', () => {
     const info = layoutInfo(820, 1180);
     expect(info.mode).toBe('bottom');
     expect(info.narrow).toBe(false);
+    expect(info.phone).toBe(false);
     expect(info.reserveRight).toBe(0);
     expect(info.reserveBottom).toBe(FRAME.bottomHeight + FRAME.bottomInset + FRAME.bottomGap);
     expect(info.reserveBottom).toBe(328);
@@ -83,12 +86,155 @@ describe('раскладка', () => {
     expect(layoutInfo(900, 900).mode).toBe('bottom');
   });
 
-  it('узкое окно включает компактную нижнюю раскладку с большим резервом высоты', () => {
-    const info = layoutInfo(390, 844);
-    expect(info.mode).toBe('bottom');
-    expect(info.narrow).toBe(true);
-    expect(info.reserveBottom).toBe(FRAME.bottomNarrowHeight + FRAME.bottomInset + FRAME.bottomGap);
-    expect(info.reserveBottom).toBeGreaterThan(328);
+  it('телефон 390×844: нижняя компактная раскладка с телефонным уровнем', () => {
+    expect(layoutInfo(390, 844)).toEqual({
+      mode: 'bottom',
+      narrow: true,
+      phone: true,
+      reserveRight: 0,
+      reserveBottom: 343,
+    });
+  });
+
+  it.each([
+    [360, 800, 326],
+    [320, 568, 238],
+    [480, 854, 346],
+  ])('телефон %i×%i: нижняя панель, narrow и phone, резерв %i', (width, height, reserveBottom) => {
+    expect(layoutInfo(width, height)).toEqual({
+      mode: 'bottom',
+      narrow: true,
+      phone: true,
+      reserveRight: 0,
+      reserveBottom,
+    });
+  });
+
+  it('нижняя панель телефона = min(340, floor((h − 36) × 0.38)) + 36, высокий телефон упирается в 340', () => {
+    for (const [width, height] of [
+      [390, 844],
+      [360, 800],
+      [480, 854],
+      [320, 568],
+    ]) {
+      const info = layoutInfo(width, height);
+      const panel = Math.min(
+        FRAME.bottomPhoneHeight,
+        Math.floor((height - FRAME.bottomInset - FRAME.bottomGap) * FRAME.phoneShortPanelShare),
+      );
+      expect(info.reserveBottom).toBe(panel + FRAME.bottomInset + FRAME.bottomGap);
+      expect(panel).toBeLessThanOrEqual(FRAME.bottomPhoneHeight);
+    }
+    expect(layoutInfo(390, 1000)).toEqual({
+      mode: 'bottom',
+      narrow: true,
+      phone: true,
+      reserveRight: 0,
+      reserveBottom: 376,
+    });
+  });
+
+  it.each([
+    [844, 390],
+    [740, 360],
+    [932, 430],
+  ])('телефон в альбоме %i×%i: боковая панель 300 px, резерв 336', (width, height) => {
+    expect(layoutInfo(width, height)).toEqual({
+      mode: 'side',
+      narrow: false,
+      phone: true,
+      reserveRight: 336,
+      reserveBottom: 0,
+    });
+  });
+
+  it('481×854 — уже не телефон: прежняя узкая нижняя раскладка', () => {
+    expect(layoutInfo(481, 854)).toEqual({
+      mode: 'bottom',
+      narrow: true,
+      phone: false,
+      reserveRight: 0,
+      reserveBottom: 412,
+    });
+  });
+
+  it('регрессия: 540×900 и iPad сохраняют все прежние поля', () => {
+    expect(layoutInfo(540, 900)).toEqual({
+      mode: 'bottom',
+      narrow: true,
+      phone: false,
+      reserveRight: 0,
+      reserveBottom: 412,
+    });
+    expect(layoutInfo(820, 1180)).toEqual({
+      mode: 'bottom',
+      narrow: false,
+      phone: false,
+      reserveRight: 0,
+      reserveBottom: 328,
+    });
+    expect(layoutInfo(1180, 820)).toEqual({
+      mode: 'side',
+      narrow: false,
+      phone: false,
+      reserveRight: 368,
+      reserveBottom: 0,
+    });
+    expect(layoutInfo(900, 900)).toEqual({
+      mode: 'bottom',
+      narrow: false,
+      phone: false,
+      reserveRight: 0,
+      reserveBottom: 328,
+    });
+    expect(layoutInfo(1024, 1366)).toEqual({
+      mode: 'bottom',
+      narrow: false,
+      phone: false,
+      reserveRight: 0,
+      reserveBottom: 328,
+    });
+  });
+
+  it('регрессия: короткие широкие настольные окна не становятся телефоном', () => {
+    for (const [width, height] of [
+      [1180, 430],
+      [1280, 430],
+      [1366, 500],
+      [1180, 500],
+      [1920, 500],
+    ]) {
+      expect(layoutInfo(width, height)).toEqual({
+        mode: 'side',
+        narrow: false,
+        phone: false,
+        reserveRight: 368,
+        reserveBottom: 0,
+      });
+    }
+  });
+
+  it('регрессия: окна 4:3 в альбоме остаются прежней нижней раскладкой', () => {
+    for (const [width, height] of [
+      [640, 480],
+      [700, 500],
+    ]) {
+      expect(layoutInfo(width, height)).toEqual({
+        mode: 'bottom',
+        narrow: false,
+        phone: false,
+        reserveRight: 0,
+        reserveBottom: 328,
+      });
+    }
+    // 480×360 — ещё не телефон в альбоме (соотношение сторон 1.33 < 1.6).
+    expect(layoutInfo(480, 360)).toEqual({
+      mode: 'bottom',
+      narrow: true,
+      phone: false,
+      reserveRight: 0,
+      reserveBottom: 412,
+    });
   });
 
   it('раскладка не зависит от положения света и панели — только от размеров окна', () => {
@@ -266,6 +412,13 @@ describe('силуэт при крайних поворотах не заход�
     [900, 820],
     [1024, 768],
     [1180, 820 + 0.1],
+    [390, 844],
+    [360, 800],
+    [320, 568],
+    [480, 854],
+    [844, 390],
+    [740, 360],
+    [932, 430],
   ];
 
   it.each(viewports)('%i×%i: все углы и наклоны головы помещаются в свободную область', (w, h) => {
@@ -321,6 +474,47 @@ describe('силуэт при крайних поворотах не заход�
       expect(freeHalfWidth - halfWidth).toBeGreaterThan(20);
       expect(freeHalfHeight - halfHeight).toBeGreaterThan(20);
     }
+  });
+});
+
+describe('телефон: над панелью остаётся место для силуэта при запасе сверху', () => {
+  const PHONES: Array<[number, number]> = [
+    [390, 844],
+    [360, 800],
+    [480, 854],
+    [320, 568],
+  ];
+  const RESERVES = [56, 120];
+
+  it.each(PHONES.flatMap(([w, h]) => RESERVES.map((reserveTop) => [w, h, reserveTop] as const)))(
+    '%i×%i, reserveTop = %i: ≥40% высоты над панелью и зазор ≥16 px до её верхней границы',
+    (width, height, reserveTop) => {
+      const info = layoutInfo(width, height);
+      const frame = computeFrame(width, height, 1, reserveTop);
+      expect(info.phone).toBe(true);
+      expect(frame.layout).toEqual(info);
+      expect(frame.layout.phone).toBe(true);
+      // Высота свободной области над панелью — доля от высоты над панелью
+      // (height − reserveBottom), а не от полной высоты экрана.
+      const usableHeight = height - info.reserveBottom - reserveTop;
+      expect(usableHeight).toBeGreaterThanOrEqual(0.4 * (height - info.reserveBottom));
+      // Низ силуэта считается так же, как в src/main.ts (SILHOUETTE_BOTTOM):
+      // y = height/2 − (SILHOUETTE_BOTTOM − cameraY) × pxPerUnit. Верхняя
+      // граница резерва (height − reserveBottom) на 24 px выше реальной панели
+      // (bottomGap), поэтому зазор здесь консервативнее фактического.
+      const silhouetteBottom = height / 2 - (SILHOUETTE_BOTTOM - frame.cameraY) * frame.pxPerUnit;
+      const reserveTopEdge = height - info.reserveBottom;
+      expect(reserveTopEdge - silhouetteBottom).toBeGreaterThanOrEqual(16);
+      expect(silhouetteBottom).toBeGreaterThan(frame.centerY);
+      expect(silhouetteBottom).toBeLessThan(reserveTopEdge);
+      expect(Number.isFinite(frame.baseScale) && frame.baseScale > 0).toBe(true);
+    },
+  );
+
+  it('резерв 120 px на 360×800 не упирается в предел main.ts (height − reserveBottom − 140)', () => {
+    const info = layoutInfo(360, 800);
+    const maxReserve = Math.max(0, 800 - info.reserveBottom - 140);
+    expect(maxReserve).toBeGreaterThan(120);
   });
 });
 

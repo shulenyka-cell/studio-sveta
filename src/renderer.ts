@@ -23,6 +23,8 @@
  */
 
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { getBackdrop, getSurface, type BackdropId, type SurfaceId } from './environment';
 import {
@@ -59,26 +61,23 @@ import { getSubject, type SubjectId } from './subjects';
 export const MODEL_HEIGHT = 8;
 
 /**
- * Настройки света и гипса (fix3, 19.12.2026, вечер — «плавный переход и рефлекс»;
- * fix5 — рефлекс усилен, добавлены шарики-маркеры источников света).
+ * Настройки света и гипса (этап 20, 23.12.2026 — реалистичные рефлексы, мягкий
+ * и жёсткий свет; история fix3/fix5 сохранена в README и ПРОГРЕСС.md).
  *
  * Свет сцены — академическая постановка с гипсовым шаром:
  *  - ключевой прожектор `spotIntensity` (780 кд, decay 2, 15,5 ед. от центра);
- *  - мягкий заполняющий полусферный свет: белое «небо» и светлый нейтрально-тёплый
- *    «пол» (0xc9c3b9 вместо прежнего тёмно-коричневого 0x8a8580) — тень перестаёт
- *    быть однородно-коричневой, а в ней читается форма;
- *  - «рефлекс» — отражённый от воображаемой светлой карты/пола свет: отдельный
- *    PointLight `bounce` без теней, стоящий с противоположной от ключа стороны и
- *    ниже (азимут ключа + 145°, высота −24°); его яркость — доля `bounceFactor`
- *    яркости ключевой лампы, цвет — цвет ключевой лампы. Он освещает только теневую
- *    сторону и даёт более светлую полосу у теневого края (рефлекс), не заливая свет.
- *    fix5: доля поднята 0.18 → 0.30 — на шаре и гипсе рефлекс стал заметнее
- *    (было почти незаметно у теневого края).
- *  - гипс остаётся матовым: `plasterRoughness` 0.86 (было 0.94) даёт лишь мягкий
- *    широкий блик, metalness 0; `dithering: true` добавляет субпиксельный шум перед
- *    выводом в 8-битный sRGB и убирает ступеньки/полосы на плавных полутонах.
- *  - `markerOpacity` — прозрачность шариков-маркеров (визуализация ламп и рефлекса
- *    в scene, см. lampVisuals.ts); на сам свет и снимки «В Фото» они не влияют.
+ *  - мягкий заполняющий полусферный свет: белое «небо» и нейтрально-тёплый «пол»;
+ *  - «рефлекс» — отражённый от светлой карты/пола свет: PointLight `bounce` без
+ *    теней с противоположной от ключа стороны (азимут ключа + 145°, высота −24°);
+ *    его яркость — доля `bounceFactor 0.38` яркости ключевой лампы, цвет — её цвет;
+ *  - гипс матовый: `plasterRoughness 0.82`, metalness 0; `dithering: true` убирает
+ *    ступеньки на плавных полутонах;
+ *  - `RoomEnvironment`/PMREM даёт PBR-материалам заполняющие отражения: общий
+ *    `environmentIntensity 0.04`, у оригинальных материалов фруктов
+ *    `originalEnvMapIntensity 3.0`; площадь и яркость мягких насадок приходят из
+ *    `resolveLampOptics` (RectAreaLight `diffusionPanelIntensity 40` нит);
+ *  - `markerOpacity` — прозрачность шариков-маркеров (только показ, см.
+ *    lampVisuals.ts); на свет и снимки «В Фото» они не влияют.
  */
 export const LOOK = {
   exposure: 0.9,
@@ -86,11 +85,11 @@ export const LOOK = {
   spotAngleRad: 0.76,
   spotPenumbra: 0.55,
   spotDecay: 2,
-  ambientIntensity: 0.88,
+  ambientIntensity: 0.36,
   ambientSky: 0xffffff,
-  ambientGround: 0xbfb9b0,
+  ambientGround: 0xa8a196,
   /** Доля яркости ключевой лампы, уходящая в отражённый свет (рефлекс). */
-  bounceFactor: 0.3,
+  bounceFactor: 0.38,
   /** Куда ставится отражённый свет относительно азимута ключа и на какой высоте. */
   bounceAzimuthOffsetDeg: 145,
   bounceElevationDeg: -24,
@@ -101,8 +100,25 @@ export const LOOK = {
   shadowNormalBias: 0.025,
   shadowRadius: 5,
   plasterColor: 0xc9c4ba,
-  plasterRoughness: 0.86,
+  plasterRoughness: 0.82,
   dithering: true,
+  /**
+   * Мягкая студийная среда для физически корректных бликов и рефлексов PBR:
+   * RoomEnvironment, префильтрованная PMREM в кубическую карту. Она даёт
+   * объектам заполняющие отражения и сохраняет насыщенность цветных фруктов,
+   * пока направленные лампы рисуют форму и тени.
+   */
+  environmentIntensity: 0.04,
+  environmentSigma: 0.04,
+  /** Сила отражения окружения на оригинальных PBR-материалах яблока и лимона. */
+  originalEnvMapIntensity: 3.0,
+  /**
+   * Яркость мягкой светящейся панели (ниты) при diffusionFactor = 1. Панель —
+   * настоящий RectAreaLight: она даёт широкий диффузный свет и мягкий
+   * вытянутый блик на цветных фруктах и гипсе, в отличие от точечного блика
+   * жёсткой тарелки. Итоговая яркость умножается на diffusionFactor насадки.
+   */
+  diffusionPanelIntensity: 40,
   /** Непрозрачность шариков-маркеров источников света (только показ, не свет сцены). */
   markerOpacity: 0.46,
 } as const;
@@ -141,12 +157,17 @@ export class StudioScene {
   private readonly callbacks: StudioSceneCallbacks;
   private readonly quality: SceneQuality;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly environmentTarget: THREE.WebGLRenderTarget;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly pivot = new THREE.Group();
   private readonly spot: THREE.SpotLight;
   private readonly secondSpot: THREE.SpotLight;
   private readonly thirdSpot: THREE.SpotLight;
+  /** Мягкое заполнение от октобокса/софтбокса: площадной свет без тени. */
+  private readonly diffusionPrimary: THREE.RectAreaLight;
+  private readonly diffusionSecond: THREE.RectAreaLight;
+  private readonly diffusionThird: THREE.RectAreaLight;
   private readonly bounce: THREE.PointLight;
   private readonly ambient: THREE.HemisphereLight;
   /**
@@ -208,6 +229,9 @@ export class StudioScene {
     // На iPad Safari общая память GPU ограничена: сенсорный профиль снижает
     // плотность холста, убирает MSAA и уменьшает карты теней до 1024².
     this.quality = qualityFor(prefersTouchQuality());
+    // Площадные источники (мягкие октобокс/софтбокс) используют LTC-текстуры
+    // Three.js; инициализируем их до создания прожекторов и первого рендера.
+    RectAreaLightUniformsLib.init();
 
     // Здесь намеренно нет try/catch: при недоступном WebGL исключение
     // обрабатывает main.ts и показывает понятное сообщение.
@@ -225,6 +249,17 @@ export class StudioScene {
     // Классическая карта сравнения глубин с мягким фильтром PCF: без обрывов
     // VSM и без предупреждений о PCFSoftShadowMap в three r187.
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    // Физически корректные отражения: светлая студийная среда префильтруется
+    // PMREM один раз при создании сцены. Это не меняет фон холста (alpha), но
+    // добавляет гипсу и цветным PBR-материалам мягкие рефлексы и объём.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const environmentScene = new RoomEnvironment();
+    this.environmentTarget = pmrem.fromScene(environmentScene, LOOK.environmentSigma);
+    this.scene.environment = this.environmentTarget.texture;
+    this.scene.environmentIntensity = LOOK.environmentIntensity;
+    environmentScene.dispose();
+    pmrem.dispose();
 
     this.camera = new THREE.PerspectiveCamera(28, 1, 0.5, 220);
 
@@ -249,6 +284,9 @@ export class StudioScene {
     this.thirdSpot = this.createSpot('ThirdSpot');
     this.thirdSpot.visible = false;
     this.thirdSpot.castShadow = false;
+    this.diffusionPrimary = this.createDiffusion('DiffusionPrimary');
+    this.diffusionSecond = this.createDiffusion('DiffusionSecond');
+    this.diffusionThird = this.createDiffusion('DiffusionThird');
     this.scene.add(
       this.spot,
       this.spot.target,
@@ -256,6 +294,9 @@ export class StudioScene {
       this.secondSpot.target,
       this.thirdSpot,
       this.thirdSpot.target,
+      this.diffusionPrimary,
+      this.diffusionSecond,
+      this.diffusionThird,
     );
 
     // Отражённый свет (рефлекс): без карты теней, включается только вместе с ключом.
@@ -354,6 +395,21 @@ export class StudioScene {
     spot.shadow.radius = LOOK.shadowRadius;
     spot.target.position.set(0, 0, 0);
     return spot;
+  }
+
+  /**
+   * Настоящий площадной источник от большой мягкой насадки. Светит из той же
+   * точки и тем же цветом, что основной прожектор, но без конуса и без тени:
+   * вместе с сильно размытой тенью прожектора это даёт очень мягкий свет
+   * октобокса/софтбокса и широкий блик на форме. У жёсткой тарелки, без
+   * насадки и у точечных типов панель выключена.
+   */
+  private createDiffusion(name: string): THREE.RectAreaLight {
+    const light = new THREE.RectAreaLight(0xffffff, 0, 1, 1);
+    light.name = name;
+    light.castShadow = false;
+    light.visible = false;
+    return light;
   }
 
   /** Применяет состояние сцены: выбранную модель, позу, положение света и масштаб камеры. */
@@ -479,10 +535,11 @@ export class StudioScene {
   }
 
   /**
-   * Готовит загруженный скан: один общий матовый гипс вместо исходных
-   * материалов, центрирование по габариту и приведение к общему кадру.
-   * Реальная геометрия и нормали скана не меняются — только масштаб и сдвиг
-   * всей группы целиком.
+   * Готовит загруженный GLB, центрирует по габариту и приводит к общему кадру.
+   * Реальная геометрия и нормали исходников не меняются — только масштаб и
+   * сдвиг всей группы. Для учебных гипсов исходные материалы заменяются общим
+   * матовым гипсом; у яблока и лимона (`material: 'original'`) сохраняются
+   * цветные PBR-материалы, UV, карты цвета/шероховатости/нормалей и текстуры.
    */
   private prepareScanned(id: SubjectId, gltf: GLTF): CachedSubject {
     const info = getSubject(id);
@@ -517,16 +574,27 @@ export class StudioScene {
     // так глаза всех голов оказываются на одной высоте кадра.
     wrapper.position.set(-center.x * scale, -center.y * scale + info.offsetY, -center.z * scale);
 
+    const keepOriginalMaterials = info.material === 'original';
+    const originalMaterials = new Set<THREE.Material>();
     for (const mesh of meshes) {
       const imported = mesh.material;
-      mesh.material = this.plaster;
+      if (keepOriginalMaterials) {
+        const materials = Array.isArray(imported) ? imported : [imported];
+        for (const material of materials) {
+          if (!material || material === this.plaster) continue;
+          originalMaterials.add(material);
+          this.configureOriginalMaterial(material);
+        }
+      } else {
+        mesh.material = this.plaster;
+        const materials = Array.isArray(imported) ? imported : [imported];
+        for (const material of materials) {
+          if (material && material !== this.plaster) this.disposeMaterial(material);
+        }
+      }
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.frustumCulled = true;
-      const materials = Array.isArray(imported) ? imported : [imported];
-      for (const material of materials) {
-        if (material && material !== this.plaster) this.disposeMaterial(material);
-      }
     }
     wrapper.add(root);
     wrapper.updateMatrix();
@@ -536,8 +604,27 @@ export class StudioScene {
       restBounds,
       dispose: () => {
         for (const mesh of meshes) mesh.geometry.dispose();
+        for (const material of originalMaterials) this.disposeMaterial(material);
       },
     };
+  }
+
+  /**
+   * Настройка оригинального материала без подмены цвета: анизотропная
+   * фильтрация сохраняет мелкую фактуру кожуры под углом, сила окружения
+   * задаёт естественные блики, а карты нормалей и шероховатости остаются
+   * исходными. Сами цвета и текстуры GLB не перекрашиваются.
+   */
+  private configureOriginalMaterial(material: THREE.Material): void {
+    const standard = material as THREE.MeshStandardMaterial;
+    if ('envMapIntensity' in standard) standard.envMapIntensity = LOOK.originalEnvMapIntensity;
+    const anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    for (const value of Object.values(material)) {
+      if (value && (value as THREE.Texture).isTexture === true) {
+        (value as THREE.Texture).anisotropy = anisotropy;
+      }
+    }
+    material.needsUpdate = true;
   }
 
   /** Освобождает геометрию и материалы загруженного GLB, который уже не понадобился. */
@@ -608,21 +695,20 @@ export class StudioScene {
     this.pivot.position.y = lift;
 
     const primary = getLamp(state, 'primary');
-    if (primary) this.applyLamp(this.spot, primary);
+    if (primary) this.applyLamp(this.spot, primary, this.diffusionPrimary);
+    else this.disableLamp(this.spot, this.diffusionPrimary);
     this.applyBounce();
     const second = state.secondLight;
     if (second) {
-      this.applyLamp(this.secondSpot, second);
+      this.applyLamp(this.secondSpot, second, this.diffusionSecond);
     } else {
-      this.secondSpot.visible = false;
-      this.secondSpot.castShadow = false;
+      this.disableLamp(this.secondSpot, this.diffusionSecond);
     }
     const third = state.thirdLight;
     if (third) {
-      this.applyLamp(this.thirdSpot, third);
+      this.applyLamp(this.thirdSpot, third, this.diffusionThird);
     } else {
-      this.thirdSpot.visible = false;
-      this.thirdSpot.castShadow = false;
+      this.disableLamp(this.thirdSpot, this.diffusionThird);
     }
     this.applyEnvBounce();
     this.updateLampMarkers();
@@ -853,21 +939,45 @@ export class StudioScene {
       LOOK.spotIntensity * LOOK.bounceFactor * (primary.intensity / 100) * optics.intensityFactor;
   }
 
-  /** Применяет полные настройки лампы: оптику типа и насадки, цвет, яркость и положение. */
-  private applyLamp(spot: THREE.SpotLight, lamp: LampState): void {
+  /** Гасит прожектор и его мягкое заполнение. */
+  private disableLamp(spot: THREE.SpotLight, diffusion: THREE.RectAreaLight): void {
+    spot.visible = false;
+    spot.castShadow = false;
+    diffusion.visible = false;
+    diffusion.intensity = 0;
+  }
+
+  /**
+   * Применяет полные настройки лампы: характер типа и насадки, цвет, яркость и
+   * положение. Мягкие насадки добавляют диффузное заполнение от того же
+   * источника; жёсткая тарелка оставляет только сфокусированный прожектор.
+   */
+  private applyLamp(spot: THREE.SpotLight, lamp: LampState, diffusion: THREE.RectAreaLight): void {
     const on = lamp.enabled && lamp.intensity > 0;
     spot.visible = on;
     spot.castShadow = on;
     const optics = resolveLampOptics(lamp.type, lamp.modifier);
+    const colorHex = resolveLightColorHex(lamp.color);
+    const basePower = LOOK.spotIntensity * (lamp.intensity / 100);
     spot.angle = optics.angleRad;
     spot.penumbra = optics.penumbra;
     spot.shadow.radius = optics.shadowRadius;
-    spot.color.setHex(resolveLightColorHex(lamp.color));
-    spot.intensity = LOOK.spotIntensity * (lamp.intensity / 100) * optics.intensityFactor;
+    spot.color.setHex(colorHex);
+    spot.intensity = basePower * optics.intensityFactor;
     const position = lightPosition(lamp.azimuth, lamp.elevation, LIGHT_RADIUS);
     spot.position.set(position.x, position.y, position.z);
     spot.target.position.set(0, 0, 0);
     spot.target.updateMatrixWorld();
+    const hasDiffusion = on && optics.diffusionFactor > 0 && optics.diffusionSize > 0;
+    diffusion.visible = hasDiffusion;
+    diffusion.intensity = hasDiffusion
+      ? LOOK.diffusionPanelIntensity * (lamp.intensity / 100) * optics.diffusionFactor
+      : 0;
+    diffusion.width = hasDiffusion ? optics.diffusionSize : 1;
+    diffusion.height = hasDiffusion ? optics.diffusionSize : 1;
+    diffusion.color.setHex(colorHex);
+    diffusion.position.copy(spot.position);
+    diffusion.lookAt(0, 0, 0);
   }
 
   private updateCamera(): void {
@@ -1019,6 +1129,7 @@ export class StudioScene {
     this.disposeBackdropMesh();
     this.disposeSurfaceMesh();
     this.scene.remove(this.envGroup, this.envBounceSurface, this.envBounceBackdrop);
+    this.scene.remove(this.diffusionPrimary, this.diffusionSecond, this.diffusionThird);
     this.envBounceSurface.intensity = 0;
     this.envBounceBackdrop.intensity = 0;
     this.envBounceSurface.visible = false;
@@ -1036,6 +1147,8 @@ export class StudioScene {
       mesh.material.dispose();
     }
     this.plaster.dispose();
+    this.scene.environment = null;
+    this.environmentTarget.dispose();
     this.renderer.dispose();
   }
 }

@@ -398,8 +398,8 @@ describe('миграция старых снимков в версию 6', () =>
   const migratedV4 = {
     ...v4,
     version: 6,
-    primaryLight: { ...v4.primaryLight, type: 'window', modifier: 'none' },
-    secondLight: { ...v4.secondLight, type: 'window', modifier: 'none' },
+    primaryLight: { ...v4.primaryLight, type: 'sun', modifier: 'none' },
+    secondLight: { ...v4.secondLight, type: 'sun', modifier: 'none' },
     thirdLight: null,
     backdrop: null,
     surface: null,
@@ -416,8 +416,8 @@ describe('миграция старых снимков в версию 6', () =>
     storage.data.set('studio-sveta.scene.v1', JSON.stringify(v4));
     const loaded = loadSceneState(storage);
     expect(loaded).toEqual(migratedV4);
-    expect(loaded.primaryLight).toEqual({ enabled: false, intensity: 85, color: 'warm', type: 'window', modifier: 'none' });
-    expect(loaded.secondLight).toEqual({ ...v4.secondLight, type: 'window', modifier: 'none' });
+    expect(loaded.primaryLight).toEqual({ enabled: false, intensity: 85, color: 'warm', type: 'sun', modifier: 'none' });
+    expect(loaded.secondLight).toEqual({ ...v4.secondLight, type: 'sun', modifier: 'none' });
     expect(loaded.thirdLight).toBeNull();
     expect(loaded.backdrop).toBeNull();
     expect(loaded.surface).toBeNull();
@@ -440,7 +440,7 @@ describe('миграция старых снимков в версию 6', () =>
   });
 
   it('прежние идентификаторы моделей в v4 по-прежнему нормализуются при миграции', () => {
-    for (const legacy of ['aphrodite', 'faustina', 'model_woman']) {
+    for (const legacy of ['aphrodite', 'faustina', 'model_woman', 'female_plaster']) {
       const migrated = parseSceneState(JSON.stringify({ ...v4, subject: legacy }));
       expect(migrated).toEqual({ ...migratedV4, subject: 'female_anatomy' });
     }
@@ -466,7 +466,7 @@ describe('миграция старых снимков в версию 6', () =>
     };
     const v1 = parseSceneState(JSON.stringify({ version: 1, ...base }));
     expect(v1).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'head_structure', panX: 0, panY: 0 });
-    expect(v1?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
+    expect(v1?.primaryLight).toMatchObject({ type: 'sun', modifier: 'softbox' });
     const v2 = parseSceneState(
       JSON.stringify({
         version: 2,
@@ -478,7 +478,7 @@ describe('миграция старых снимков в версию 6', () =>
       }),
     );
     expect(v2).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'head_structure', panX: 0.2 });
-    expect(v2?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
+    expect(v2?.primaryLight).toMatchObject({ type: 'sun', modifier: 'none' });
     const v3 = parseSceneState(
       JSON.stringify({
         version: 3,
@@ -491,7 +491,7 @@ describe('миграция старых снимков в версию 6', () =>
       }),
     );
     expect(v3).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'head_structure' });
-    expect(v3?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
+    expect(v3?.primaryLight).toMatchObject({ type: 'sun', modifier: 'none' });
     expect(v3 && 'hairVisible' in v3).toBe(false);
   });
 });

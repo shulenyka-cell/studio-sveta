@@ -31,27 +31,89 @@ export const FRAME = {
   bottomGap: 24,
   bottomNarrowHeight: 376,
   narrowMaxWidth: 639,
+  /**
+   * Телефон: портрет до 480 px шириной; альбом — короткий экран (высота до
+   * 500 px), достаточно широкий для телефона (соотношение сторон ≥ 1.6), но
+   * не шире 960 px — 1180×430 и 1920×500 остаются настольными окнами.
+   */
+  phoneMaxWidth: 480,
+  phoneShortHeight: 500,
+  phoneLandscapeMaxWidth: 960,
+  phoneLandscapeMinAspect: 1.6,
+  /** Предел высоты нижней панели телефона и ширина боковой колонки телефона. */
+  bottomPhoneHeight: 340,
+  /**
+   * Какую долю высоты (за вычетом нижнего отступа и зазора) занимает нижняя
+   * панель телефона. 0.45 не проходит проверку короткого экрана 320×568 при
+   * reserveTop = 120: низ силуэта оказывается в 13.7 px над панелью (< 16).
+   * При 0.38 зазор 16.6 px, а высота над панелью остаётся ≥ 40%.
+   */
+  phoneShortPanelShare: 0.38,
+  sidePhonePanelWidth: 300,
   /** Доля свободной области, на которую можно сдвинуть кадр при максимальном приближении. */
   panRange: 0.5,
 } as const;
+
+/**
+ * Самая низкая опора моделей линейки в системе pivot (Давид, −4.39). Нижняя
+ * граница силуэта в кадре: height/2 − (SILHOUETTE_BOTTOM − cameraY) × pxPerUnit.
+ * По ней main.ts ограничивает высоту панели «Сцена», а тесты — зазор кадра.
+ */
+export const SILHOUETTE_BOTTOM = -4.39;
 
 export type LayoutMode = 'side' | 'bottom';
 
 export interface LayoutInfo {
   mode: LayoutMode;
   narrow: boolean;
+  /** Телефонный уровень: включаются компактные правила интерфейса. */
+  phone: boolean;
   /** Сколько CSS-пикселей справа занято будущей панелью вместе с отступами. */
   reserveRight: number;
   /** Сколько CSS-пикселей снизу занято будущей панелью вместе с отступами. */
   reserveBottom: number;
 }
 
-/** Панель справа на широком альбомном экране, иначе снизу. */
+/** Панель справа на широком альбомном экране или телефоне в альбоме, иначе снизу. */
 export function layoutInfo(width: number, height: number): LayoutInfo {
+  // Телефон в альбомной ориентации: короткий экран с соотношением сторон
+  // заметно шире 4:3. Предел по ширине не даёт захватить 1180×430 и 1920×500,
+  // минимальное соотношение сторон — окна 640×480 и 700×500 (остаются снизу).
+  const phoneLandscape =
+    height <= FRAME.phoneShortHeight &&
+    width > height &&
+    width <= FRAME.phoneLandscapeMaxWidth &&
+    width >= height * FRAME.phoneLandscapeMinAspect;
+  if (phoneLandscape) {
+    return {
+      mode: 'side',
+      narrow: false,
+      phone: true,
+      reserveRight: FRAME.sidePhonePanelWidth + FRAME.sideInset + FRAME.sideGap,
+      reserveBottom: 0,
+    };
+  }
+  // Телефон в портрете: компактная нижняя раскладка. narrow остаётся true —
+  // на нём держатся правила сеток, карточек и подсказок для узких окон.
+  if (width <= FRAME.phoneMaxWidth && width < height) {
+    const free = Math.max(0, height - FRAME.bottomInset - FRAME.bottomGap);
+    const panelHeight = Math.min(
+      FRAME.bottomPhoneHeight,
+      Math.floor(free * FRAME.phoneShortPanelShare),
+    );
+    return {
+      mode: 'bottom',
+      narrow: true,
+      phone: true,
+      reserveRight: 0,
+      reserveBottom: panelHeight + FRAME.bottomInset + FRAME.bottomGap,
+    };
+  }
   if (width >= FRAME.sideMinWidth && width > height) {
     return {
       mode: 'side',
       narrow: false,
+      phone: false,
       reserveRight: FRAME.sidePanelWidth + FRAME.sideInset + FRAME.sideGap,
       reserveBottom: 0,
     };
@@ -61,6 +123,7 @@ export function layoutInfo(width: number, height: number): LayoutInfo {
   return {
     mode: 'bottom',
     narrow,
+    phone: false,
     reserveRight: 0,
     reserveBottom: panelHeight + FRAME.bottomInset + FRAME.bottomGap,
   };

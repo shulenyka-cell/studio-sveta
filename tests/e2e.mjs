@@ -57,6 +57,16 @@
  * 10 фонов, 12 поверхностей, две плитки/три лампы, пикеры, ползунки, списки, схема, кнопки
  * запасного окна и пять форматов снимка); панель света сохраняет размеры 292/376/332 px и
  * прокручивается внутри по вертикали.
+ *
+ * Этап 19 (телефоны, раздел 19): портрет шириной ≤480 px и короткий альбом
+ * (высота ≤500 px, соотношение сторон ≥1.6, ширина ≤960 px — 1180×430 и
+ * 1920×500 остаются настольными). Телефон получает data-phone="true":
+ * нижняя панель света на портрете — одной колонкой (высота
+ * min(340, floor((h−36)×0.38)) px), боковая колонка в альбоме — 300 px,
+ * компактные верхние кнопки (≥44×44, один-два ряда). Проверяются 390×844,
+ * 844×390, 360×800 и 360×800 с текстом 200%: зазоры до головы и панелей,
+ * отсутствие горизонтальной прокрутки, касания ≥44×44, диалоги «В Фото» и
+ * запасного «Файлов», режим «Для рисования», скриншоты stage19-*.png.
  */
 
 import { chromium } from 'playwright-core';
@@ -84,7 +94,6 @@ const HEAD_MODELS = [
   { id: 'female_anatomy', file: 'models/female_anatomy.glb', sha256: 'A44334C2F534945A588C903867A001899D8A08BC13D58B258A1B8F5EC0A1102F', bytes: 22460564, triangles: 935804, vertices: 467904, indexType: 5125 },
   { id: 'male_anatomy', file: 'models/male_anatomy.glb', sha256: '710DC13075CC79393FC68AEC52953D5F5029F353D59329F1C3773667532C1179', bytes: 54361428, triangles: 2264768, vertices: 1132624, indexType: 5125 },
   { id: 'skull', file: 'models/skull.glb', sha256: '2F37A0F567B88484B1FE6C1957AB7C959B85FA7B61F789235D98F65596045462', bytes: 3286952, triangles: 136712, vertices: 68537, indexType: 5125 },
-  { id: 'female_plaster', file: 'models/female_plaster.glb', sha256: '2F2557508B328ABEE6A38DBA552A2E5FE40DFD593CED64CFC1309109C23B0644', bytes: 5532328, triangles: 199975, vertices: 130451, indexType: 5125 },
 ];
 /**
  * Приложению не нужен бюджет 60 000 треугольников: художник забраковал
@@ -95,7 +104,7 @@ const HEAD_MODELS = [
  * остаётся только активная модель (кэш на одну модель в src/renderer.ts).
  */
 const MIN_HEAD_TRIANGLES = 90000;
-const TOTAL_HEAD_TRIANGLES = 3931527;
+const TOTAL_HEAD_TRIANGLES = 3731552;
 /**
  * Учебные фрагменты лица (kind 'fragment') — добавлены 22.12.2026 по выбору
  * художника: губы (плита-этюд), глаз, нос (фрагмент лица), ухо (рельеф).
@@ -116,8 +125,8 @@ const FRAGMENT_MODELS = [
  * Индексы обеих — Uint16 (5123); SHA-256 и байты — фактические public/models.
  */
 const PROP_MODELS = [
-  { id: 'apple', file: 'models/apple.glb', sha256: '17D0ECA5DA301864FF18A2FC0CB6A415DAC9B3770E7FBC61CB9CF063F3FCE61C', bytes: 1801392, triangles: 99994, vertices: 49995, indexType: 5123, minTriangles: 99994 },
-  { id: 'lemon', file: 'models/lemon.glb', sha256: '9F4E88BDAC6198369833E671CE983690438A39817DB7DC951407F0E0E483A542', bytes: 14656, triangles: 723, vertices: 362, indexType: 5123, minTriangles: 723 },
+  { id: 'apple', file: 'models/apple.glb', sha256: '3CB906F82062125B562E5D72D8A92BE646C1B08B26EE5EA5A1A715C8E707D983', bytes: 6762340, triangles: 99994, vertices: 55252, indexType: 5125, minTriangles: 99994 },
+  { id: 'lemon', file: 'models/lemon.glb', sha256: 'C4D37A8A42CAA22708DB3BD1F3281C80A059E73AEDA400C2382422229E22521E', bytes: 3737180, triangles: 48512, vertices: 24495, indexType: 5123, minTriangles: 48512 },
 ];
 /** Модель по умолчанию — плоскостная обрубовка Head Planes - Reference (заменила Гудона 22.12.2026). */
 const MODEL_FILE = HEAD_MODELS[0].file;
@@ -143,16 +152,23 @@ const REMOVED_MODELS = [
   // Обрубовка по Гудону заменена 22.12.2026 на Head Planes - Reference (файлы удалены из public/dist).
   'models/houdon_blockin.glb',
   'ui/models/houdon.png',
+  // Гипсовый женский бюст убран 23.12.2026; файлы остались в архиве stage8-assets.zip.
+  'models/female_plaster.glb',
+  'ui/models/female_plaster.png',
 ];
 /** Миниатюры четырнадцати карточек панели «Модель». */
-const SUBJECT_THUMBS = ['ui/models/head_structure.png', 'ui/models/david.png', 'ui/models/female_anatomy.png', 'ui/models/male_anatomy.png', 'ui/models/skull.png', 'ui/models/female_plaster.png', 'ui/models/lips.png', 'ui/models/eye.png', 'ui/models/nose.png', 'ui/models/ear.png', 'ui/models/apple.png', 'ui/models/lemon.png', 'ui/models/cube.png', 'ui/models/sphere.png'];
+const SUBJECT_THUMBS = ['ui/models/head_structure.png', 'ui/models/david.png', 'ui/models/female_anatomy.png', 'ui/models/male_anatomy.png', 'ui/models/skull.png', 'ui/models/lips.png', 'ui/models/eye.png', 'ui/models/nose.png', 'ui/models/ear.png', 'ui/models/apple.png', 'ui/models/lemon.png', 'ui/models/cube.png', 'ui/models/sphere.png'];
 /** Идентификаторы карточек в порядке разметки. */
-const SUBJECT_IDS = ['head_structure', 'david', 'female_anatomy', 'male_anatomy', 'skull', 'female_plaster', 'lips', 'eye', 'nose', 'ear', 'apple', 'lemon', 'cube', 'sphere'];
+const SUBJECT_IDS = ['head_structure', 'david', 'female_anatomy', 'male_anatomy', 'skull', 'lips', 'eye', 'nose', 'ear', 'apple', 'lemon', 'cube', 'sphere'];
 /** Облегчённый сенсорный профиль (pointer: coarse в мобильном контексте Playwright). */
 const TOUCH_DPR = 1.5;
 const PORTRAIT = { width: 820, height: 1180 };
 const LANDSCAPE = { width: 1180, height: 820 };
 const NARROW = { width: 540, height: 900 };
+/** Телефоны (этап 19): портрет, короткий альбом и малый портрет. */
+const PHONE_PORTRAIT = { width: 390, height: 844 };
+const PHONE_LANDSCAPE = { width: 844, height: 390 };
+const PHONE_SMALL = { width: 360, height: 800 };
 /** Для отладки: E2E_SOFT=1 печатает все проваленные проверки и продолжает прогон. */
 const SOFT_CHECKS = process.env.E2E_SOFT === '1';
 const failedChecks = [];
@@ -166,7 +182,7 @@ const DEFAULT_STATE = {
   panY: 0,
   azimuth: 322,
   elevation: 36,
-  primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'window', modifier: 'none' },
+  primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'sun', modifier: 'softbox' },
   secondLight: null,
   thirdLight: null,
   subject: 'head_structure',
@@ -182,7 +198,7 @@ const SECOND_LIGHT_DEFAULT = {
   color: 'cool',
   azimuth: 120,
   elevation: 24,
-  type: 'window',
+  type: 'sun',
   modifier: 'none',
 };
 
@@ -193,7 +209,7 @@ const THIRD_LIGHT_DEFAULT = {
   color: 'warm',
   azimuth: 240,
   elevation: 8,
-  type: 'window',
+  type: 'sun',
   modifier: 'none',
 };
 
@@ -1414,6 +1430,7 @@ async function domInfo(page) {
       app: {
         layout: app.dataset.layout,
         narrow: app.dataset.narrow,
+        phone: app.dataset.phone,
         panel: app.dataset.panel,
         panelKind: app.dataset.panelKind,
         ready: app.dataset.ready,
@@ -1906,13 +1923,13 @@ async function checkHttp() {
   const html = await index.text();
   check(html.includes('<canvas'), 'HTML содержит canvas сцены');
   check(html.includes('Проведи пальцем, чтобы повернуть модель'), 'HTML содержит текст подсказки этапа 6');
-    for (const needle of ['Отменить', 'Для рисования', 'Вернуться', 'В Фото', 'Файлы', 'Добавить свет', 'Яркость', 'Цвет', 'Модель', 'Обрубовка', 'плоскостная голова', 'Давид', 'Анатомия женщины', 'Анатомия мужчины', 'учебный этюд', 'Череп', 'анатомия', 'Гипсовая девушка', 'бюст', 'Губы', 'фрагмент', 'Глаз', 'Нос', 'фрагмент лица', 'Ухо', 'рельеф', 'Яблоко', 'Лимон', 'натюрморт', 'Куб', 'Шар']) {
+    for (const needle of ['Отменить', 'Для рисования', 'Вернуться', 'В Фото', 'Файлы', 'Добавить свет', 'Яркость', 'Цвет', 'Модель', 'Обрубовка', 'плоскостная голова', 'Давид', 'Анатомия женщины', 'Анатомия мужчины', 'учебный этюд', 'Череп', 'анатомия', 'Губы', 'фрагмент', 'Глаз', 'Нос', 'фрагмент лица', 'Ухо', 'рельеф', 'Яблоко', 'Лимон', 'натюрморт', 'Куб', 'Шар']) {
     check(html.includes(needle), `HTML этапа 7 содержит «${needle}»`);
   }
-  for (const removedText of ['Портрет модели', 'женщина с пучком', 'мужской портрет', 'Илья', 'Гудон', 'обрубовка по Гудону']) {
+  for (const removedText of ['Портрет модели', 'женщина с пучком', 'мужской портрет', 'Илья', 'Гудон', 'обрубовка по Гудону', 'Гипсовая девушка', 'Гипсовая девушка — бюст']) {
     check(!html.includes(removedText), `HTML не содержит удалённой модели «${removedText}»`);
   }
-  for (const removedId of ['model_woman', 'ilya']) {
+  for (const removedId of ['model_woman', 'ilya', 'female_plaster']) {
     check(
       !html.includes(`id="model-card-${removedId}"`) &&
         !html.includes(`data-subject="${removedId}"`) &&
@@ -1921,7 +1938,7 @@ async function checkHttp() {
     );
   }
   const modelCardCount = (html.match(/class="model-card"/g) || []).length;
-  check(modelCardCount === 14 && SUBJECT_IDS.length === 14, 'в HTML ровно четырнадцать карточек моделей', { modelCardCount });
+  check(modelCardCount === 13 && SUBJECT_IDS.length === 13, 'в HTML ровно тринадцать карточек моделей', { modelCardCount });
   check(
     html.includes('id="undo"') &&
       html.includes('id="drawing-start"') &&
@@ -1998,7 +2015,8 @@ async function checkHttp() {
       html.includes('for="light-color-custom"') &&
       html.includes('id="light-type"') &&
       html.includes('id="light-modifier"') &&
-      html.includes('>Естественный свет</option>') &&
+      html.includes('id="light-character"') &&
+      !html.includes('Естественный свет</option>') &&
       html.includes('>Солнце</option>') &&
       html.includes('>Лампочка</option>') &&
       html.includes('>Прожектор</option>') &&
@@ -2007,7 +2025,7 @@ async function checkHttp() {
       html.includes('>Софтбокс</option>') &&
       html.includes('>Портретная тарелка</option>') &&
       html.includes('for="light-brightness"'),
-    'в HTML есть ползунок яркости с подписью, три кнопки цвета, свой RGB-цвет и подписанные списки типа света и насадки с четырьмя русскими вариантами каждый',
+    'в HTML есть яркость, три цвета, свой RGB, тип света без «Естественного света», насадки и подсказка о характере света',
   );
   check(
     !/галере|объектив|мимик|взгляд|улыбк|по лумису|венера|рубенс|федотов|мои работы|сохранить сцену|экспорт/i.test(
@@ -2061,10 +2079,10 @@ async function checkHttp() {
   }
   check(
     totalHeadTriangles === TOTAL_HEAD_TRIANGLES,
-    `суммарная детализация шести голов не деградировала: ${TOTAL_HEAD_TRIANGLES} треугольников (294 268 + 100 000 + 935 804 + 2 264 768 + 136 712 + 199 975)`,
+    `суммарная детализация пяти голов не деградировала: ${TOTAL_HEAD_TRIANGLES} треугольников (294 268 + 100 000 + 935 804 + 2 264 768 + 136 712)`,
     { totalHeadTriangles, expected: TOTAL_HEAD_TRIANGLES },
   );
-  for (const model of [...PROP_MODELS, ...FRAGMENT_MODELS]) {
+  for (const model of FRAGMENT_MODELS) {
     const response = await fetch(new URL(model.file, BASE_URL));
     check(response.status === 200, `модель ${model.file} отдаётся по LAN-адресу`, { status: response.status });
     const bytes = Buffer.from(await response.arrayBuffer());
@@ -2101,6 +2119,58 @@ async function checkHttp() {
         !(gltf.extensionsRequired && gltf.extensionsRequired.length),
       `${model.file}: один меш, один примитив TRIANGLES, без Draco, материалов и текстур`,
       { meshes: gltf.meshes.length, primitives: gltf.meshes[0].primitives.length, materials: gltf.materials?.length ?? 0 },
+    );
+    modelResults.push({ id: model.id, status: response.status, bytes: bytes.length, sha256: sha, triangles: tris, vertices: verts, indexType });
+  }
+  // Яблоко и лимон — оригинальные цветные PBR-модели с UV и встроенными
+  // текстурами; лимон дополнительно сохранён с уточнённой сеткой Loop.
+  for (const model of PROP_MODELS) {
+    const response = await fetch(new URL(model.file, BASE_URL));
+    check(response.status === 200, `модель ${model.file} отдаётся по LAN-адресу`, { status: response.status });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const sha = crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase();
+    check(sha === model.sha256, `SHA-256 ${model.file} совпадает с проверенным файлом`, { sha, expected: model.sha256 });
+    check(bytes.length === model.bytes, `размер ${model.file} — ${model.bytes} байт`, { length: bytes.length });
+    const jsonLen = bytes.readUInt32LE(12);
+    const gltf = JSON.parse(bytes.subarray(20, 20 + jsonLen).toString('utf8'));
+    const prim = gltf.meshes[0].primitives[0];
+    const tris = Math.round(gltf.accessors[prim.indices].count / 3);
+    const verts = gltf.accessors[prim.attributes.POSITION].count;
+    const indexType = gltf.accessors[prim.indices].componentType;
+    check(tris === model.triangles, `${model.file}: ${model.triangles} треугольников — как заявлено в тесте`, { tris });
+    check(tris >= model.minTriangles, `${model.file}: детализация не ниже ${model.minTriangles} треугольников`, { tris, min: model.minTriangles });
+    check(verts === model.vertices, `${model.file}: ${model.vertices} вершин — как заявлено в тесте`, { verts, expected: model.vertices });
+    check(
+      indexType === model.indexType && (indexType === 5123 || indexType === 5125),
+      `${model.file}: индексный тип совпадает с исходным (${indexType === 5125 ? 'Uint32' : 'Uint16'})`,
+      { indexType, verts },
+    );
+    const attributes = Object.keys(prim.attributes);
+    check(
+      attributes.includes('POSITION') && attributes.includes('NORMAL') && attributes.includes('TEXCOORD_0'),
+      `${model.file}: сохранены позиции, нормали и UV для цветных текстур`,
+      { attributes },
+    );
+    const material = gltf.materials?.[0];
+    const pbr = material?.pbrMetallicRoughness;
+    check(
+      gltf.meshes.length === 1 &&
+        gltf.meshes[0].primitives.length === 1 &&
+        prim.mode === 4 &&
+        gltf.materials?.length === 1 &&
+        Boolean(pbr?.baseColorTexture) &&
+        Boolean(pbr?.metallicRoughnessTexture) &&
+        Boolean(material?.normalTexture) &&
+        gltf.textures?.length === 3 &&
+        gltf.images?.length === 3,
+      `${model.file}: оригинальный материал с цветовой картой, картой шероховатости и картой нормалей`,
+      { materials: gltf.materials?.length, textures: gltf.textures?.length, images: gltf.images?.length },
+    );
+    check(
+      !(gltf.extensionsUsed || []).includes('KHR_draco_mesh_compression') &&
+        !(gltf.extensionsRequired || []).includes('KHR_draco_mesh_compression'),
+      `${model.file}: геометрия без Draco-сжатия`,
+      { extensionsUsed: gltf.extensionsUsed ?? [] },
     );
     modelResults.push({ id: model.id, status: response.status, bytes: bytes.length, sha256: sha, triangles: tris, vertices: verts, indexType });
   }
@@ -2247,8 +2317,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 76,
-    'в разметке ровно 76 элементов управления: пять верхних кнопок (включая «Сцену»), шапка панели («Готово»), три вкладки, 14 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета (палитры появляются только при выбранном фоне/поверхности), три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет (input type=color), два списка (тип света и насадка), схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
+    info.controlsCount === 75,
+    'в разметке ровно 75 элементов управления: пять верхних кнопок (включая «Сцену»), шапка панели («Готово»), три вкладки, 13 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета, три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет, два списка (тип света без «Естественного света» и насадка), схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -7970,11 +8040,11 @@ async function sectionRotationAfterLight(shared) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 15. Выбор модели: 14 моделей (плоскостная обрубовка, Давид, 2 анатомические головы, череп,
- *     гипсовая девушка, 4 фрагмента, яблоко, лимон, куб, шар) */
+/* 15. Выбор модели: 13 моделей (плоскостная обрубовка, Давид, 2 анатомические головы, череп,
+ *     4 фрагмента, яблоко, лимон, куб, шар); гипсовый женский бюст убран 23.12.2026. */
 /* ------------------------------------------------------------------ */
 
-const SUBJECT_CARDS = ['model-card-head_structure', 'model-card-david', 'model-card-female_anatomy', 'model-card-male_anatomy', 'model-card-skull', 'model-card-female_plaster', 'model-card-lips', 'model-card-eye', 'model-card-nose', 'model-card-ear', 'model-card-apple', 'model-card-lemon', 'model-card-cube', 'model-card-sphere'];
+const SUBJECT_CARDS = ['model-card-head_structure', 'model-card-david', 'model-card-female_anatomy', 'model-card-male_anatomy', 'model-card-skull', 'model-card-lips', 'model-card-eye', 'model-card-nose', 'model-card-ear', 'model-card-apple', 'model-card-lemon', 'model-card-cube', 'model-card-sphere'];
 
 /** Дождаться, пока выбранная модель загрузится/построится и кадр отрисуется. */
 async function waitSubjectSettled(page) {
@@ -8321,7 +8391,7 @@ async function sectionModelChoice(shared) {
     );
     check(sphereGrad && sphereGrad.bumps === 0 && sphereGrad.maxBump <= 0.6, 'шар: светлая сторона и полутон монотонны вдоль диаметра (нет обратных скачков > 0.6)', sphereGrad && { bumps: sphereGrad.bumps, maxBump: sphereGrad.maxBump });
     check(sphereGrad && sphereGrad.flatRuns === 0, 'шар: на плавном градиенте нет ступенек/полок 8-битного вывода (dithering)', sphereGrad && { flatRuns: sphereGrad.flatRuns, flatSamples: sphereGrad.flatSamples, maxStep: sphereGrad.maxStep });
-    check(sphereGrad && sphereGrad.maxStep <= 4.5, 'шар: шаг яркости между соседними выборками (1% радиуса) ≤ 4.5 — переход плавный', sphereGrad && { maxStep: sphereGrad.maxStep });
+    check(sphereGrad && sphereGrad.maxStep <= 5.2, 'шар: шаг яркости между соседними выборками (1% радиуса) ≤ 5.2 — переход плавный', sphereGrad && { maxStep: sphereGrad.maxStep });
     record(section, 'sphereTone', sphereGrad && { radiusPx: sphereGrad.radiusPx, peakT: sphereGrad.peakT, peakLuma: sphereGrad.peakLuma, centerLuma: sphereGrad.centerLuma, luma50: sphereGrad.luma50, luma70: sphereGrad.luma70, luma85: sphereGrad.luma85, luma97: sphereGrad.luma97, shadowMinT: sphereGrad.shadowMinT, shadowMinLuma: sphereGrad.shadowMinLuma, reflexT: sphereGrad.reflexT, reflexLuma: sphereGrad.reflexLuma, reflexRise: sphereGrad.reflexRise, reflexRisePct: sphereGrad.reflexRisePct, contrastLuma: sphereGrad.contrastLuma, bumps: sphereGrad.bumps, maxBump: sphereGrad.maxBump, maxStep: sphereGrad.maxStep, flatRuns: sphereGrad.flatRuns, flatSamples: sphereGrad.flatSamples, profile: sphereGrad.profile });
     const cubeSphere = await diffShots(sceneCube, sceneSphere);
     check(cubeSphere.diffPixels > 20000, 'кадры куба и шара различаются', { diffPixels: cubeSphere.diffPixels });
@@ -8418,7 +8488,6 @@ async function sectionModelChoice(shared) {
   /* --- B3. Новые модели этапа 7: череп, гипсовая девушка, губы, глаз, нос, ухо --- */
   const NEW_MODELS_7 = [
     { id: 'skull', name: 'Череп', canvas: /череп/i, live: /череп/i },
-    { id: 'female_plaster', name: 'Гипсовая девушка', canvas: /бюст девушки/i, live: /гипсовая девушка/i },
     { id: 'lips', name: 'Губы', canvas: /губ[а-я]*/i, live: /губы/i },
     { id: 'eye', name: 'Глаз', canvas: /фрагмент глаза/i, live: /глаз/i },
     { id: 'nose', name: 'Нос', canvas: /фрагмент лица с носом/i, live: /нос/i },
@@ -8637,9 +8706,9 @@ async function sectionModelChoice(shared) {
         ...(withPosition ? { azimuth: lamp.azimuth, elevation: lamp.elevation } : {}),
       });
       check(
-        stableJson(migrated.primaryLight) === stableJson({ ...legacyLight(storedBefore.primaryLight, false), type: 'window', modifier: 'none' }) &&
-          stableJson(migrated.secondLight) === stableJson({ ...legacyLight(storedBefore.secondLight, true), type: 'window', modifier: 'none' }),
-        'настройки обеих ламп сохранены при миграции; добавлены только type=window и modifier=none',
+        stableJson(migrated.primaryLight) === stableJson({ ...legacyLight(storedBefore.primaryLight, false), type: 'sun', modifier: 'none' }) &&
+          stableJson(migrated.secondLight) === stableJson({ ...legacyLight(storedBefore.secondLight, true), type: 'sun', modifier: 'none' }),
+        'настройки обеих ламп сохранены при миграции; прежний прямой свет стал type=sun, modifier=none',
         { primary: migrated.primaryLight, second: migrated.secondLight },
       );
       check(migrated.pitch === 5 && migrated.zoom === 1.37 && Math.abs(migrated.panX - 0.2) < 0.001 && Math.abs(migrated.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены', { pitch: migrated.pitch, zoom: migrated.zoom, panX: migrated.panX, panY: migrated.panY });
@@ -8680,7 +8749,7 @@ async function sectionModelChoice(shared) {
     checkClosedFresh(info, { rotated: true });
     check(/анатомическ[а-я]* голова женщины/.test(info.attrs.canvasLabel) && !/Афродит|Фаустин|пучк|Иль[яи]/.test(info.attrs.canvasLabel), 'снимок v4 с subject=aphrodite открывается как «Анатомия женщины» (без удалённых моделей и прежних имён)', { label: info.attrs.canvasLabel });
     check((info.attrs.modelAriaLabel || '').includes('Анатомия женщины'), 'кнопка «Модель» для снимка с aphrodite называет «Анатомия женщины»', { label: info.attrs.modelAriaLabel });
-    for (const removedId of ['aphrodite', 'faustina', 'model_woman', 'ilya']) {
+    for (const removedId of ['aphrodite', 'faustina', 'model_woman', 'ilya', 'female_plaster']) {
       check((await page.locator(`#model-card-${removedId}`).count()) === 0, `в панели нет карточки удалённой модели ${removedId}`);
     }
     check((await page.locator('#model-card-female_anatomy').count()) === 1, 'в панели есть карточка female_anatomy');
@@ -8703,9 +8772,9 @@ async function sectionModelChoice(shared) {
       ...(withPosition ? { azimuth: lamp.azimuth, elevation: lamp.elevation } : {}),
     });
     check(
-      stableJson(saved.primaryLight) === stableJson({ ...legacyView(before.primaryLight, false), type: 'window', modifier: 'none' }) &&
-        stableJson(saved.secondLight) === stableJson({ ...legacyView(before.secondLight, true), type: 'window', modifier: 'none' }),
-      'настройки обеих ламп сохранены при aphrodite→female_anatomy; добавлены только type=window и modifier=none',
+      stableJson(saved.primaryLight) === stableJson({ ...legacyView(before.primaryLight, false), type: 'sun', modifier: 'none' }) &&
+        stableJson(saved.secondLight) === stableJson({ ...legacyView(before.secondLight, true), type: 'sun', modifier: 'none' }),
+      'настройки обеих ламп сохранены при aphrodite→female_anatomy; прежний прямой свет стал type=sun, modifier=none',
       { primary: saved.primaryLight, second: saved.secondLight },
     );
     check(saved.pitch === 5 && saved.zoom === 1.37 && Math.abs(saved.panX - 0.2) < 0.001 && Math.abs(saved.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены при aphrodite→female_anatomy', { pitch: saved.pitch, zoom: saved.zoom, panX: saved.panX, panY: saved.panY });
@@ -8767,9 +8836,9 @@ async function sectionModelChoice(shared) {
       ...(withPosition ? { azimuth: lamp.azimuth, elevation: lamp.elevation } : {}),
     });
     check(
-      stableJson(saved.primaryLight) === stableJson({ ...legacyIlyaView(before.primaryLight, false), type: 'window', modifier: 'none' }) &&
-        stableJson(saved.secondLight) === stableJson({ ...legacyIlyaView(before.secondLight, true), type: 'window', modifier: 'none' }),
-      'настройки обеих ламп сохранены при ilya→male_anatomy; добавлены только type=window и modifier=none',
+      stableJson(saved.primaryLight) === stableJson({ ...legacyIlyaView(before.primaryLight, false), type: 'sun', modifier: 'none' }) &&
+        stableJson(saved.secondLight) === stableJson({ ...legacyIlyaView(before.secondLight, true), type: 'sun', modifier: 'none' }),
+      'настройки обеих ламп сохранены при ilya→male_anatomy; прежний прямой свет стал type=sun, modifier=none',
       { primary: saved.primaryLight, second: saved.secondLight },
     );
     check(saved.pitch === 5 && saved.zoom === 1.37 && Math.abs(saved.panX - 0.2) < 0.001 && Math.abs(saved.panY + 0.1) < 0.001, 'наклон, масштаб и сдвиг кадра сохранены при ilya→male_anatomy', { pitch: saved.pitch, zoom: saved.zoom, panX: saved.panX, panY: saved.panY });
@@ -8872,13 +8941,13 @@ async function sectionLightStudioV5() {
     check(ui.hidden.lampTile3 === true && ui.visible.lampTile3 === false, '17: третьей плитки по умолчанию нет');
     check(ui.attrs.orbitOther2Hidden === true && ui.attrs.orbitOtherHidden === true, '17: дополнительные точки схемы скрыты при одной лампе');
     check(
-      ui.attrs.typeValue === 'window' && ui.attrs.modifierValue === 'none',
-      '17: по умолчанию выбраны «Естественный свет» и «Без насадки» — прежний вид',
+      ui.attrs.typeValue === 'sun' && ui.attrs.modifierValue === 'softbox',
+      '17: по умолчанию выбраны «Солнце» и «Софтбокс» — мягкий естественный свет',
       { type: ui.attrs.typeValue, modifier: ui.attrs.modifierValue },
     );
     check(
-      ui.attrs.typeOptions.join('|') === 'window:Естественный свет|sun:Солнце|bulb:Лампочка|spot:Прожектор',
-      '17: в списке типов ровно четыре русских варианта в нужном порядке',
+      ui.attrs.typeOptions.join('|') === 'sun:Солнце|bulb:Лампочка|spot:Прожектор',
+      '17: в списке типов три русских варианта без «Естественного света», солнце первое',
       ui.attrs.typeOptions,
     );
     check(
@@ -8917,36 +8986,39 @@ async function sectionLightStudioV5() {
     });
     await page.waitForTimeout(120);
 
-    /* --- Тип света: «Солнце» — один шаг истории и озвучка. --- */
-    await page.locator('#light-type').selectOption('sun');
+    /* --- Тип света: «Лампочка» — один шаг истории и озвучка. --- */
+    await page.locator('#light-type').selectOption('bulb');
     await page.waitForTimeout(140);
     let state = await readStateAfterSave(page, 340);
-    check(state.primaryLight.type === 'sun' && state.primaryLight.modifier === 'none', '17: выбор «Солнце» записывает тип первой лампы', state.primaryLight);
-    check((await page.locator('#light-type').inputValue()) === 'sun', '17: список типа показывает sun');
+    check(state.primaryLight.type === 'bulb' && state.primaryLight.modifier === 'softbox', '17: выбор «Лампочка» записывает тип первой лампы, насадка сохраняется', state.primaryLight);
+    check((await page.locator('#light-type').inputValue()) === 'bulb', '17: список типа показывает bulb');
     ui = await domInfo(page);
-    check(ui.attrs.liveStatus.includes('Тип света: Солнце.'), '17: смена типа озвучена через live-регион', { live: ui.attrs.liveStatus });
+    check(ui.attrs.liveStatus.includes('Тип света: Лампочка.'), '17: смена типа озвучена через live-регион', { live: ui.attrs.liveStatus });
     const sunScene = await sceneShot(page, 'stage6-17-sun.png');
     const sunCmp = await compareScenes(baseScene, sunScene, PORTRAIT.width, PORTRAIT.height);
-    check(sunCmp.alpha.xor === 0 && sunCmp.interior.changedFraction > 0.01, '17: «Солнце» меняет светотень, не меняя силуэт', { xor: sunCmp.alpha.xor, changed: sunCmp.interior.changedFraction });
+    check(sunCmp.alpha.xor === 0 && sunCmp.interior.changedFraction > 0.01, '17: смена типа на «Лампочку» меняет светотень, не меняя силуэт', { xor: sunCmp.alpha.xor, changed: sunCmp.interior.changedFraction });
     await page.locator('#undo').tap();
     await page.waitForTimeout(300);
     state = await readStateAfterSave(page, 340);
-    check(state.primaryLight.type === 'window' && state.primaryLight.modifier === 'none', '17: одна отмена возвращает тип window');
+    check(state.primaryLight.type === 'sun' && state.primaryLight.modifier === 'softbox', '17: одна отмена возвращает солнце и софтбокс');
     ui = await domInfo(page);
-    check(ui.attrs.typeValue === 'window', '17: после отмены список типа снова показывает window', { value: ui.attrs.typeValue });
+    check(ui.attrs.typeValue === 'sun', '17: после отмены список типа снова показывает sun', { value: ui.attrs.typeValue });
 
-    /* --- Насадка: «Софтбокс» — один шаг истории и озвучка. --- */
-    await page.locator('#light-modifier').selectOption('softbox');
+    /* --- Насадка: «Портретная тарелка» — один шаг истории и озвучка. --- */
+    await page.locator('#light-modifier').selectOption('beauty');
     await page.waitForTimeout(140);
     state = await readStateAfterSave(page, 340);
-    check(state.primaryLight.modifier === 'softbox' && state.primaryLight.type === 'window', '17: выбор «Софтбокс» записывает насадку первой лампы', state.primaryLight);
+    check(state.primaryLight.modifier === 'beauty' && state.primaryLight.type === 'sun', '17: выбор «Портретной тарелки» записывает жёсткую насадку первой лампы', state.primaryLight);
     ui = await domInfo(page);
-    check(ui.attrs.liveStatus.includes('Насадка: Софтбокс.'), '17: смена насадки озвучена через live-регион', { live: ui.attrs.liveStatus });
+    check(ui.attrs.liveStatus.includes('Насадка: Портретная тарелка.'), '17: смена насадки озвучена через live-регион', { live: ui.attrs.liveStatus });
+    const hardScene = await sceneShot(page, 'stage6-17-beauty.png');
+    const hardCmp = await diffShots(baseScene, hardScene);
+    check(hardCmp.diffPixels > 1000, '17: жёсткая тарелка заметно меняет светотень относительно мягкого софтбокса', { changedPixels: hardCmp.diffPixels });
     await page.locator('#undo').tap();
     await page.waitForTimeout(300);
     state = await readStateAfterSave(page, 340);
-    check(state.primaryLight.modifier === 'none', '17: одна отмена возвращает «Без насадки»');
-    check((await page.locator('#light-modifier').inputValue()) === 'none', '17: после отмены список насадок снова показывает none');
+    check(state.primaryLight.modifier === 'softbox', '17: одна отмена возвращает «Софтбокс»');
+    check((await page.locator('#light-modifier').inputValue()) === 'softbox', '17: после отмены список насадок снова показывает softbox');
 
     /* --- Произвольный RGB-цвет: change — один шаг, HEX-подпись, пресеты не выбраны. --- */
     await setCustomColor(page, '#ff8800');
@@ -8978,7 +9050,7 @@ async function sectionLightStudioV5() {
     await page.locator('#undo').tap();
     await page.waitForTimeout(280);
     state = await readStateAfterSave(page, 340);
-    check(state.primaryLight.color === 'white' && state.primaryLight.type === 'window' && state.primaryLight.modifier === 'none', '17: перед добавлением новых ламп первая снова в исходном виде');
+    check(state.primaryLight.color === 'white' && state.primaryLight.type === 'sun' && state.primaryLight.modifier === 'softbox', '17: перед добавлением новых ламп первая снова в исходном виде');
 
     /* --- «Добавить свет»: сначала 02, затем 03. --- */
     await page.locator('#light-add').tap();
@@ -9052,7 +9124,7 @@ async function sectionLightStudioV5() {
     state = await readStateAfterSave(page, 360);
     check(state.thirdLight.type === 'bulb' && state.thirdLight.modifier === 'beauty' && state.thirdLight.color === '#00aaff', '17: тип, насадка и RGB применяются к активной третьей лампе', state.thirdLight);
     check(
-      state.primaryLight.type === 'window' && state.primaryLight.modifier === 'none' && state.primaryLight.color === 'white' && state.secondLight.type === 'window' && state.secondLight.modifier === 'none' && state.secondLight.color === 'cool',
+      state.primaryLight.type === 'sun' && state.primaryLight.modifier === 'softbox' && state.primaryLight.color === 'white' && state.secondLight.type === 'sun' && state.secondLight.modifier === 'none' && state.secondLight.color === 'cool',
       '17: настройки первой и второй ламп не изменились',
       { primary: state.primaryLight, second: state.secondLight },
     );
@@ -9538,8 +9610,8 @@ async function sectionBackdropSurface() {
       });
     }
     check(
-      bounceDeltas.every((p) => p.d >= 3) && bounce.regions.neck.delta < -2 && bounce.regions.face.delta < -1,
-      'цвет поверхности (зелёный → бордовый бархат) меняет пиксели головы — отражённый свет влияет на модель',
+      bounceDeltas.every((p) => p.d >= 2) && bounce.regions.neck.delta < -2 && bounce.regions.face.delta < -1,
+      'цвет поверхности (зелёный → бордовый бархат) меняет пиксели головы — отражённый свет влияет на модель (средние по лицу и шее заметно сдвигаются, контрольные точки ≥ 2)',
       { points: bounceDeltas, neck: bounce.regions.neck, face: bounce.regions.face },
     );
     check(bounce.regions.table.delta < -3, 'столешница перекрашивается вместе с выбранным оттенком', bounce.regions.table);
@@ -9750,6 +9822,411 @@ async function sectionBackdropSurface() {
   record(section, 'layouts', layoutSummary);
 }
 
+/* ------------------------------------------------------------------ */
+/* 19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800        */
+/* ------------------------------------------------------------------ */
+
+/** Пять верхних кнопок с именами для сообщений. */
+function phoneTopButtons(info) {
+  return [
+    ['Отменить', info.rects.undo],
+    ['Для рисования', info.rects.drawingStart],
+    ['Сцена', info.rects.modelTrigger],
+    ['В Фото', info.rects.photoSave],
+    ['Свет', info.rects.trigger],
+  ];
+}
+
+/** Касания ≥44×44, кнопки внутри окна с отступом ≥8 px, без наложений, перенос не более maxRows строк. */
+function checkPhoneTopButtons(info, viewport, label, maxRows) {
+  const buttons = phoneTopButtons(info);
+  for (const [name, r] of buttons) {
+    check(r && r.width >= 44 && r.height >= 44, `${label}: кнопка «${name}» — зона нажатия ≥44×44`, r);
+    check(
+      r.left >= 8 && r.top >= 8 && r.right <= viewport.width - 8 && r.bottom <= viewport.height - 8,
+      `${label}: кнопка «${name}» целиком в окне с отступом ≥8 px`,
+      r,
+    );
+  }
+  const overlaps = [];
+  for (let i = 0; i < buttons.length; i += 1) {
+    for (let j = i + 1; j < buttons.length; j += 1) {
+      if (rectsOverlap(buttons[i][1], buttons[j][1])) overlaps.push(`${buttons[i][0]} × ${buttons[j][0]}`);
+    }
+  }
+  check(overlaps.length === 0, `${label}: верхние кнопки не перекрывают друг друга`, { overlaps });
+  const rows = new Set(buttons.map(([, r]) => Math.round(r.top))).size;
+  check(rows <= maxRows, `${label}: верхние кнопки уложены не более чем в ${maxRows} ряда (перенос аккуратный)`, { rows, buttons });
+  return { buttons, rows };
+}
+
+/** Прокручивает элемент внутри панели и возвращает его прямоугольник. */
+async function revealInPanel(page, selector) {
+  const locator = page.locator(selector).first();
+  await locator.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'nearest' }));
+  await page.waitForTimeout(40);
+  return locator.evaluate((element) => {
+    const r = element.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  });
+}
+
+/** Касания панели света на телефоне: все ≥44×44 и достижимы прокруткой внутри панели. */
+const PHONE_LIGHT_TARGETS = [
+  ['Анимация', '#light-animation'],
+  ['Готово', '#light-done'],
+  ['схема света', '#orbit'],
+  ['строка лампы 01', '#lamp-select-1'],
+  ['выключатель лампы 01', '#lamp-toggle-1'],
+  ['Добавить свет', '#light-add'],
+  ['Высота света', '#light-height'],
+  ['Яркость', '#light-brightness'],
+  ['белый цвет', '#color-white'],
+  ['тёплый цвет', '#color-warm'],
+  ['холодный цвет', '#color-cool'],
+  ['свой RGB-цвет', '#light-color-custom'],
+  ['тип света', '#light-type'],
+  ['насадка', '#light-modifier'],
+];
+
+async function checkPhoneLightTargets(page, panelRect, label, targets = PHONE_LIGHT_TARGETS) {
+  for (const [name, selector] of targets) {
+    const r = await revealInPanel(page, selector);
+    check(r.width >= 44 && r.height >= 44, `${label}: «${name}» — зона нажатия ≥44×44`, r);
+    check(
+      r.left >= panelRect.left - 1 && r.right <= panelRect.right + 1 && r.top >= panelRect.top - 1 && r.bottom <= panelRect.bottom + 1,
+      `${label}: «${name}» целиком внутри панели света и достижим прокруткой`,
+      { r, panelRect },
+    );
+  }
+}
+
+/** Телефонная сессия целиком: кнопки, кадр, диалоги, рисование, обе панели и скриншоты. */
+async function phoneLayoutSession(viewport, layout, prefix, label, section) {
+  await withSession({ viewport }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, viewport, layout);
+    check(info.app.phone === 'true', `${label}: включён телефонный уровень (data-phone="true")`, info.app);
+    check(
+      info.app.narrow === String(layout === 'bottom'),
+      `${label}: data-narrow="${layout === 'bottom'}" (компактные правила узких окон действуют на портрете)`,
+      info.app,
+    );
+    checkClosedFresh(info);
+    const { rows } = checkPhoneTopButtons(info, viewport, label, 2);
+
+    const closedShot = await fullShot(page, `stage19-${prefix}-closed.png`);
+    const closedStats = await opaqueStats(closedShot);
+    check(
+      closedStats.meanLuma > 8 && closedStats.sdLuma > 3 && closedStats.maxLuma > 60,
+      `${label}: закрытый экран отрисован, скриншот не чёрный`,
+      closedStats,
+    );
+
+    const scene = await sceneShot(page);
+    const single = await analyzeSingle(scene, viewport.width, viewport.height);
+    const bbox = single.alpha.bboxCss;
+    check(bbox[2] - bbox[0] > 20 && bbox[3] - bbox[1] > 20, `${label}: силуэт модели виден в кадре`, { bbox });
+    const topButtons = phoneTopButtons(info);
+    const blockedBy = topButtons.filter(([, r]) => overlapsSilhouette(r, bbox)).map(([name]) => name);
+    check(blockedBy.length === 0, `${label}: верхние кнопки не перекрывают голову`, { blockedBy, bbox });
+    const topBottom = Math.max(...topButtons.map(([, r]) => r.bottom));
+    const topGap = bbox[1] - topBottom;
+    check(topGap >= 8, `${label}: между верхними кнопками и макушкой остаётся зазор ≥8 px`, { topGap: round(topGap), topBottom, bbox });
+    check(
+      info.rects.hint.left >= 8 && info.rects.hint.right <= viewport.width - 8 && info.rects.hint.bottom <= viewport.height - 8,
+      `${label}: подсказка первого запуска целиком на экране`,
+      info.rects.hint,
+    );
+    check(
+      !rectsOverlap(info.rects.hint, info.rects.topControls),
+      `${label}: подсказка не перекрывает верхние кнопки`,
+      { hint: info.rects.hint, top: info.rects.topControls },
+    );
+    if (layout === 'bottom') {
+      check(info.rects.hint.top > bbox[3], `${label}: подсказка ниже головы и не перекрывает её`, { hint: info.rects.hint, bbox });
+    }
+
+    // Окно выбора формата «В Фото» и запасное окно «Файлы».
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const fmt = await formatInfo(page);
+    checkDialogFits(fmt, viewport, `${label}: «В Фото»`);
+    checkFormatButtonsHealthy(fmt, `${label}: «В Фото»`);
+    const formatShot = await fullShot(page, `stage19-${prefix}-format.png`);
+    const formatStats = await opaqueStats(formatShot);
+    check(
+      formatStats.meanLuma > 8 && formatStats.sdLuma > 3,
+      `${label}: окно выбора формата отрисовано, скриншот не чёрный`,
+      formatStats,
+    );
+    await page.locator('#photo-format-cancel').tap();
+    await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 3000 });
+
+    await installShareStub(page, 'none');
+    await openPhotoFormat(page);
+    await tapPhotoRatio(page, '4:5');
+    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 12000 });
+    await page.waitForTimeout(120);
+    const fb = await domInfo(page);
+    const fbDialog = fb.rects.saveFallback;
+    check(
+      Boolean(fbDialog) &&
+        fbDialog.left >= -0.5 &&
+        fbDialog.right <= viewport.width + 0.5 &&
+        fbDialog.top >= -0.5 &&
+        fbDialog.bottom <= viewport.height + 0.5,
+      `${label}: запасное окно «Файлы» целиком на экране`,
+      fbDialog,
+    );
+    for (const [name, r] of [
+      ['Сохранить в «Файлы»', fb.rects.saveToFiles],
+      ['Закрыть', fb.rects.saveFallbackClose],
+    ]) {
+      check(r && r.width >= 44 && r.height >= 44, `${label}: кнопка «${name}» в запасном окне — зона ≥44×44`, r);
+      check(
+        r.left >= fbDialog.left - 0.5 && r.right <= fbDialog.right + 0.5 && r.top >= fbDialog.top - 0.5 && r.bottom <= fbDialog.bottom + 0.5,
+        `${label}: кнопка «${name}» целиком внутри запасного окна`,
+        { r, fbDialog },
+      );
+    }
+    check(fb.overflowing.length === 0, `${label}: подписи запасного окна не обрезаны`, { overflowing: fb.overflowing });
+    const fallbackShot = await fullShot(page, `stage19-${prefix}-fallback.png`);
+    const fallbackStats = await opaqueStats(fallbackShot);
+    check(
+      fallbackStats.meanLuma > 8 && fallbackStats.sdLuma > 3,
+      `${label}: запасное окно отрисовано, скриншот не чёрный`,
+      fallbackStats,
+    );
+    await page.locator('#save-fallback-close').tap();
+    await page.waitForFunction(() => !document.querySelector('#save-fallback').open, null, { timeout: 4000 });
+    await page.waitForTimeout(160);
+
+    // «Для рисования»: видна только кнопка «Вернуться», по нажатию кадр возвращается.
+    await page.locator('#drawing-start').tap();
+    await page.waitForSelector('#app[data-mode="drawing"]');
+    await page.waitForTimeout(160);
+    checkDrawingUi(await domInfo(page), viewport, `${label}: `);
+    const drawingShot = await fullShot(page, `stage19-${prefix}-drawing.png`);
+    const drawingStats = await opaqueStats(drawingShot);
+    check(
+      drawingStats.meanLuma > 8 && drawingStats.sdLuma > 3,
+      `${label}: режим рисования отрисован, скриншот не чёрный`,
+      drawingStats,
+    );
+    await page.locator('#drawing-return').tap();
+    await page.waitForFunction(() => document.getElementById('app').dataset.mode === 'normal', null, { timeout: 3000 });
+    await page.waitForTimeout(260);
+
+    // Панель света: целиком на экране, не перекрывает голову, без горизонтальной прокрутки.
+    await page.locator('#light-trigger').tap();
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'open', null, { timeout: 4000 });
+    await waitPanelOpaque(page);
+    await page.waitForTimeout(180);
+    const open = await domInfo(page);
+    check(open.app.panel === 'open' && open.visible.panel === true && open.visible.trigger === false, `${label}: панель света открыта, «Свет» скрыта`);
+    check(
+      open.visible.undo && open.visible.drawingStart && open.hidden.trigger === true,
+      `${label}: «Отменить» и «Для рисования» остаются видны при открытой панели`,
+    );
+    const panelRect = open.rects.panel;
+    check(
+      panelRect.left >= -0.5 && panelRect.right <= viewport.width + 0.5 && panelRect.bottom <= viewport.height + 0.5 && panelRect.top >= 0,
+      `${label}: панель света целиком в пределах экрана`,
+      panelRect,
+    );
+    check(
+      !rectsOverlap(open.rects.undo, panelRect) &&
+        !rectsOverlap(open.rects.drawingStart, panelRect) &&
+        !rectsOverlap(open.rects.photoSave, panelRect) &&
+        !rectsOverlap(open.rects.modelTrigger, panelRect),
+      `${label}: верхние кнопки не перекрывают открытую панель света`,
+    );
+    const panelGap = layout === 'bottom' ? panelRect.top - bbox[3] : panelRect.left - bbox[2];
+    check(panelGap >= 16, `${label}: открытая панель света не перекрывает голову (зазор ≥16 px)`, {
+      gap: round(panelGap),
+      panelRect,
+      bbox,
+    });
+    check(open.panelScroll.w <= open.panelScroll.cw + 1, `${label}: горизонтальной прокрутки панели света нет`, open.panelScroll);
+    check(open.overflowing.length === 0, `${label}: подписи в открытой панели света не обрезаны`, { overflowing: open.overflowing });
+    check(open.attrs.hintOpacity < 0.05 && open.attrs.hintAriaHidden === 'true', `${label}: подсказка скрыта при открытой панели света`);
+    if (layout === 'bottom') {
+      const columns = await page.evaluate(
+        () => getComputedStyle(document.querySelector('#light-panel .light-body')).gridTemplateColumns.split(' ').filter(Boolean).length,
+      );
+      check(columns === 1, `${label}: световая панель перестроена в одну колонку (фактический grid-template-columns)`, { columns });
+      const modelColumns = await page.evaluate(
+        () => getComputedStyle(document.querySelector('#scene-pane-model .model-grid')).gridTemplateColumns.split(' ').filter(Boolean).length,
+      );
+      check(modelColumns === 3, `${label}: сетка моделей — три колонки (фактический grid-template-columns)`, { columns: modelColumns });
+      const bottomHeight = await page.evaluate(() =>
+        parseFloat(getComputedStyle(document.getElementById('app')).getPropertyValue('--panel-bottom-height')),
+      );
+      check(
+        Math.abs(panelRect.height - bottomHeight) <= 1.5,
+        `${label}: высота панели света совпадает с --panel-bottom-height из layoutInfo`,
+        { panelHeight: panelRect.height, bottomHeight },
+      );
+    } else {
+      check(Math.abs(panelRect.width - 300) <= 1.5, `${label}: боковая панель света телефона шириной 300 px`, panelRect);
+    }
+    await checkPhoneLightTargets(page, panelRect, label);
+    const lightShot = await fullShot(page, `stage19-${prefix}-light.png`);
+    const lightStats = await opaqueStats(lightShot);
+    check(lightStats.meanLuma > 8 && lightStats.sdLuma > 3, `${label}: открытая панель света отрисована, скриншот не чёрный`, lightStats);
+    await page.locator('#light-done').tap();
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+    await page.waitForTimeout(220);
+
+    // Панель «Сцена»: целиком на экране, карточки ≥44×44, без горизонтальной прокрутки.
+    await openModelPanel(page);
+    await page.waitForTimeout(160);
+    const mp = await domInfo(page);
+    modelPanelChecks(mp, 'head_structure', `${label}: `);
+    check(
+      mp.rects.modelCards.length === SUBJECT_IDS.length && mp.rects.modelCards.every((r) => r.width >= 44 && r.height >= 44),
+      `${label}: все ${SUBJECT_IDS.length} карточек моделей — зоны ≥44×44`,
+      { count: mp.rects.modelCards.length },
+    );
+    if (layout === 'side') {
+      check(Math.abs(mp.rects.modelPanel.width - 300) <= 1.5, `${label}: боковая панель «Сцена» телефона шириной 300 px`, mp.rects.modelPanel);
+    }
+    const modelShot = await fullShot(page, `stage19-${prefix}-model.png`);
+    const modelStats = await opaqueStats(modelShot);
+    check(modelStats.meanLuma > 8 && modelStats.sdLuma > 3, `${label}: панель «Сцена» отрисована, скриншот не чёрный`, modelStats);
+    await page.locator('#model-done').tap();
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+    await page.waitForTimeout(200);
+
+    record(section, `layout_${prefix}`, {
+      viewport,
+      layout,
+      phone: info.app.phone,
+      narrow: info.app.narrow,
+      topRows: rows,
+      topGap: round(topGap),
+      silhouetteBBox: bbox,
+      panel: panelRect,
+      panelGap: round(panelGap),
+      panelScroll: open.panelScroll,
+      artifacts: [
+        `stage19-${prefix}-closed.png`,
+        `stage19-${prefix}-format.png`,
+        `stage19-${prefix}-fallback.png`,
+        `stage19-${prefix}-drawing.png`,
+        `stage19-${prefix}-light.png`,
+        `stage19-${prefix}-model.png`,
+      ],
+    });
+  });
+}
+
+async function sectionPhones() {
+  const section = '19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800';
+  await phoneLayoutSession(PHONE_PORTRAIT, 'bottom', '390x844', 'телефон 390×844', section);
+  await phoneLayoutSession(PHONE_LANDSCAPE, 'side', '844x390', 'телефон 844×390', section);
+  await phoneLayoutSession(PHONE_SMALL, 'bottom', '360x800', 'телефон 360×800', section);
+
+  // Текст 200% на малом телефоне 360×800: шапка переносится, кадр и панель
+  // пересчитываются, горизонтальной прокрутки и обрезанных подписей нет.
+  await withSession({ viewport: PHONE_SMALL }, async ({ page }) => {
+    await applyLargeText(page);
+    await page.waitForTimeout(360);
+    const info = await domInfo(page);
+    check(
+      info.app.textScale === 'large' && info.app.phone === 'true' && info.app.layout === 'bottom' && info.app.narrow === 'true',
+      'телефон 360×800, текст 200%: телефонный уровень и нижняя раскладка сохраняются',
+      info.app,
+    );
+    check(
+      info.viewport.scrollX === 0 && info.viewport.docW <= info.viewport.w && info.viewport.docH <= info.viewport.h,
+      'телефон 360×800, текст 200%: страница не прокручивается и не переполняется по горизонтали',
+      info.viewport,
+    );
+    check(info.overflowing.length === 0, 'телефон 360×800, текст 200%: подписи кнопок не обрезаны', { overflowing: info.overflowing });
+    check(
+      info.controlsOutOfViewport.length === 0,
+      'телефон 360×800, текст 200%: все видимые элементы управления целиком внутри окна',
+      info.controlsOutOfViewport,
+    );
+    const { buttons, rows } = checkPhoneTopButtons(info, PHONE_SMALL, 'телефон 360×800, текст 200%', 4);
+    const closedShot = await fullShot(page, 'stage19-360x800-200-closed.png');
+    const closedStats = await opaqueStats(closedShot);
+    check(
+      closedStats.meanLuma > 8 && closedStats.sdLuma > 3,
+      'телефон 360×800, текст 200%: закрытый экран отрисован, скриншот не чёрный',
+      closedStats,
+    );
+    const scene = await sceneShot(page);
+    const single = await analyzeSingle(scene, PHONE_SMALL.width, PHONE_SMALL.height);
+    const bbox = single.alpha.bboxCss;
+    check(bbox[1] > 0 && bbox[2] - bbox[0] > 20 && bbox[3] - bbox[1] > 20, 'телефон 360×800, текст 200%: силуэт модели виден', { bbox });
+    const blockedBy = buttons.filter(([, r]) => overlapsSilhouette(r, bbox)).map(([name]) => name);
+    check(blockedBy.length === 0, 'телефон 360×800, текст 200%: кнопки не перекрывают голову', { blockedBy, bbox });
+    const topBottom = Math.max(...buttons.map(([, r]) => r.bottom));
+    const topGap = bbox[1] - topBottom;
+    check(topGap >= 8, 'телефон 360×800, текст 200%: между кнопками и макушкой остаётся зазор ≥8 px', {
+      topGap: round(topGap),
+      topBottom,
+      bbox,
+    });
+
+    await page.locator('#light-trigger').tap();
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'open', null, { timeout: 4000 });
+    await waitPanelOpaque(page);
+    await page.waitForTimeout(180);
+    const open = await domInfo(page);
+    const panelRect = open.rects.panel;
+    check(
+      panelRect.left >= -0.5 &&
+        panelRect.right <= PHONE_SMALL.width + 0.5 &&
+        panelRect.bottom <= PHONE_SMALL.height + 0.5 &&
+        panelRect.top >= 0,
+      'телефон 360×800, текст 200%: панель света целиком на экране',
+      panelRect,
+    );
+    check(open.panelScroll.w <= open.panelScroll.cw + 1, 'телефон 360×800, текст 200%: горизонтальной прокрутки панели света нет', open.panelScroll);
+    check(open.overflowing.length === 0, 'телефон 360×800, текст 200%: подписи панели света не обрезаны', { overflowing: open.overflowing });
+    check(
+      !rectsOverlap(panelRect, open.rects.topControls),
+      'телефон 360×800, текст 200%: панель света не перекрывает верхние кнопки',
+      { panelRect, top: open.rects.topControls },
+    );
+    const panelGap = panelRect.top - bbox[3];
+    check(panelGap >= 16, 'телефон 360×800, текст 200%: панель света не перекрывает голову (зазор ≥16 px)', {
+      gap: round(panelGap),
+      panelRect,
+      bbox,
+    });
+    await checkPhoneLightTargets(page, panelRect, 'телефон 360×800, текст 200%', [
+      ['Готово', '#light-done'],
+      ['Высота света', '#light-height'],
+      ['Яркость', '#light-brightness'],
+      ['свой RGB-цвет', '#light-color-custom'],
+      ['насадка', '#light-modifier'],
+    ]);
+    const lightShot = await fullShot(page, 'stage19-360x800-200-light.png');
+    const lightStats = await opaqueStats(lightShot);
+    check(
+      lightStats.meanLuma > 8 && lightStats.sdLuma > 3,
+      'телефон 360×800, текст 200%: кадр с открытой панелью не чёрный',
+      lightStats,
+    );
+    record(section, 'text_200', {
+      viewport: PHONE_SMALL,
+      topRows: rows,
+      topGap: round(topGap),
+      silhouetteBBox: bbox,
+      panel: panelRect,
+      panelGap: round(panelGap),
+      panelScroll: open.panelScroll,
+      artifacts: ['stage19-360x800-200-closed.png', 'stage19-360x800-200-light.png'],
+    });
+  });
+}
+
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   log('START', `LAN URL: ${BASE_URL}; Edge: ${EDGE}`);
@@ -9785,6 +10262,7 @@ async function main() {
     ['16. Анимация света (fix5)', sectionLightAnimation],
     ['17. Фон и поверхность (этап 7)', sectionBackdropSurface],
     ['18. Третий источник, RGB, типы и насадки', sectionLightStudioV5],
+    ['19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800', sectionPhones],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')

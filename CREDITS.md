@@ -1,6 +1,58 @@
 # Атрибуция моделей и лицензии
 
-## Текущее состояние — этап 7 «Смена и расширение линейки» (22.12.2026)
+## Этап 20 — цветные яблоко и лимон, убранный гипсовый бюст (23.12.2026)
+
+Актуальная линейка — **13 учебных моделей**: `head_structure`, `david`, `female_anatomy`,
+`male_anatomy`, `skull`, `lips`, `eye`, `nose`, `ear`, `apple`, `lemon`, `cube`, `sphere`.
+Гипсовый женский бюст **`female_plaster`** («Гипсовая девушка — бюст», mjk123,
+«Femal-plaster-head v2», CC BY 4.0) **убран из линейки, интерфейса, `public` и `dist` 23.12.2026
+по просьбе художника**. Авторство, лицензия и прежние контрольные суммы сохранены ниже в
+историческом разделе этапа 7; сам GLB (5 532 328 Б) и миниатюра (24 185 Б) заархивированы,
+старый снимок с `subject: 'female_plaster'` читается как `female_anatomy`.
+
+### Яблоко — оригинальный цветной PBR-ассет
+
+| Параметр | Значение |
+|---|---|
+| Автор и произведение | **Eydeet** (@eydeet), «Apple», <https://sketchfab.com/3d-models/apple-790093f476a04e49a6873e820bca04c5> |
+| Лицензия | **CC BY 4.0**, <https://creativecommons.org/licenses/by/4.0/> |
+| Источник в работе | `incoming/apple_sketchfab.glb` — оригинал Sketchfab без изменений |
+| Размер и SHA-256 | **6 762 340 Б**, `3CB906F82062125B562E5D72D8A92BE646C1B08B26EE5EA5A1A715C8E707D983` |
+| Поставка | `public/models/apple.glb` = исходник байт-в-байт; SHA-256 тот же |
+| Геометрия | 99 994 треугольника, 55 252 вершины, индексы Uint32; позиции, нормали, касательные и UV сохранены |
+| Материал | оригинальный `apple_u1_v1`: `baseColorTexture` + `metallicRoughnessTexture` + `normalTexture`, встроенные PNG 1024×1024, metallic 0, roughnessFactor 0.85 |
+| Миниатюра | `public/ui/models/apple.png`, 320×240 RGBA, 59 790 Б, SHA-256 `85189360F5AF33A4EFD92673808EFE194663629994532FB68E1BB0E4D7992A89` |
+
+### Лимон — оригинальный цветной PBR-ассет с уточнённой геометрией
+
+| Параметр | Значение |
+|---|---|
+| Автор и произведение | **Zacxophone** (@Zacxophone), «Lemon», <https://sketchfab.com/3d-models/lemon-ab2625342f2c43fe8a383f8f9b4917ab> |
+| Лицензия | **Sketchfab Free Standard** (тег `noai`), <https://sketchfab.com/licenses> |
+| Источник в работе | `incoming/lemon_sketchfab.glb` — **2 696 308 Б**, SHA-256 `B0B8D80D2C147373E25B69B7197F4CDC7D4D0B20499E232209D599289FCE73A9`, 723 треугольника |
+| Поставка | `public/models/lemon.glb` — **3 737 180 Б**, SHA-256 `C4D37A8A42CAA22708DB3BD1F3281C80A059E73AEDA400C2382422229E22521E` |
+| Уточнение геометрии | Loop-подразделение `three-subdivide 1.1.5` (3 прохода; `split: true`, `uvSmooth: false`, без упрощения): **48 512 треугольников**, **24 495 вершин**, индексы Uint16; нормали пересчитаны; узлы/трансформации исходника не менялись |
+| Материал и UV | оригинальный `Lemon` (включая `KHR_materials_specular`), `baseColorTexture` + `metallicRoughnessTexture` + `normalTexture`; **все три встроенные PNG 1024×1024 скопированы байт-в-байт**, UV-координаты и UV-швы сохранены |
+| Миниатюра | `public/ui/models/lemon.png`, 320×240 RGBA, 61 130 Б, SHA-256 `722AA490AA6836A5409915B512283042C57DFDE2BA806E27381626414A7A6CD7` |
+
+Обе модели в приложении сохраняют исходные цветные PBR-материалы (`material: 'original'` в
+`src/subjects.ts`), а не заменяются общим гипсом. `KHR_materials_specular` у лимона —
+стандартное расширение glTF, поддержано GLTFLoader Three.js r187. Обработка лимона выполнялась
+вне поставки (`tmp/subdiv-tools/refine-lemon.mjs`), пакет `three-subdivide` не входит в
+зависимости приложения; приложение по-прежнему использует только `three`.
+
+### Архив заменённых и удалённых ассетов этапа 20
+
+`tests-artifacts/stage8-assets.zip` — **5 185 186 Б**, SHA-256
+`A1D022EAA760A7A855FDE9EE1E2A19845277D0EC400D960A78955A9951D12D3A`. Внутри:
+`models/female_plaster.glb` (SHA-256 `2F2557508B328ABEE6A38DBA552A2E5FE40DFD593CED64CFC1309109C23B0644`),
+`ui/models/female_plaster.png`; прежние обесцвеченные `models/apple.glb` (SHA-256
+`17D0ECA5DA301864FF18A2FC0CB6A415DAC9B3770E7FBC61CB9CF063F3FCE61C`) и `models/lemon.glb`
+(SHA-256 `9F4E88BDAC6198369833E671CE983690438A39817DB7DC951407F0E0E483A542`), а также их
+гипсовые миниатюры `ui/models/apple-plaster.png` и `ui/models/lemon-plaster.png`. Старые
+гипсовые версии яблока и лимона больше не участвуют в сборке.
+
+## Предыдущее состояние — этап 7 «Смена и расширение линейки» (22.12.2026, история)
 
 По просьбе художника (22.12.2026) в линейке **14 учебных моделей**: полноразмерные головы
 **обрубовка** (`head_structure`, по умолчанию), **Давид** (`david`), **анатомия женщины**
