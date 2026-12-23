@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config';
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: './',
   // Тот же CREDITS.md, что лежит в корне проекта, попадает и в собранный сайт.
   plugins: [
     {
