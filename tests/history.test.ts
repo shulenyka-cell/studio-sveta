@@ -149,7 +149,7 @@ describe('чистые помощники истории', () => {
         type: 'bulb',
         modifier: 'beauty',
       },
-      subject: 'houdon',
+      subject: 'head_structure',
       backdrop: null,
       surface: null,
     });
@@ -332,7 +332,7 @@ describe('SceneHistory: пустая история и commit', () => {
       (s) => withSubject(s, 'female_anatomy'),
       (s) => withSubject(s, 'cube'),
       (s) => withSubject(s, 'sphere'),
-      (s) => withSubject(s, 'houdon'),
+      (s) => withSubject(s, 'head_structure'),
       (s) => withAddedThirdLight(s),
       (s) => withLightType(s, 'third', 'sun'),
       (s) => withLightModifier(s, 'third', 'softbox'),
@@ -500,17 +500,17 @@ describe('SceneHistory: отмена', () => {
 
   it('отмена возвращает прежнюю модель: выбор Давида и анатомии женщины — отдельные шаги', () => {
     const history = new SceneHistory();
-    const houdon = createDefaultState();
-    const david = withSubject(houdon, 'david');
+    const initial = createDefaultState();
+    const david = withSubject(initial, 'david');
     const anatomy = withSubject(david, 'female_anatomy');
-    expect(history.commit(houdon, david)).toBe(true);
+    expect(history.commit(initial, david)).toBe(true);
     expect(history.commit(david, anatomy)).toBe(true);
     const backToDavid = history.undo(anatomy)!;
     expect(backToDavid.subject).toBe('david');
     expect(sceneValuesEqual(backToDavid, david)).toBe(true);
-    const backToHoudon = history.undo(backToDavid)!;
-    expect(backToHoudon.subject).toBe('houdon');
-    expect(sceneValuesEqual(backToHoudon, houdon)).toBe(true);
+    const backToInitial = history.undo(backToDavid)!;
+    expect(backToInitial.subject).toBe('head_structure');
+    expect(sceneValuesEqual(backToInitial, initial)).toBe(true);
     expect(history.canUndo).toBe(false);
   });
 

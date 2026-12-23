@@ -465,7 +465,7 @@ describe('миграция старых снимков в версию 6', () =>
       hasRotated: true,
     };
     const v1 = parseSceneState(JSON.stringify({ version: 1, ...base }));
-    expect(v1).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'houdon', panX: 0, panY: 0 });
+    expect(v1).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'head_structure', panX: 0, panY: 0 });
     expect(v1?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
     const v2 = parseSceneState(
       JSON.stringify({
@@ -477,7 +477,7 @@ describe('миграция старых снимков в версию 6', () =>
         secondLight: null,
       }),
     );
-    expect(v2).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'houdon', panX: 0.2 });
+    expect(v2).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'head_structure', panX: 0.2 });
     expect(v2?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
     const v3 = parseSceneState(
       JSON.stringify({
@@ -490,7 +490,7 @@ describe('миграция старых снимков в версию 6', () =>
         hairVisible: true,
       }),
     );
-    expect(v3).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'houdon' });
+    expect(v3).toMatchObject({ version: 6, thirdLight: null, backdrop: null, surface: null, subject: 'head_structure' });
     expect(v3?.primaryLight).toMatchObject({ type: 'window', modifier: 'none' });
     expect(v3 && 'hairVisible' in v3).toBe(false);
   });

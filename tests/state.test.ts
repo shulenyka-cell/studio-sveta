@@ -91,7 +91,7 @@ describe('исходное состояние сцены', () => {
       primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'window', modifier: 'none' },
       secondLight: null,
       thirdLight: null,
-      subject: 'houdon',
+      subject: 'head_structure',
       backdrop: null,
       surface: null,
       hasRotated: false,
@@ -329,7 +329,7 @@ describe('разбор и загрузка сохранения', () => {
       primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'window', modifier: 'none' },
       secondLight: null,
       thirdLight: null,
-      subject: 'houdon',
+      subject: 'head_structure',
       backdrop: null,
       surface: null,
       hasRotated: true,
@@ -372,7 +372,7 @@ describe('разбор и загрузка сохранения', () => {
         modifier: 'none',
       },
       thirdLight: null,
-      subject: 'houdon',
+      subject: 'head_structure',
       backdrop: null,
       surface: null,
       hasRotated: true,
@@ -418,7 +418,7 @@ describe('разбор и загрузка сохранения', () => {
         modifier: 'none',
       },
       thirdLight: null,
-      subject: 'houdon',
+      subject: 'head_structure',
       backdrop: null,
       surface: null,
       hasRotated: true,
@@ -445,7 +445,7 @@ describe('разбор и загрузка сохранения', () => {
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toMatchObject({
       version: 6,
-      subject: 'houdon',
+      subject: 'head_structure',
       backdrop: null,
       surface: null,
       yaw: 350,
@@ -552,7 +552,7 @@ describe('разбор и загрузка сохранения', () => {
       primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'spot', modifier: 'softbox' },
       secondLight: { enabled: true, intensity: 65, color: 'cool', azimuth: 120, elevation: 24, type: 'sun' },
       thirdLight: { junk: true },
-      subject: 'houdon',
+      subject: 'head_structure',
       hasRotated: false,
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
@@ -567,7 +567,7 @@ describe('разбор и загрузка сохранения', () => {
       version: 4,
       primaryLight: { enabled: true, intensity: 100, color: 'white' },
       secondLight: null,
-      subject: 'houdon',
+      subject: 'head_structure',
     };
     expect(parseSceneState(JSON.stringify(legacy))).not.toBeNull();
     expect(parseSceneState(JSON.stringify({ ...legacy, primaryLight: { enabled: 'да', intensity: 100, color: 'white' } }))).toBeNull();
@@ -1332,10 +1332,25 @@ describe('версия формата сохранения', () => {
 });
 
 describe('выбор учебной модели (этап 6)', () => {
-  it('по умолчанию показана обрубовка по Гудону; все шесть моделей допустимы в прежнем порядке', () => {
-    expect(createDefaultState().subject).toBe('houdon');
-    expect(DEFAULT_SUBJECT).toBe('houdon');
-    expect(SUBJECT_IDS).toEqual(['houdon', 'david', 'female_anatomy', 'male_anatomy', 'cube', 'sphere']);
+  it('по умолчанию показана плоскостная обрубовка; все четырнадцать моделей допустимы в порядке панели', () => {
+    expect(createDefaultState().subject).toBe('head_structure');
+    expect(DEFAULT_SUBJECT).toBe('head_structure');
+    expect(SUBJECT_IDS).toEqual([
+      'head_structure',
+      'david',
+      'female_anatomy',
+      'male_anatomy',
+      'skull',
+      'female_plaster',
+      'lips',
+      'eye',
+      'nose',
+      'ear',
+      'apple',
+      'lemon',
+      'cube',
+      'sphere',
+    ]);
     for (const subject of SUBJECT_IDS) {
       const state = validState({ subject });
       expect(validateState(state)?.subject).toBe(subject);
@@ -1357,8 +1372,8 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(next.panY).toBe(-0.1);
     expect(next.primaryLight).toEqual(before.primaryLight);
     expect(next.secondLight).toEqual(before.secondLight);
-    expect(before.subject).toBe('houdon');
-    const back = withSubject(next, 'houdon');
+    expect(before.subject).toBe('head_structure');
+    const back = withSubject(next, 'head_structure');
     expect(back).not.toBe(next);
     expect(back).toEqual(before);
     for (const subject of SUBJECT_IDS) {
@@ -1369,7 +1384,7 @@ describe('выбор учебной модели (этап 6)', () => {
 
   it('повторное состояние и неверные значения не создают новый объект', () => {
     const state = createDefaultState();
-    expect(withSubject(state, 'houdon')).toBe(state);
+    expect(withSubject(state, 'head_structure')).toBe(state);
     expect(withSubject(state, 'washington' as never)).toBe(state);
     expect(withSubject(state, '' as never)).toBe(state);
     expect(withSubject(state, 0 as never)).toBe(state);
@@ -1398,6 +1413,7 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(isSubjectId('male_anatomy')).toBe(true);
     expect(isSubjectId('faustina')).toBe(false);
     expect(LEGACY_SUBJECT_ALIASES).toEqual({
+      houdon: 'head_structure',
       aphrodite: 'female_anatomy',
       faustina: 'female_anatomy',
       model_woman: 'female_anatomy',
@@ -1413,6 +1429,12 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(withSubject(state, 'faustina' as never)).toBe(state);
     expect(withSubject(state, 'model_woman' as never)).toBe(state);
     expect(withSubject(state, 'ilya' as never)).toBe(state);
+    // Обрубовка по Гудону заменена 22.12.2026: houdon — не актуальный id, а алиас новой обрубовки.
+    expect(isSubjectId('houdon')).toBe(false);
+    expect(normalizeSubject('houdon')).toBe('head_structure');
+    expect(normalizeSubject('HOUDON')).toBeNull();
+    expect(withSubject(state, 'houdon' as never)).toBe(state);
+    expect(withSubject(state, 'head_structure')).toBe(state);
   });
 
 ﻿  it('снимок v4 с legacy subject читается как ближайшая анатомическая голова, сохраняет свет, позу, кадр и обе лампы; лампам добавлены type/modifier', () => {

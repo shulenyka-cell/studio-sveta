@@ -32,6 +32,18 @@
  * 'aphrodite', 'faustina' и 'model_woman' читаются как female_anatomy, 'ilya' — как
  * male_anatomy (пиксельно тот же кадр, что и у явного актуального id), новые снимки
  * сохраняют только актуальные id; файлы всех удалённых моделей — 404.
+ * 21.12.2026 (вечер): в линейку добавлены натюрмортные муляжи «Яблоко» и «Лимон»
+ * (kind 'prop', models/apple.glb и models/lemon.glb); обрубовка по Гудону остаётся
+ * прежней и по умолчанию — замена на Advanced Head Structure не поставлена, как и
+ * остальные Store-модели из задания (аккаунт художника не имеет прав на их скачивание).
+ * 22.12.2026 (этап 7, актуальное состояние): обрубовка по Гудону заменена бесплатной
+ * «Head Planes - Reference» (`head_structure`, по умолчанию); добавлены бесплатные
+ * `skull` (Human Male Skull), `female_plaster` (Femal-plaster-head v2) и учебные фрагменты
+ * `lips`, `eye`, `nose`, `ear` (kind 'fragment'). В линейке 14 моделей (12 GLB + куб и шар),
+ * 14 карточек и 76 элементов управления; старая обрубовка удалена из public/dist (в архиве
+ * tests-artifacts/models-refresh.zip), снимок с `subject: 'houdon'` открывается как
+ * `head_structure` (алиас). FACE_BOXES перезамерены по новой модели; панель «Модель» с
+ * 14 карточками прокручивается по вертикали (проверено в разделах 15 и 17).
  *
  * Версия 6 (объединение изменений 21.12.2026): три независимых источника света
  * (вторая и третья лампы добавляются по очереди, у обеих есть удаление),
@@ -41,7 +53,9 @@
  * STATE_VERSION=6: снимки v1–v4 и обеих несовместимых веток v5 переводятся в
  * единый формат v6 (у старых ламп появляются type=window/modifier=none и
  * thirdLight=null, у снимка ветки света — пустые фон и поверхность). В разметке
- * 68 элементов управления; панель света сохраняет размеры 292/376/332 px и
+ * 76 элементов управления (пять верхних кнопок, «Готово», три вкладки, 14 карточек моделей,
+ * 10 фонов, 12 поверхностей, две плитки/три лампы, пикеры, ползунки, списки, схема, кнопки
+ * запасного окна и пять форматов снимка); панель света сохраняет размеры 292/376/332 px и
  * прокручивается внутри по вертикали.
  */
 
@@ -58,29 +72,54 @@ const BASE_URL = (process.env.BASE_URL || 'http://192.168.2.121:4173/').replace(
 const KEY = 'studio-sveta.scene.v1';
 const DPR = 2;
 /**
- * Четыре головы актуальной линейки (21.12.2026: «Портрет модели» и «Илья» убраны
- * по просьбе художника) — полные сетки: файл, SHA-256, размер в байтах, число
- * треугольников и вершин, разрядность индексов (фактические public/models).
- * Все четыре — полные сетки исходников без упрощения.
+ * Полноразмерные головы актуальной линейки этапа 7 (22.12.2026: Houdon заменён
+ * плоскостной обрубовкой Head Planes - Reference, добавлены череп Human Male
+ * Skull и гипсовый бюст Femal-plaster-head v2) — полные сетки: файл, SHA-256,
+ * размер в байтах, число треугольников и вершин, разрядность индексов
+ * (фактические public/models). HEAD_MODELS[0] — модель по умолчанию.
  */
 const HEAD_MODELS = [
-  { id: 'houdon', file: 'models/houdon_blockin.glb', sha256: 'E58FFDE42A5B813829D1D159E9C330D670B2E198C96AD437EF262D7186ECDE8C', bytes: 5242132, triangles: 218364, vertices: 109182, indexType: 5125 },
+  { id: 'head_structure', file: 'models/head_structure.glb', sha256: '8B86F90573162E47E4E6BAF3800D6597FB74C13606123AB8778637A24949B943', bytes: 7181200, triangles: 294268, vertices: 152017, indexType: 5125 },
   { id: 'david', file: 'models/david_head.glb', sha256: '2A665A1CEA8C4A9CA49F2C0FB1D9C02D46F72F10459999005BBA5C9EAA658316', bytes: 1801292, triangles: 100000, vertices: 49996, indexType: 5123 },
   { id: 'female_anatomy', file: 'models/female_anatomy.glb', sha256: 'A44334C2F534945A588C903867A001899D8A08BC13D58B258A1B8F5EC0A1102F', bytes: 22460564, triangles: 935804, vertices: 467904, indexType: 5125 },
   { id: 'male_anatomy', file: 'models/male_anatomy.glb', sha256: '710DC13075CC79393FC68AEC52953D5F5029F353D59329F1C3773667532C1179', bytes: 54361428, triangles: 2264768, vertices: 1132624, indexType: 5125 },
+  { id: 'skull', file: 'models/skull.glb', sha256: '2F37A0F567B88484B1FE6C1957AB7C959B85FA7B61F789235D98F65596045462', bytes: 3286952, triangles: 136712, vertices: 68537, indexType: 5125 },
+  { id: 'female_plaster', file: 'models/female_plaster.glb', sha256: '2F2557508B328ABEE6A38DBA552A2E5FE40DFD593CED64CFC1309109C23B0644', bytes: 5532328, triangles: 199975, vertices: 130451, indexType: 5125 },
 ];
 /**
- * Приложению больше не нужен бюджет 60 000 треугольников: художник забраковал
- * упрощённые головы (пропали черты лица, пошли артефакты при повороте). Теперь
- * проверяется, что детализация не деградировала: каждая голова — не меньше
- * 90 000 треугольников, а сумма по четырём головам равна 3 518 936 (218 364 + 100 000
- * + 935 804 + 2 264 768). Полные сетки занимают ~83,87 МБ (≈79,98 МиБ) файлов;
- * в памяти GPU одновременно
- * остаётся только активная голова (кэш на одну модель в src/renderer.ts).
+ * Приложению не нужен бюджет 60 000 треугольников: художник забраковал
+ * упрощённые головы. Проверяется, что детализация не деградировала: каждая
+ * полноразмерная голова — не меньше 90 000 треугольников, а сумма по шести
+ * головам равна 3 931 527 (294 268 + 100 000 + 935 804 + 2 264 768 + 136 712 +
+ * 199 975). Полные сетки занимают ~113,8 МБ GLB; в памяти GPU одновременно
+ * остаётся только активная модель (кэш на одну модель в src/renderer.ts).
  */
 const MIN_HEAD_TRIANGLES = 90000;
-const TOTAL_HEAD_TRIANGLES = 3518936;
-/** Голова по умолчанию — обрубовка по Гудону. */
+const TOTAL_HEAD_TRIANGLES = 3931527;
+/**
+ * Учебные фрагменты лица (kind 'fragment') — добавлены 22.12.2026 по выбору
+ * художника: губы (плита-этюд), глаз, нос (фрагмент лица), ухо (рельеф).
+ * У каждой модели свой порог детализации (minTriangles = фактическое число
+ * треугольников исходного GLB: без упрощения). Все индексы Uint32 (вершин > 65535).
+ */
+const FRAGMENT_MODELS = [
+  { id: 'lips', file: 'models/lips.glb', sha256: 'ED106CAED656CFAB291F2A20EF127921F6ED4C7783A00B0C91B36CD3A0B0AB84', bytes: 8040596, triangles: 333824, vertices: 168050, indexType: 5125, minTriangles: 333824 },
+  { id: 'eye', file: 'models/eye.glb', sha256: 'EDD8549A5890C7B249BE024DDE23C07AB8F632EBBF5598E5DA102657DED86792', bytes: 12039176, triangles: 495796, vertices: 253667, indexType: 5125, minTriangles: 495796 },
+  { id: 'nose', file: 'models/nose.glb', sha256: '06C88CB45034F9B76D7CDA3B737FA2FB9D72336B029C3723FBF454697520106B', bytes: 8801204, triangles: 144612, vertices: 294345, indexType: 5125, minTriangles: 144612 },
+  { id: 'ear', file: 'models/ear.glb', sha256: '946452C4FF92FA9D07577702B631F007F490253C5CCEB41ECFAA1A4E4092447B', bytes: 12664016, triangles: 337138, vertices: 359034, indexType: 5125, minTriangles: 337138 },
+];
+/**
+ * Предметы натюрморта (kind 'prop') — доставленные и подготовленные 21.12.2026 модели:
+ * яблоко (фотоскан, 99 994 треугольника, 49 995 вершин после сварки UV-швов) и лимон
+ * (низкополигональная модель, 723 треугольника, 362 вершины). У каждой модели свой
+ * порог детализации: единый MIN_HEAD_TRIANGLES = 90 000 для лимона неприменим.
+ * Индексы обеих — Uint16 (5123); SHA-256 и байты — фактические public/models.
+ */
+const PROP_MODELS = [
+  { id: 'apple', file: 'models/apple.glb', sha256: '17D0ECA5DA301864FF18A2FC0CB6A415DAC9B3770E7FBC61CB9CF063F3FCE61C', bytes: 1801392, triangles: 99994, vertices: 49995, indexType: 5123, minTriangles: 99994 },
+  { id: 'lemon', file: 'models/lemon.glb', sha256: '9F4E88BDAC6198369833E671CE983690438A39817DB7DC951407F0E0E483A542', bytes: 14656, triangles: 723, vertices: 362, indexType: 5123, minTriangles: 723 },
+];
+/** Модель по умолчанию — плоскостная обрубовка Head Planes - Reference (заменила Гудона 22.12.2026). */
 const MODEL_FILE = HEAD_MODELS[0].file;
 const MODEL_SHA = HEAD_MODELS[0].sha256;
 const MODEL_SIZE = HEAD_MODELS[0].bytes;
@@ -101,11 +140,14 @@ const REMOVED_MODELS = [
   'models/ilya.glb',
   'ui/models/model_woman.png',
   'ui/models/ilya.png',
+  // Обрубовка по Гудону заменена 22.12.2026 на Head Planes - Reference (файлы удалены из public/dist).
+  'models/houdon_blockin.glb',
+  'ui/models/houdon.png',
 ];
-/** Миниатюры шести карточек панели «Модель». */
-const SUBJECT_THUMBS = ['ui/models/houdon.png', 'ui/models/david.png', 'ui/models/female_anatomy.png', 'ui/models/male_anatomy.png', 'ui/models/cube.png', 'ui/models/sphere.png'];
+/** Миниатюры четырнадцати карточек панели «Модель». */
+const SUBJECT_THUMBS = ['ui/models/head_structure.png', 'ui/models/david.png', 'ui/models/female_anatomy.png', 'ui/models/male_anatomy.png', 'ui/models/skull.png', 'ui/models/female_plaster.png', 'ui/models/lips.png', 'ui/models/eye.png', 'ui/models/nose.png', 'ui/models/ear.png', 'ui/models/apple.png', 'ui/models/lemon.png', 'ui/models/cube.png', 'ui/models/sphere.png'];
 /** Идентификаторы карточек в порядке разметки. */
-const SUBJECT_IDS = ['houdon', 'david', 'female_anatomy', 'male_anatomy', 'cube', 'sphere'];
+const SUBJECT_IDS = ['head_structure', 'david', 'female_anatomy', 'male_anatomy', 'skull', 'female_plaster', 'lips', 'eye', 'nose', 'ear', 'apple', 'lemon', 'cube', 'sphere'];
 /** Облегчённый сенсорный профиль (pointer: coarse в мобильном контексте Playwright). */
 const TOUCH_DPR = 1.5;
 const PORTRAIT = { width: 820, height: 1180 };
@@ -127,7 +169,7 @@ const DEFAULT_STATE = {
   primaryLight: { enabled: true, intensity: 100, color: 'white', type: 'window', modifier: 'none' },
   secondLight: null,
   thirdLight: null,
-  subject: 'houdon',
+  subject: 'head_structure',
   backdrop: null,
   surface: null,
   hasRotated: false,
@@ -182,15 +224,17 @@ function stableJson(value) {
   );
 }
 
-// Области на лице модели по умолчанию — обрубовки по Гудону (CSS-пиксели портретного окна
-// 820×1180, анфас, масштаб 1). Перезамерены 19.12.2026 по фактическим кадрам этапа 6
-// stage6-05-front-left/06-right/07-high/08-low: щёки у носа (слева/справа), глазницы под
-// бровями, шея под подбородком. Проверки света раздела 4 с новыми зонами проходят с запасом.
+// Области на лице модели по умолчанию — плоскостной обрубовки Head Planes - Reference
+// (CSS-пиксели портретного окна 820×1180, анфас, масштаб 1). Перезамерены 22.12.2026
+// по фактическим кадрам этапа 7 (stage6-05-front-left/06-right/07-high/08-low и
+// контрольному mid): щёки у носа (слева/справа), веки под бровями, шея под подбородком.
+// Проверки света раздела 4 с новыми зонами проходят с запасом (разница у носа ≈95–110,
+// подбровные зоны ≈120–126, подбородок ≈147).
 const FACE_BOXES = {
-  noseShadowRight: [440, 388, 472, 416],
-  noseShadowLeft: [388, 388, 420, 416],
-  underBrowLeft: [356, 332, 384, 352],
-  underBrowRight: [444, 332, 472, 352],
+  noseShadowRight: [426, 422, 454, 458],
+  noseShadowLeft: [366, 422, 394, 458],
+  underBrowLeft: [340, 354, 364, 370],
+  underBrowRight: [456, 354, 480, 370],
   underChinNeck: [388, 530, 448, 578],
   upperNeck: [388, 530, 448, 560],
 };
@@ -1111,6 +1155,21 @@ async function withSession({ viewport, seed, breakStorage = false }, fn) {
   try {
     await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
     await waitReady(page);
+    if (seed === undefined && !breakStorage) {
+      // Первый запуск без сохранения: подсказка стартует со скрытого состояния (is-hidden)
+      // и проявляется CSS-переходом 0.22 с после data-ready. На медленном SwiftShader-кадре
+      // переход может ещё не завершиться к концу 380 мс, поэтому ждём фактическую opacity.
+      await page
+        .waitForFunction(
+          () => {
+            const hint = document.getElementById('hint');
+            return hint && hint.getAttribute('aria-hidden') === 'false' && Number(getComputedStyle(hint).opacity) > 0.95;
+          },
+          null,
+          { timeout: 5000 },
+        )
+        .catch(() => {});
+    }
     await fn(session);
     check(errors.length === 0, 'в консоли и сети нет ошибок', { errors });
   } finally {
@@ -1342,6 +1401,10 @@ async function domInfo(page) {
     ]
       .filter((element) => {
         if (!isVisible(element)) return false;
+        // Панель «Модель» с 14 карточками (этап 7) прокручивается по вертикали: карточки ниже
+        // сгиба штатно доступны прокруткой, а не находятся «вне окна». Их доступность после
+        // scrollIntoView проверяет раздел 15 (как и для текста 200%).
+        if (element.closest('#model-panel')) return false;
         const r = element.getBoundingClientRect();
         return r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5;
       })
@@ -1843,10 +1906,10 @@ async function checkHttp() {
   const html = await index.text();
   check(html.includes('<canvas'), 'HTML содержит canvas сцены');
   check(html.includes('Проведи пальцем, чтобы повернуть модель'), 'HTML содержит текст подсказки этапа 6');
-    for (const needle of ['Отменить', 'Для рисования', 'Вернуться', 'В Фото', 'Файлы', 'Добавить свет', 'Яркость', 'Цвет', 'Модель', 'Гудон', 'Давид', 'Анатомия женщины', 'Анатомия мужчины', 'учебный этюд', 'Куб', 'Шар']) {
-    check(html.includes(needle), `HTML этапа 6 содержит «${needle}»`);
+    for (const needle of ['Отменить', 'Для рисования', 'Вернуться', 'В Фото', 'Файлы', 'Добавить свет', 'Яркость', 'Цвет', 'Модель', 'Обрубовка', 'плоскостная голова', 'Давид', 'Анатомия женщины', 'Анатомия мужчины', 'учебный этюд', 'Череп', 'анатомия', 'Гипсовая девушка', 'бюст', 'Губы', 'фрагмент', 'Глаз', 'Нос', 'фрагмент лица', 'Ухо', 'рельеф', 'Яблоко', 'Лимон', 'натюрморт', 'Куб', 'Шар']) {
+    check(html.includes(needle), `HTML этапа 7 содержит «${needle}»`);
   }
-  for (const removedText of ['Портрет модели', 'женщина с пучком', 'мужской портрет', 'Илья']) {
+  for (const removedText of ['Портрет модели', 'женщина с пучком', 'мужской портрет', 'Илья', 'Гудон', 'обрубовка по Гудону']) {
     check(!html.includes(removedText), `HTML не содержит удалённой модели «${removedText}»`);
   }
   for (const removedId of ['model_woman', 'ilya']) {
@@ -1858,7 +1921,7 @@ async function checkHttp() {
     );
   }
   const modelCardCount = (html.match(/class="model-card"/g) || []).length;
-  check(modelCardCount === 6 && SUBJECT_IDS.length === 6, 'в HTML ровно шесть карточек моделей', { modelCardCount });
+  check(modelCardCount === 14 && SUBJECT_IDS.length === 14, 'в HTML ровно четырнадцать карточек моделей', { modelCardCount });
   check(
     html.includes('id="undo"') &&
       html.includes('id="drawing-start"') &&
@@ -1998,9 +2061,49 @@ async function checkHttp() {
   }
   check(
     totalHeadTriangles === TOTAL_HEAD_TRIANGLES,
-    `суммарная детализация четырёх голов не деградировала: ${TOTAL_HEAD_TRIANGLES} треугольников (218 364 + 100 000 + 935 804 + 2 264 768)`,
+    `суммарная детализация шести голов не деградировала: ${TOTAL_HEAD_TRIANGLES} треугольников (294 268 + 100 000 + 935 804 + 2 264 768 + 136 712 + 199 975)`,
     { totalHeadTriangles, expected: TOTAL_HEAD_TRIANGLES },
   );
+  for (const model of [...PROP_MODELS, ...FRAGMENT_MODELS]) {
+    const response = await fetch(new URL(model.file, BASE_URL));
+    check(response.status === 200, `модель ${model.file} отдаётся по LAN-адресу`, { status: response.status });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const sha = crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase();
+    check(sha === model.sha256, `SHA-256 ${model.file} совпадает с проверенным файлом`, { sha, expected: model.sha256 });
+    check(bytes.length === model.bytes, `размер ${model.file} — ${model.bytes} байт`, { length: bytes.length });
+    const jsonLen = bytes.readUInt32LE(12);
+    const gltf = JSON.parse(bytes.subarray(20, 20 + jsonLen).toString('utf8'));
+    const prim = gltf.meshes[0].primitives[0];
+    const tris = Math.round(gltf.accessors[prim.indices].count / 3);
+    const verts = gltf.accessors[prim.attributes.POSITION].count;
+    const indexType = gltf.accessors[prim.indices].componentType;
+    check(tris === model.triangles, `${model.file}: ${model.triangles} треугольников — как заявлено в тесте (полная сетка источника)`, { tris });
+    check(tris >= model.minTriangles, `${model.file}: предмет не упрощён — детализация не ниже своего порога ${model.minTriangles} треугольников`, { tris, min: model.minTriangles });
+    check(verts === model.vertices, `${model.file}: ${model.vertices} вершин — как заявлено в тесте`, { verts, expected: model.vertices });
+    check(
+      indexType === model.indexType && indexType === (verts > 65535 ? 5125 : 5123),
+      `${model.file}: индексы ${indexType === 5125 ? 'Uint32' : 'Uint16'} соответствуют числу вершин ${verts}`,
+      { indexType, verts },
+    );
+    check(
+      Object.keys(prim.attributes).sort().join(',') === 'NORMAL,POSITION',
+      `${model.file}: в примитиве только POSITION и NORMAL (без UV, тангентов и красок)`,
+      { attributes: Object.keys(prim.attributes) },
+    );
+    check(
+      gltf.meshes.length === 1 &&
+        gltf.meshes[0].primitives.length === 1 &&
+        prim.mode === 4 &&
+        !prim.extensions &&
+        !(gltf.materials && gltf.materials.length) &&
+        !(gltf.textures && gltf.textures.length) &&
+        !(gltf.images && gltf.images.length) &&
+        !(gltf.extensionsRequired && gltf.extensionsRequired.length),
+      `${model.file}: один меш, один примитив TRIANGLES, без Draco, материалов и текстур`,
+      { meshes: gltf.meshes.length, primitives: gltf.meshes[0].primitives.length, materials: gltf.materials?.length ?? 0 },
+    );
+    modelResults.push({ id: model.id, status: response.status, bytes: bytes.length, sha256: sha, triangles: tris, vertices: verts, indexType });
+  }
   for (const thumb of SUBJECT_THUMBS) {
     const response = await fetch(new URL(thumb, BASE_URL));
     const bytes = Buffer.from(await response.arrayBuffer());
@@ -2051,6 +2154,24 @@ async function checkHttp() {
     'Female Head Anatomy', 'leofinearts', '0516c68f0da747beaed75a0d762d0e8c', 'Realistic Male head', 'Ouail', '8935543c732c454c932af6101ae5a190', 'portrait of model 2.0', '3130', '6832a653f9c647aba01f77b5d774e9ba', 'Ilya portrait cap', 'Cinos', '9b4754fed8c94e4ab5ad482841389961',
     'BE9057C41848A75767959A8D8464C9D8D3F6DDC7DE0A3458B48B54CB09AE14EA', 'AC492BD26191389AE891BDE7F25BFB7FB85AF2D54D9D8D4B75FD73120D5A979B', '5B5C2B1DE0549BDB66C39024D6D2F870D9AE5F8ACBA2204F453AC217B280AF76', '44AC786373D7BBF0B955672990955DFC4DBDD69AEBB5AC1E0E346C40EDCA83CD',
     'A44334C2F534945A588C903867A001899D8A08BC13D58B258A1B8F5EC0A1102F', '710DC13075CC79393FC68AEC52953D5F5029F353D59329F1C3773667532C1179', '6840AE08DC9D8A705F59EE13361197D6F9C1840F44203E641914F2DAF0F735BF', '54B765318DFDCCEE76E9549B2B3BF56E56D9B0292FF864849055178EF54A6195',
+    'Eydeet', 'https://sketchfab.com/eydeet', '790093f476a04e49a6873e820bca04c5', 'Zacxophone', 'https://sketchfab.com/Zacxophone', 'ab2625342f2c43fe8a383f8f9b4917ab',
+    '3CB906F82062125B562E5D72D8A92BE646C1B08B26EE5EA5A1A715C8E707D983', '17D0ECA5DA301864FF18A2FC0CB6A415DAC9B3770E7FBC61CB9CF063F3FCE61C',
+    'B0B8D80D2C147373E25B69B7197F4CDC7D4D0B20499E232209D599289FCE73A9', '9F4E88BDAC6198369833E671CE983690438A39817DB7DC951407F0E0E483A542',
+    // Этап 7: семь новых моделей по выбору художника (22.12.2026) — авторы, uid, SHA-256 исходников и итоговых GLB.
+    'Heraldo Caido', 'HeraldoCaido', 'Head Planes - Reference', '634961bae17446de87ee189ced5a8638',
+    '3AE3AA7E250EA7A708C7AB5860176B7124953DB0D553D3FF2A322A9BF2F20C0F', '8B86F90573162E47E4E6BAF3800D6597FB74C13606123AB8778637A24949B943',
+    'Ruslan Gadzhiev', 'ruslangadzhiev', 'Human Male Skull', 'f1eaaef50e5845c796d6834fd1b702e5',
+    '86B359BA7462B215402C410BE07501686C2854C44E8409806D6387856391DA3D', '2F37A0F567B88484B1FE6C1957AB7C959B85FA7B61F789235D98F65596045462',
+    'mjk123', 'Femal-plaster-head v2', '8da05cf72c3f41ea85be0e2bbbd427ce',
+    '236CC1AC4B65F0C6B80B83BFAD54D1241B13F7FF79956CA2E545990A41EBBDE9', '2F2557508B328ABEE6A38DBA552A2E5FE40DFD593CED64CFC1309109C23B0644',
+    'Weekend', 'Lips', '406b052519994e76a7c22cdbae26f966',
+    '2AA5E1B9710EC4329A4B34EBE06990C944C2E8B75BDE2B7EDC2D5CC4270C8DAB', 'ED106CAED656CFAB291F2A20EF127921F6ED4C7783A00B0C91B36CD3A0B0AB84',
+    'Gustaw Mackay', 'northernpike', 'Anatomy Study - EYES!', '559f4ff77e554249b59f77acd0030ad7',
+    '612A69E3CD4D6312C36793BA07F0900A35DAE17EF0CFFC5150723BF070424EFE', 'EDD8549A5890C7B249BE024DDE23C07AB8F632EBBF5598E5DA102657DED86792',
+    'tonatiuhsj', 'Nose practice sketch sculpt', '0b03352a580b484daa6a62df1ff37c27',
+    '558C3B53387568AB52050CFD54D10B2754E941430BF68CFD4496494A012D1D27', '06C88CB45034F9B76D7CDA3B737FA2FB9D72336B029C3723FBF454697520106B',
+    'POLYCOSM', 'Ear Sculpt', 'c482829f46224d0fbf9eabf3bf071b9e',
+    '03733C434B27475A36F19C4E4DE9D57A46F6110B9F944FFDEBAE0D04D23B2BB0', '946452C4FF92FA9D07577702B631F007F490253C5CCEB41ECFAA1A4E4092447B',
   ]) {
     check(credits.includes(needle), `CREDITS.md содержит «${needle}»`);
   }
@@ -2126,8 +2247,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 68,
-    'в разметке ровно 68 элементов управления: пять верхних кнопок (включая «Сцену»), шапка панели («Готово»), три вкладки, 6 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета (палитры появляются только при выбранном фоне/поверхности), три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет (input type=color), два списка (тип света и насадка), схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
+    info.controlsCount === 76,
+    'в разметке ровно 76 элементов управления: пять верхних кнопок (включая «Сцену»), шапка панели («Готово»), три вкладки, 14 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета (палитры появляются только при выбранном фоне/поверхности), три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет (input type=color), два списка (тип света и насадка), схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -3130,7 +3251,7 @@ function frontState(light) {
     primaryLight: { ...DEFAULT_STATE.primaryLight },
     secondLight: null,
     thirdLight: null,
-    subject: 'houdon',
+    subject: 'head_structure',
     backdrop: null,
     surface: null,
     hasRotated: true,
@@ -3934,7 +4055,7 @@ async function sectionStorageRobustness(shared) {
     },
   );
 
-  // Старый снимок версии 1 (один источник): сцена художника сохраняется и переводится в версию 6 (обрубовка по Гудону).
+  // Старый снимок версии 1 (один источник): сцена художника сохраняется и переводится в версию 6 (плоскостная обрубовка).
   await withSession(
     {
       viewport: PORTRAIT,
@@ -3958,7 +4079,7 @@ async function sectionStorageRobustness(shared) {
       await page.waitForTimeout(360);
       const migrated = await readState(page);
       check(migrated.version === 6 && migrated.secondLight !== null && migrated.thirdLight === null, 'после первого действия старый снимок сохраняется уже в версии 6 со второй лампой и thirdLight=null');
-      check(migrated.subject === 'houdon' && !('hairVisible' in migrated), 'старый снимок версии 1 мигрирует в v6: модель — обрубовка по Гудону, полей волос нет');
+      check(migrated.subject === 'head_structure' && !('hairVisible' in migrated), 'старый снимок версии 1 мигрирует в v6: модель — плоскостная обрубовка, полей волос нет');
       check(migrated.azimuth === 322 && migrated.elevation === 36 && stableJson(migrated.primaryLight) === stableJson(DEFAULT_STATE.primaryLight), 'при переводе старого снимка свет первой лампы не изменился (type=window, modifier=none)');
       serialize(section, { legacyV1: { sceneMatches: true, versionAfterAction: migrated.version, migratedSecond: migrated.secondLight } });
     },
@@ -7849,10 +7970,11 @@ async function sectionRotationAfterLight(shared) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 15. Выбор модели: 6 моделей (Гудон, Давид, 2 анатомические головы, куб, шар) */
+/* 15. Выбор модели: 14 моделей (плоскостная обрубовка, Давид, 2 анатомические головы, череп,
+ *     гипсовая девушка, 4 фрагмента, яблоко, лимон, куб, шар) */
 /* ------------------------------------------------------------------ */
 
-const SUBJECT_CARDS = ['model-card-houdon', 'model-card-david', 'model-card-female_anatomy', 'model-card-male_anatomy', 'model-card-cube', 'model-card-sphere'];
+const SUBJECT_CARDS = ['model-card-head_structure', 'model-card-david', 'model-card-female_anatomy', 'model-card-male_anatomy', 'model-card-skull', 'model-card-female_plaster', 'model-card-lips', 'model-card-eye', 'model-card-nose', 'model-card-ear', 'model-card-apple', 'model-card-lemon', 'model-card-cube', 'model-card-sphere'];
 
 /** Дождаться, пока выбранная модель загрузится/построится и кадр отрисуется. */
 async function waitSubjectSettled(page) {
@@ -7922,24 +8044,27 @@ function modelPanelChecks(info, expectedSubject, label = '') {
   );
   check(
     info.attrs.modelCardLabels.length === SUBJECT_IDS.length && info.attrs.modelCardLabels.every((x) => typeof x === 'string' && x.length > 3),
-    `${label}у всех шести карточек есть доступные имена`,
+    `${label}у всех четырнадцати карточек есть доступные имена`,
     info.attrs.modelCardLabels,
   );
   check(
     info.rects.modelCards.length === SUBJECT_IDS.length && info.rects.modelCards.every((r) => r.width >= 44 && r.height >= 44),
-    `${label}все шесть карточек — зоны не меньше 44×44`,
+    `${label}все четырнадцать карточек — зоны не меньше 44×44`,
     info.rects.modelCards,
   );
   check(
     Array.isArray(info.attrs.modelThumbsReady) && info.attrs.modelThumbsReady.length === SUBJECT_IDS.length && info.attrs.modelThumbsReady.every(Boolean),
-    `${label}все шесть миниатюр загрузились (naturalWidth > 0)`,
+    `${label}все четырнадцать миниатюр загрузились (naturalWidth > 0)`,
     info.attrs.modelThumbsReady,
   );
-  const inside = (r) => r.left >= p.left - 0.5 && r.right <= p.right + 0.5 && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
+  const insideHorizontally = (r) => r.left >= p.left - 0.5 && r.right <= p.right + 0.5;
+  const inside = (r) => insideHorizontally(r) && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
+  const allInside = info.rects.modelCards.every(inside) && inside(info.rects.modelDone);
+  const scrollable = info.modelScroll.h > info.modelScroll.ch + 1;
   check(
-    info.rects.modelCards.every(inside) && inside(info.rects.modelDone),
-    `${label}карточки и «Готово» целиком внутри панели`,
-    { p, cards: info.rects.modelCards, done: info.rects.modelDone },
+    info.rects.modelCards.every(insideHorizontally) && inside(info.rects.modelDone) && (allInside || scrollable),
+    `${label}карточки по ширине внутри панели, «Готово» видна целиком; при нехватке высоты панель прокручивается по вертикали`,
+    { p, cards: info.rects.modelCards, done: info.rects.modelDone, scroll: info.modelScroll },
   );
   check(p.left >= -0.5 && p.top >= -0.5 && p.right <= info.viewport.w + 0.5 && p.bottom <= info.viewport.h + 0.5, `${label}панель «Модель» целиком в пределах экрана`, p);
   check(info.overflowing.length === 0, `${label}подписи панели не обрезаны`, { overflowing: info.overflowing });
@@ -8032,7 +8157,7 @@ function summarizeLabels(cards) {
   }));
 }
 
-/** Все 6 карточек: обе подписи непусты, не обрезаны, без разрыва слов и строк из одной буквы. */
+/** Все 14 карточек: обе подписи непусты, не обрезаны, без разрыва слов и строк из одной буквы. */
 function labelsHealthy(cards) {
   return (
     cards.length === SUBJECT_IDS.length &&
@@ -8053,23 +8178,23 @@ async function sectionModelChoice(shared) {
     const infoClosed = await domInfo(page);
     checkShell(infoClosed, PORTRAIT, 'bottom');
     checkClosedFresh(infoClosed, { rotated: true, canUndo: false });
-    check(/обрубовк[а-я]* по Гудону/i.test(infoClosed.attrs.canvasLabel), 'VoiceOver-подпись по умолчанию описывает обрубовку по Гудону', { label: infoClosed.attrs.canvasLabel });
+    check(/плоскостн[а-я]* обрубовк[а-я]*/i.test(infoClosed.attrs.canvasLabel), 'VoiceOver-подпись по умолчанию описывает плоскостную обрубовку Head Planes - Reference', { label: infoClosed.attrs.canvasLabel });
     check(!/причёс|волос/i.test(infoClosed.attrs.canvasLabel) && !/причёс|волос/i.test(infoClosed.bodyText), 'в подписи холста и тексте страницы нет волос/причёски');
     const sceneHoudon = await sceneShot(page, 'stage6-15-default-houdon-scene.png');
     await fullShot(page, 'stage6-15-default-houdon.png');
 
     await openModelPanel(page);
     const open = await domInfo(page);
-    modelPanelChecks(open, 'houdon', 'портрет: ');
+    modelPanelChecks(open, 'head_structure', 'портрет: ');
     const labelsPortrait = await modelLabelMetrics(page);
     check(
       labelsHealthy(labelsPortrait),
-      'портрет 820×1180: все 6 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет',
+      'портрет 820×1180: все 14 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет',
       summarizeLabels(labelsPortrait),
     );
     record(section, 'labels_820x1180', { ok: labelsHealthy(labelsPortrait), cards: summarizeLabels(labelsPortrait) });
     check(open.activeElement === 'model-panel', 'фокус после открытия — на панели «Модель»', { active: open.activeElement });
-    check(open.modelScroll.h <= open.modelScroll.ch + 1, 'портрет: панель «Модель» помещается целиком, без прокрутки', open.modelScroll);
+    check(open.modelScroll.h > open.modelScroll.ch + 1 && open.modelScroll.w <= open.modelScroll.cw + 1, 'портрет: панель «Модель» с 14 карточками прокручивается по вертикали, горизонтальной прокрутки нет', open.modelScroll);
     const openDiff = await diffShots(sceneHoudon, await sceneShot(page));
     check(openDiff.diffPixels === 0 && openDiff.maxDiff === 0, 'открытие панели «Модель» не меняет 3D-кадр', openDiff);
     await fullShot(page, 'stage6-15-model-panel.png');
@@ -8107,7 +8232,7 @@ async function sectionModelChoice(shared) {
     await page.locator('#undo').tap();
     await waitSubjectSettled(page);
     const stateUndone = await readStateAfterSave(page, 320);
-    assertState(stateUndone, { ...DEFAULT_STATE, subject: 'houdon', hasRotated: true }, 0.001, 'после отмены выбора модели');
+    assertState(stateUndone, { ...DEFAULT_STATE, subject: 'head_structure', hasRotated: true }, 0.001, 'после отмены выбора модели');
     const undone = await domInfo(page);
     check(undone.attrs.canvasLabel === infoClosed.attrs.canvasLabel && undone.attrs.modelAriaLabel === infoClosed.attrs.modelAriaLabel, 'отмена вернула подпись холста и кнопки «Модель» к исходным');
     check(undone.attrs.undoDisabled === true && undone.app.canUndo === 'false', 'после отмены история пуста');
@@ -8213,6 +8338,128 @@ async function sectionModelChoice(shared) {
     });
   });
 
+  /* --- B2. Яблоко и лимон (kind 'prop'): выбор касанием и клавиатурой, отмена, reload --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const sceneHoudon = await sceneShot(page);
+    await openModelPanel(page);
+
+    // Яблоко: касание карточки, озвучка, подпись холста, отличный кадр.
+    await page.locator('#model-card-apple').tap();
+    await waitSubjectSettled(page);
+    const stateApple = await readStateAfterSave(page, 340);
+    assertState(stateApple, { ...DEFAULT_STATE, subject: 'apple', hasRotated: true }, 0.001, 'после выбора яблока');
+    const afterApple = await domInfo(page);
+    modelPanelChecks(afterApple, 'apple', 'яблоко: ');
+    check(/яблок[а-я]*/i.test(afterApple.attrs.canvasLabel), 'подпись холста для VoiceOver описывает яблоко', { label: afterApple.attrs.canvasLabel });
+    check((afterApple.attrs.modelAriaLabel || '').includes('Яблоко'), 'имя кнопки «Модель» содержит «Яблоко»', { label: afterApple.attrs.modelAriaLabel });
+    check(afterApple.attrs.liveStatus.includes('яблоко'), 'выбор яблока озвучен через live-регион', { live: afterApple.attrs.liveStatus });
+    check(afterApple.attrs.undoDisabled === false && afterApple.app.canUndo === 'true', 'выбор яблока — шаг истории: «Отменить» доступна');
+    const sceneApple = await sceneShot(page, 'stage6-15-apple-scene.png');
+    const appleSingle = await analyzeSingle(sceneApple, PORTRAIT.width, PORTRAIT.height);
+    check(
+      appleSingle.alpha.count > 40000 && appleSingle.interior.p95 - appleSingle.interior.p05 >= 40,
+      'яблоко отрисовано: заметный силуэт и светотень',
+      { alpha: appleSingle.alpha.count, interior: [appleSingle.interior.p05, appleSingle.interior.p95] },
+    );
+    const appleVsHoudon = await diffShots(sceneHoudon, sceneApple);
+    check(appleVsHoudon.diffPixels > 30000, 'кадр яблока заметно отличается от обрубовки', { diffPixels: appleVsHoudon.diffPixels });
+    await fullShot(page, 'stage6-15-apple-panel.png');
+
+    // reload сохраняет яблоко и тот же кадр.
+    await reloadScene(page);
+    const reloadedApple = await domInfo(page);
+    check(reloadedApple.attrs.canvasLabel.includes('яблок'), 'после reload остаётся выбранным яблоко', { label: reloadedApple.attrs.canvasLabel });
+    check((await readState(page)).subject === 'apple', 'после reload subject=apple в localStorage');
+    const reloadAppleDiff = await diffShots(sceneApple, await sceneShot(page));
+    check(reloadAppleDiff.diffPixels === 0 && reloadAppleDiff.maxDiff === 0, 'после reload кадр яблока попиксельно тот же', reloadAppleDiff);
+
+    // Лимон: клавиатура (фокус на карточке, Space), затем отмена возвращает яблоко.
+    await openModelPanel(page);
+    await page.locator('#model-card-lemon').focus();
+    await page.keyboard.press('Space');
+    await waitSubjectSettled(page);
+    const stateLemon = await readStateAfterSave(page, 340);
+    assertState(stateLemon, { ...DEFAULT_STATE, subject: 'lemon', hasRotated: true }, 0.001, 'после выбора лимона с клавиатуры');
+    const afterLemon = await domInfo(page);
+    modelPanelChecks(afterLemon, 'lemon', 'лимон: ');
+    check(afterLemon.activeElement === 'model-card-lemon', 'фокус остаётся на карточке лимона', { active: afterLemon.activeElement });
+    check(/лимон[а-я]*/i.test(afterLemon.attrs.canvasLabel), 'подпись холста для VoiceOver описывает лимон', { label: afterLemon.attrs.canvasLabel });
+    check((afterLemon.attrs.modelAriaLabel || '').includes('Лимон'), 'имя кнопки «Модель» содержит «Лимон»', { label: afterLemon.attrs.modelAriaLabel });
+    check(afterLemon.attrs.liveStatus.includes('лимон'), 'выбор лимона озвучен через live-регион', { live: afterLemon.attrs.liveStatus });
+    const sceneLemon = await sceneShot(page, 'stage6-15-lemon-scene.png');
+    const lemonSingle = await analyzeSingle(sceneLemon, PORTRAIT.width, PORTRAIT.height);
+    check(
+      lemonSingle.alpha.count > 40000 && lemonSingle.interior.p95 - lemonSingle.interior.p05 >= 40,
+      'лимон отрисован: заметный силуэт и светотень',
+      { alpha: lemonSingle.alpha.count, interior: [lemonSingle.interior.p05, lemonSingle.interior.p95] },
+    );
+    const lemonVsApple = await diffShots(sceneApple, sceneLemon);
+    check(lemonVsApple.diffPixels > 30000, 'кадр лимона заметно отличается от яблока', { diffPixels: lemonVsApple.diffPixels });
+    await fullShot(page, 'stage6-15-lemon-panel.png');
+    await page.locator('#undo').tap();
+    await waitSubjectSettled(page);
+    const stateUndoApple = await readStateAfterSave(page, 340);
+    check(stateUndoApple.subject === 'apple', 'отмена после выбора лимона возвращает яблоко', { subject: stateUndoApple.subject });
+    const undoApple = await domInfo(page);
+    modelPanelChecks(undoApple, 'apple', 'после отмены лимона: ');
+    const undoAppleDiff = await diffShots(sceneApple, await sceneShot(page));
+    check(undoAppleDiff.diffPixels === 0 && undoAppleDiff.maxDiff === 0, 'отмена возвращает попиксельно тот же кадр яблока', undoAppleDiff);
+    record(section, 'propsAppleLemon', {
+      appleAlpha: appleSingle.alpha.count,
+      lemonAlpha: lemonSingle.alpha.count,
+      appleVsHoudonDiff: appleVsHoudon.diffPixels,
+      lemonVsAppleDiff: lemonVsApple.diffPixels,
+      reloadAppleDiff: reloadAppleDiff.diffPixels,
+      undoAppleDiff: undoAppleDiff.diffPixels,
+      artifacts: ['stage6-15-apple-scene.png', 'stage6-15-apple-panel.png', 'stage6-15-lemon-scene.png', 'stage6-15-lemon-panel.png'],
+    });
+  });
+
+  /* --- B3. Новые модели этапа 7: череп, гипсовая девушка, губы, глаз, нос, ухо --- */
+  const NEW_MODELS_7 = [
+    { id: 'skull', name: 'Череп', canvas: /череп/i, live: /череп/i },
+    { id: 'female_plaster', name: 'Гипсовая девушка', canvas: /бюст девушки/i, live: /гипсовая девушка/i },
+    { id: 'lips', name: 'Губы', canvas: /губ[а-я]*/i, live: /губы/i },
+    { id: 'eye', name: 'Глаз', canvas: /фрагмент глаза/i, live: /глаз/i },
+    { id: 'nose', name: 'Нос', canvas: /фрагмент лица с носом/i, live: /нос/i },
+    { id: 'ear', name: 'Ухо', canvas: /рельеф уха/i, live: /ухо/i },
+  ];
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const sceneDefault = await sceneShot(page);
+    await openModelPanel(page);
+    const records7 = {};
+    for (const model of NEW_MODELS_7) {
+      const card = page.locator(`#model-card-${model.id}`);
+      await card.scrollIntoViewIfNeeded();
+      await card.tap();
+      await waitSubjectSettled(page);
+      const chosen = await readStateAfterSave(page, 340);
+      assertState(chosen, { ...DEFAULT_STATE, subject: model.id, hasRotated: true }, 0.001, `этап 7: после выбора «${model.name}»`);
+      const after = await domInfo(page);
+      modelPanelChecks(after, model.id, `${model.id}: `);
+      check(model.canvas.test(after.attrs.canvasLabel), `${model.id}: подпись холста для VoiceOver описывает модель`, { label: after.attrs.canvasLabel });
+      check((after.attrs.modelAriaLabel || '').includes(model.name), `${model.id}: имя кнопки «Модель» содержит «${model.name}»`, { label: after.attrs.modelAriaLabel });
+      check(model.live.test(after.attrs.liveStatus), `${model.id}: выбор озвучен через live-регион`, { live: after.attrs.liveStatus });
+      check(after.attrs.undoDisabled === false && after.app.canUndo === 'true', `${model.id}: выбор — шаг истории, «Отменить» доступна`);
+      const shot = await sceneShot(page, `stage6-15-${model.id}-scene.png`);
+      const single = await analyzeSingle(shot, PORTRAIT.width, PORTRAIT.height);
+      check(single.alpha.count > 20000 && single.interior.p95 - single.interior.p05 >= 30, `${model.id}: модель отрисована — заметный силуэт и светотень`, { alpha: single.alpha.count, interior: [single.interior.p05, single.interior.p95] });
+      const vsDefault = await diffShots(sceneDefault, shot);
+      check(vsDefault.diffPixels > 15000, `${model.id}: кадр заметно отличается от обрубовки`, { diffPixels: vsDefault.diffPixels });
+      await fullShot(page, `stage6-15-${model.id}-panel.png`);
+      await page.locator('#undo').tap();
+      await waitSubjectSettled(page);
+      const undone = await readStateAfterSave(page, 340);
+      assertState(undone, { ...DEFAULT_STATE, hasRotated: true }, 0.001, `этап 7: отмена после «${model.name}» возвращает обрубовку`);
+      const undoInfo = await domInfo(page);
+      check(undoInfo.attrs.modelPressed.startsWith('head_structure:true'), `${model.id}: после отмены снова выбрана обрубовка`);
+      const undoDiff = await diffShots(sceneDefault, await sceneShot(page));
+      check(undoDiff.diffPixels === 0 && undoDiff.maxDiff === 0, `${model.id}: отмена возвращает попиксельно тот же кадр обрубовки`, undoDiff);
+      records7[model.id] = { alpha: single.alpha.count, vsDefault: vsDefault.diffPixels, undoDiff: undoDiff.diffPixels };
+    }
+    record(section, 'newModelsStage7', records7);
+  });
+
   /* --- C. «Для рисования» и «В Фото» с выбранной моделью --- */
   await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
     await openModelPanel(page);
@@ -8272,13 +8519,13 @@ async function sectionModelChoice(shared) {
       checkClosedFresh(info, { rotated: true });
       await openModelPanel(page);
       const open = await domInfo(page);
-      modelPanelChecks(open, 'houdon', `${name} ${viewport.width}×${viewport.height}: `);
+      modelPanelChecks(open, 'head_structure', `${name} ${viewport.width}×${viewport.height}: `);
       const labelMetrics = await modelLabelMetrics(page);
       const labelSummary = summarizeLabels(labelMetrics);
       const labelsOk = labelsHealthy(labelMetrics);
       check(
         labelsOk,
-        `${name} ${viewport.width}×${viewport.height}: все 6 подписей (имена и пояснения) не обрезаны, переносятся только целыми словами, без строк из одной буквы`,
+        `${name} ${viewport.width}×${viewport.height}: все 14 подписей (имена и пояснения) не обрезаны, переносятся только целыми словами, без строк из одной буквы`,
         labelSummary,
       );
       if (name === 'альбом') {
@@ -8290,7 +8537,7 @@ async function sectionModelChoice(shared) {
         );
       }
       record(section, `labels_${viewport.width}x${viewport.height}`, { ok: labelsOk, cards: labelSummary });
-      check(open.modelScroll.h <= open.modelScroll.ch + 1 && open.modelScroll.w <= open.modelScroll.cw + 1, `${name}: панель «Модель» помещается целиком, без прокрутки`, open.modelScroll);
+      check(open.modelScroll.h > open.modelScroll.ch + 1 && open.modelScroll.w <= open.modelScroll.cw + 1, `${name}: панель «Модель» с 14 карточками прокручивается по вертикали, горизонтальной прокрутки нет`, open.modelScroll);
       await fullShot(page, `stage6-15-model-${viewport.width}x${viewport.height}.png`);
       await page.locator('#model-card-sphere').tap();
       await waitSubjectSettled(page);
@@ -8312,7 +8559,7 @@ async function sectionModelChoice(shared) {
     const labelsLarge = await modelLabelMetrics(page);
     check(
       labelsHealthy(labelsLarge),
-      'текст 200%: все 6 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет; вертикальная прокрутка панели допустима',
+      'текст 200%: все 14 подписей (имена и пояснения) видны целиком — слова не разорваны, строк из одной буквы и обрезки нет; вертикальная прокрутка панели допустима',
       summarizeLabels(labelsLarge),
     );
     record(section, 'labels_200pct', { ok: labelsHealthy(labelsLarge), cards: summarizeLabels(labelsLarge) });
@@ -8375,12 +8622,12 @@ async function sectionModelChoice(shared) {
       checkClosedFresh(info, { rotated: true });
       const before = await page.evaluate((key) => localStorage.getItem(key), KEY);
       check(JSON.parse(before).version === 3 && JSON.parse(before).hairVisible === false, 'до первого действия старый снимок версии 3 не переписан');
-      check(/обрубовк[а-я]* по Гудону/i.test(info.attrs.canvasLabel), 'снимок версии 3 открывается с обрубовкой по Гудону');
+      check(/плоскостн[а-я]* обрубовк[а-я]*/i.test(info.attrs.canvasLabel), 'снимок версии 3 без subject открывается с плоскостной обрубовкой (новый DEFAULT_SUBJECT)');
       const labelBefore = info.attrs.canvasLabel;
       const storedBefore = await readState(page);
       await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
       const migrated = await readStateAfterSave(page, 380);
-      check(migrated.version === 6 && migrated.subject === 'houdon' && migrated.thirdLight === null, 'после первого действия снимок v3 сохраняется как v6 с subject=houdon и thirdLight=null', { version: migrated.version, subject: migrated.subject, thirdLight: migrated.thirdLight });
+      check(migrated.version === 6 && migrated.subject === 'head_structure' && migrated.thirdLight === null, 'после первого действия снимок v3 сохраняется как v6 с subject=head_structure и thirdLight=null', { version: migrated.version, subject: migrated.subject, thirdLight: migrated.thirdLight });
       check(!('hairVisible' in migrated), 'hairVisible из старого снимка отброшен');
       check(migrated.azimuth === 100 && migrated.elevation === 20, 'азимут и высота первой лампы сохранены', { azimuth: migrated.azimuth, elevation: migrated.elevation });
       const legacyLight = (lamp, withPosition) => ({
@@ -8540,6 +8787,46 @@ async function sectionModelChoice(shared) {
     const legacyVsExplicit = await diffShots(legacyIlyaScene, explicitScene);
     check(legacyVsExplicit.diffPixels === 0 && legacyVsExplicit.maxDiff === 0, 'снимок с прежним subject=ilya даёт попиксельно тот же кадр, что и явный subject=male_anatomy с теми же светом и позой', legacyVsExplicit);
     record(section, 'legacyIlyaPixels', { diffPixels: legacyVsExplicit.diffPixels, maxDiff: legacyVsExplicit.maxDiff });
+  });
+
+  /* --- H. Обрубовка по Гудону заменена 22.12.2026: старый снимок с subject 'houdon'
+   * открывается с новой плоскостной обрубовкой head_structure, сохраняя свет, позу и кадр;
+   * до первого действия сырые байты localStorage не переписаны, после — subject=head_structure. --- */
+  const legacyHoudonSeed = { ...DEFAULT_STATE, subject: 'houdon', yaw: 48, pitch: 5, hasRotated: true };
+  let legacyHoudonScene = null;
+  await withSession({ viewport: PORTRAIT, seed: legacyHoudonSeed }, async ({ page }) => {
+    const info = await domInfo(page);
+    checkShell(info, PORTRAIT, 'bottom');
+    checkClosedFresh(info, { rotated: true });
+    check(/плоскостн[а-я]* обрубовк[а-я]*/i.test(info.attrs.canvasLabel) && !/по Гудону/i.test(info.attrs.canvasLabel), 'старый снимок с subject=houdon открывается с новой плоскостной обрубовкой', { label: info.attrs.canvasLabel });
+    check(info.attrs.modelPressed.startsWith('head_structure:true') && !info.attrs.modelPressed.includes('houdon'), 'в панели выбрана карточка head_structure, карточки houdon нет', { pressed: info.attrs.modelPressed });
+    await openModelPanel(page);
+    modelPanelChecks(await domInfo(page), 'head_structure', 'снимок houdon: ');
+    await page.locator('#model-done').tap();
+    await page.waitForSelector('#app[data-panel="closed"]');
+    await page.waitForTimeout(240);
+    const before = await readState(page);
+    check(before.subject === 'houdon' && before.yaw === 48 && before.pitch === 5 && before.azimuth === 322 && before.elevation === 36, 'до первого действия прежний снимок houdon не переписан (свет и поза на месте)', { subject: before.subject, yaw: before.yaw, pitch: before.pitch, azimuth: before.azimuth, elevation: before.elevation });
+    legacyHoudonScene = await sceneShot(page, 'stage6-15-legacy-houdon-scene.png');
+    const legacyHoudonImage = await analyzeSingle(legacyHoudonScene, PORTRAIT.width, PORTRAIT.height);
+    check(legacyHoudonImage.alpha.count > 100000 && legacyHoudonImage.interior.p95 - legacyHoudonImage.interior.p05 >= 40, 'новая обрубовка из старого снимка houdon отрисована: заметный силуэт и светотень', { alpha: legacyHoudonImage.alpha.count, interior: [legacyHoudonImage.interior.p05, legacyHoudonImage.interior.p95] });
+    await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
+    const saved = await readStateAfterSave(page, 380);
+    check(saved.version === 6 && saved.subject === 'head_structure', 'после первого действия houdon сохраняется как head_structure в версии 6', { version: saved.version, subject: saved.subject });
+    check(saved.azimuth === 322 && saved.elevation === 36 && stableJson(saved.primaryLight) === stableJson(DEFAULT_STATE.primaryLight), 'свет первой лампы сохранён при houdon→head_structure', { azimuth: saved.azimuth, elevation: saved.elevation, primaryLight: saved.primaryLight });
+    check(saved.pitch === 5 && Math.abs(saved.yaw - 48) > 1 && saved.hasRotated === true, 'поза сохранена, жест поворота применён поверх неё (houdon→head_structure)', { yaw: saved.yaw, pitch: saved.pitch });
+    await reloadScene(page);
+    const reloaded = await domInfo(page);
+    check(/плоскостн[а-я]* обрубовк[а-я]*/i.test(reloaded.attrs.canvasLabel), 'после reload мигрированный снимок остаётся с новой обрубовкой', { label: reloaded.attrs.canvasLabel });
+    check((await readState(page)).subject === 'head_structure', 'после reload в localStorage subject=head_structure (а не houdon)');
+    record(section, 'legacyHoudon', { savedSubject: saved.subject, azimuth: saved.azimuth, elevation: saved.elevation, yaw: saved.yaw, alpha: legacyHoudonImage.alpha.count, artifact: 'stage6-15-legacy-houdon-scene.png' });
+  });
+  // Явный subject 'head_structure' с теми же светом и позой даёт попиксельно тот же кадр.
+  await withSession({ viewport: PORTRAIT, seed: { ...legacyHoudonSeed, subject: 'head_structure' } }, async ({ page }) => {
+    const explicitScene = await sceneShot(page);
+    const legacyVsExplicit = await diffShots(legacyHoudonScene, explicitScene);
+    check(legacyVsExplicit.diffPixels === 0 && legacyVsExplicit.maxDiff === 0, 'снимок с прежним subject=houdon даёт попиксельно тот же кадр, что и явный subject=head_structure с теми же светом и позой', legacyVsExplicit);
+    record(section, 'legacyHoudonPixels', { diffPixels: legacyVsExplicit.diffPixels, maxDiff: legacyVsExplicit.maxDiff });
   });
 }
 
@@ -9424,11 +9711,7 @@ async function sectionBackdropSurface() {
       const modelBottom = silhouette.alpha.bboxCss[3];
       await openModelPanel(page);
       const mInfo = await envUiInfo(page);
-      if (!large) {
-        check(mInfo.scroll.h <= mInfo.scroll.ch + 1, `${name}: вкладка «Модель» помещается в панель без прокрутки`, mInfo.scroll);
-      } else {
-        check(mInfo.scroll.h > mInfo.scroll.ch + 1, `${name}: при 200% вкладка «Модель» прокручивается внутри панели`, mInfo.scroll);
-      }
+      check(mInfo.scroll.h > mInfo.scroll.ch + 1 && mInfo.scroll.w <= mInfo.scroll.cw + 1, `${name}: вкладка «Модель» с 14 карточками прокручивается по вертикали, горизонтальной прокрутки нет`, mInfo.scroll);
       const tabsM = await sceneTabUi(page);
       check(tabsM.tabs.every((t) => t.scrollW <= t.clientW + 1), `${name}: подписи вкладок («Модель», «Фон», «Поверхность») не обрезаны и не разорваны`, tabsM.tabs.map((t) => [t.id, t.scrollW, t.clientW]));
       check(tabsM.tabs.every((t) => t.w >= 44 && t.h >= 44), `${name}: вкладки — цели ≥44×44`, tabsM.tabs.map((t) => [t.w, t.h]));

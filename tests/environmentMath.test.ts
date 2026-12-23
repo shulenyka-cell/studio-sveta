@@ -23,12 +23,24 @@ import {
 } from '../src/environmentMath';
 import { PHOTO_RATIOS } from '../src/photoExport';
 
-/** restBounds всех восьми моделей в системе pivot (вычислены по GLB/примитивам). */
+/** restBounds всех актуальных моделей этапа 7 (и трёх исторических) в системе pivot; вычислены по GLB и targetHeight/offsetY из src/subjects.ts. */
 const MODEL_BOUNDS: Record<string, Bounds3> = {
+  head_structure: { minX: -1.927, maxX: 1.927, minY: -4.33, maxY: 3.47, minZ: -2.767, maxZ: 2.767 },
+  // houdon — историческая запись прежней обрубовки по Гудону (заменена 22.12.2026, файл удалён из public).
   houdon: { minX: -2.33, maxX: 2.33, minY: -4.12, maxY: 3.28, minZ: -2.71, maxZ: 2.71 },
   david: { minX: -2.67, maxX: 2.67, minY: -4.39, maxY: 3.61, minZ: -2.79, maxZ: 2.79 },
   female_anatomy: { minX: -1.89, maxX: 1.89, minY: -3.66, maxY: 2.74, minZ: -2.5, maxZ: 2.5 },
   male_anatomy: { minX: -1.99, maxX: 1.99, minY: -3.04, maxY: 3.36, minZ: -2.54, maxZ: 2.54 },
+  skull: { minX: -2.172, maxX: 2.172, minY: -3.62, maxY: 2.78, minZ: -2.807, maxZ: 2.807 },
+  female_plaster: { minX: -1.465, maxX: 1.465, minY: -4, maxY: 2.4, minZ: -1.766, maxZ: 1.766 },
+  // Учебные фрагменты (kind 'fragment'): targetHeight/offsetY — см. src/subjects.ts.
+  lips: { minX: -2.878, maxX: 2.878, minY: -2.5, maxY: 2.5, minZ: -1.585, maxZ: 1.585 },
+  eye: { minX: -3.106, maxX: 3.106, minY: -2.4, maxY: 2.4, minZ: -1.705, maxZ: 1.705 },
+  nose: { minX: -2.322, maxX: 2.322, minY: -2.3, maxY: 2.3, minZ: -1.374, maxZ: 1.374 },
+  ear: { minX: -2.5, maxX: 2.5, minY: -2.5, maxY: 2.5, minZ: -0.897, maxZ: 0.897 },
+  // Яблоко и лимон — targetHeight 6.0, offsetY 0 (как у куба); размеры по фактическим GLB.
+  apple: { minX: -2.606, maxX: 2.606, minY: -3, maxY: 3, minZ: -2.587, maxZ: 2.587 },
+  lemon: { minX: -2.962, maxX: 2.962, minY: -3, maxY: 3, minZ: -5.011, maxZ: 5.011 },
   model_woman: { minX: -2.86, maxX: 2.86, minY: -3.34, maxY: 3.06, minZ: -1.97, maxZ: 1.97 },
   ilya: { minX: -2.38, maxX: 2.38, minY: -3.18, maxY: 3.22, minZ: -2.04, maxZ: 2.04 },
   cube: { minX: -3.78, maxX: 3.78, minY: -4.278, maxY: 4.278, minZ: -4.674, maxZ: 4.674 },
@@ -413,7 +425,7 @@ describe('покрытие кадра: циклорама и столешниц�
 
   it('в узкой нижней раскладке камера действительно оказывается ниже столешницы — фартук обязателен', () => {
     const narrow = screenCoverageCamera(540, 900, 1);
-    expect(narrow.y).toBeLessThan(MODEL_BOUNDS.houdon!.minY);
+    expect(narrow.y).toBeLessThan(MODEL_BOUNDS.head_structure!.minY);
     expect(narrow.y).toBeLessThan(MODEL_BOUNDS.david!.minY);
     const seatY = MODEL_BOUNDS.david!.minY;
     // Без фартука (apronZ = −1000, то есть далеко позади) верхняя грань снизу не видна:
@@ -436,7 +448,7 @@ describe('покрытие кадра: циклорама и столешниц�
     ] as const) {
       const camera = screenCoverageCamera(width, height, 1);
       expect(camera.y).toBeGreaterThan(MODEL_BOUNDS.david!.minY);
-      expect(camera.y).toBeGreaterThan(MODEL_BOUNDS.houdon!.minY);
+      expect(camera.y).toBeGreaterThan(MODEL_BOUNDS.head_structure!.minY);
     }
     for (const ratio of PHOTO_RATIOS) {
       const camera = photoCoverageCamera(ratio.width, ratio.height, 1, 820, 1180);

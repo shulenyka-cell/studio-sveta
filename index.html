@@ -19,7 +19,7 @@
       <canvas
         id="scene"
         class="scene"
-        aria-label="Объёмная гипсовая обрубовка по Гудону: голова с крупными плоскостями лба, скул, носа, рта и челюсти, шея и постамент. Одним пальцем поверните, двумя пальцами измените масштаб; двигайте ими вместе, чтобы переместить увеличенный кадр. Колесо мыши тоже меняет масштаб, правая кнопка мыши перемещает кадр."
+        aria-label="Объёмная гипсовая плоскостная обрубовка: голова с крупными гранями лба, бровных дуг, скул, носа, губ и подбородка, с шеей и основанием. Одним пальцем поверните, двумя пальцами измените масштаб; двигайте ими вместе, чтобы переместить увеличенный кадр. Колесо мыши тоже меняет масштаб, правая кнопка мыши перемещает кадр."
       ></canvas>
 
       <!-- Режим «Для рисования»: прозрачный слой перехватывает касания и колесо,
@@ -278,18 +278,18 @@
             <p id="model-note" class="model-note">Выберите, что рисуете. Ракурс и свет сохранятся.</p>
             <div id="model-grid" class="model-grid" role="group" aria-labelledby="model-note">
               <button
-                id="model-card-houdon"
+                id="model-card-head_structure"
                 class="model-card"
                 type="button"
-                data-subject="houdon"
+                data-subject="head_structure"
                 aria-pressed="true"
-                aria-label="Гудон — обрубовка по Гудону"
+                aria-label="Обрубовка — плоскостная голова"
               >
                 <span class="model-thumb">
-                  <img data-thumb="ui/models/houdon.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                  <img data-thumb="ui/models/head_structure.png" alt="" width="160" height="120" draggable="false" decoding="async" />
                 </span>
-                <span class="model-name">Гудон</span>
-                <span class="model-kind">обрубовка</span>
+                <span class="model-name">Обрубовка</span>
+                <span class="model-kind">плоскостная голова</span>
                 <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                   <path d="M5 12.5l4.2 4.2L19 6.8" />
                 </svg>
@@ -341,6 +341,142 @@
                 </span>
                 <span class="model-name">Анатомия мужчины</span>
                 <span class="model-kind">учебный этюд</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-skull"
+                class="model-card"
+                type="button"
+                data-subject="skull"
+                aria-pressed="false"
+                aria-label="Череп — анатомия"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/skull.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Череп</span>
+                <span class="model-kind">анатомия</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-female_plaster"
+                class="model-card"
+                type="button"
+                data-subject="female_plaster"
+                aria-pressed="false"
+                aria-label="Гипсовая девушка — бюст"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/female_plaster.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Гипсовая девушка</span>
+                <span class="model-kind">бюст</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-lips"
+                class="model-card"
+                type="button"
+                data-subject="lips"
+                aria-pressed="false"
+                aria-label="Губы — фрагмент"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/lips.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Губы</span>
+                <span class="model-kind">фрагмент</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-eye"
+                class="model-card"
+                type="button"
+                data-subject="eye"
+                aria-pressed="false"
+                aria-label="Глаз — фрагмент"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/eye.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Глаз</span>
+                <span class="model-kind">фрагмент</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-nose"
+                class="model-card"
+                type="button"
+                data-subject="nose"
+                aria-pressed="false"
+                aria-label="Нос — фрагмент лица"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/nose.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Нос</span>
+                <span class="model-kind">фрагмент лица</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-ear"
+                class="model-card"
+                type="button"
+                data-subject="ear"
+                aria-pressed="false"
+                aria-label="Ухо — рельеф"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/ear.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Ухо</span>
+                <span class="model-kind">рельеф</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-apple"
+                class="model-card"
+                type="button"
+                data-subject="apple"
+                aria-pressed="false"
+                aria-label="Яблоко — натюрморт"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/apple.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Яблоко</span>
+                <span class="model-kind">натюрморт</span>
+                <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 12.5l4.2 4.2L19 6.8" />
+                </svg>
+              </button>
+              <button
+                id="model-card-lemon"
+                class="model-card"
+                type="button"
+                data-subject="lemon"
+                aria-pressed="false"
+                aria-label="Лимон — натюрморт"
+              >
+                <span class="model-thumb">
+                  <img data-thumb="ui/models/lemon.png" alt="" width="160" height="120" draggable="false" decoding="async" />
+                </span>
+                <span class="model-name">Лимон</span>
+                <span class="model-kind">натюрморт</span>
                 <svg class="model-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                   <path d="M5 12.5l4.2 4.2L19 6.8" />
                 </svg>
