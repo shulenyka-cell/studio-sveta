@@ -73,6 +73,11 @@
  * 568×320, 640×360, 480×300 и с текстом 200% — 844×390, 740×360, 568×320:
  * подсказка целиком на экране, её центр — в свободной области, верхние
  * кнопки не перекрыты; скриншоты stage19-issue5-*.png.
+ * Issue #2 (короткие телефоны с текстом 200%): 844×390, 740×360, 568×320
+ * (боковая панель) и 320×568 (нижняя): вкладки «Сцены» — одна строка с
+ * горизонтальной прокруткой, шапка ≤60% высоты панели, под ней остаётся
+ * видимая область содержимого, каждая вкладка нажимается и переключает
+ * aria-selected (запись text_200_short).
  */
 
 import { chromium } from 'playwright-core';
@@ -10317,6 +10322,311 @@ async function sectionPhones() {
       });
     });
   }
+
+  // Текст 200% на коротких телефонах (issue #2): вкладки «Сцены» — одна
+  // горизонтальная строка с собственной прокруткой, шапка компактная
+  // («Сцена» и «Готово» в одной строке), а под ней остаётся видимая область
+  // содержимого. Три альбомных размера — боковая панель 300 px
+  // (data-layout="side"), 320×568 — нижняя панель с data-narrow="true".
+  const shortPhones = [
+    { viewport: { width: 844, height: 390 }, layout: 'side' },
+    { viewport: { width: 740, height: 360 }, layout: 'side' },
+    { viewport: { width: 568, height: 320 }, layout: 'side' },
+    { viewport: { width: 320, height: 568 }, layout: 'bottom' },
+  ];
+  const shortPhoneRecords = [];
+  for (const { viewport, layout } of shortPhones) {
+    const label = `телефон ${viewport.width}×${viewport.height}, текст 200%`;
+    await withSession({ viewport }, async ({ page }) => {
+      await applyLargeText(page);
+      await page.waitForTimeout(360);
+      const before = await domInfo(page);
+      check(
+        before.app.textScale === 'large' && before.app.phone === 'true' && before.app.layout === layout,
+        `${label}: крупный текст, телефонный уровень и раскладка «${layout}»`,
+        before.app,
+      );
+      check(
+        before.viewport.scrollX === 0 && before.viewport.docW <= before.viewport.w && before.viewport.docH <= before.viewport.h,
+        `${label}: страница не переполняется по горизонтали и не прокручивается`,
+        before.viewport,
+      );
+
+      await page.locator('#model-trigger').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'open', null, { timeout: 4000 });
+      await waitPanelOpaque(page);
+      await page.waitForTimeout(180);
+      const info = await domInfo(page);
+      const panel = info.rects.modelPanel;
+      check(
+        info.app.panelKind === 'model' &&
+          info.visible.modelPanel === true &&
+          panel.left >= -0.5 &&
+          panel.right <= viewport.width + 0.5 &&
+          panel.top >= -0.5 &&
+          panel.bottom <= viewport.height + 0.5,
+        `${label}: панель «Сцена» открыта и целиком на экране`,
+        { panel, app: info.app },
+      );
+      check(info.modelScroll.w <= info.modelScroll.cw + 1, `${label}: у панели «Сцена» нет горизонтальной прокрутки`, info.modelScroll);
+      check(
+        info.viewport.scrollX === 0 && info.viewport.docW <= info.viewport.w,
+        `${label}: открытая панель не создаёт горизонтальной прокрутки страницы`,
+        info.viewport,
+      );
+
+      // Геометрия шапки, полосы вкладок и содержимого сразу после открытия (scrollTop = 0).
+      const opened = await page.evaluate(() => {
+        const round2 = (value) => +value.toFixed(2);
+        const box = (el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            left: round2(r.left),
+            right: round2(r.right),
+            top: round2(r.top),
+            bottom: round2(r.bottom),
+            width: round2(r.width),
+            height: round2(r.height),
+          };
+        };
+        const panelEl = document.getElementById('model-panel');
+        const topEl = panelEl.querySelector('.scene-top');
+        const tabsEl = panelEl.querySelector('.scene-tabs');
+        const paneEl = panelEl.querySelector('.scene-pane:not([hidden])');
+        panelEl.scrollTop = 0;
+        tabsEl.scrollLeft = 0;
+        const tabsStyle = getComputedStyle(tabsEl);
+        const topStyle = getComputedStyle(topEl);
+        return {
+          panel: box(panelEl),
+          header: {
+            ...box(topEl),
+            scrollHeight: topEl.scrollHeight,
+            clientHeight: topEl.clientHeight,
+            maxHeight: topStyle.maxHeight,
+            overflowY: topStyle.overflowY,
+          },
+          tabs: {
+            ...box(tabsEl),
+            clientWidth: tabsEl.clientWidth,
+            scrollWidth: tabsEl.scrollWidth,
+            clientHeight: tabsEl.clientHeight,
+            scrollHeight: tabsEl.scrollHeight,
+            flexDirection: tabsStyle.flexDirection,
+            flexWrap: tabsStyle.flexWrap,
+            overflowX: tabsStyle.overflowX,
+          },
+          pane: { ...box(paneEl), id: paneEl.id },
+        };
+      });
+      check(
+        opened.tabs.flexDirection === 'row' && opened.tabs.flexWrap === 'nowrap' && opened.tabs.overflowX === 'auto',
+        `${label}: вкладки «Сцены» — одна горизонтальная строка с прокруткой`,
+        opened.tabs,
+      );
+      check(
+        opened.tabs.scrollHeight <= opened.tabs.clientHeight + 1,
+        `${label}: полоса вкладок не переносится и не обрезает подписи по высоте`,
+        opened.tabs,
+      );
+      check(
+        opened.tabs.scrollWidth > opened.tabs.clientWidth + 1,
+        `${label}: при 200% три вкладки шире панели, полоса вкладок прокручивается по горизонтали`,
+        opened.tabs,
+      );
+      const headerShare = round(opened.header.height / opened.panel.height, 3);
+      check(
+        opened.header.height <= opened.panel.height * 0.6 + 0.01,
+        `${label}: шапка «Сцены» занимает не больше 60% высоты панели`,
+        { header: opened.header, panel: opened.panel, share: headerShare },
+      );
+      check(
+        opened.header.overflowY === 'auto' && opened.header.scrollHeight <= opened.header.clientHeight + 1,
+        `${label}: шапка «Сцены» целиком помещается без собственной прокрутки (страховочный предел 40vh не срабатывает)`,
+        opened.header,
+      );
+      check(
+        opened.pane.top >= opened.header.bottom - 0.5 && opened.pane.bottom > opened.panel.bottom,
+        `${label}: содержимое вкладки начинается сразу под шапкой и продолжается ниже панели (прокручивается)`,
+        { pane: opened.pane, header: opened.header, panel: opened.panel },
+      );
+      const visiblePane = round(opened.panel.bottom - opened.header.bottom, 2);
+      check(
+        visiblePane >= 40,
+        `${label}: под шапкой остаётся не меньше 40 px видимой области содержимого`,
+        { visiblePane, panel: opened.panel, header: opened.header },
+      );
+
+      const initialTabs = await page.evaluate(() =>
+        [...document.querySelectorAll('.scene-tab')].map((tab) => ({
+          id: tab.id,
+          selected: tab.getAttribute('aria-selected'),
+          paneHidden: document.getElementById(tab.getAttribute('aria-controls')).hidden,
+        })),
+      );
+      check(
+        initialTabs.length === 3 && initialTabs.every((tab, index) => tab.selected === String(index === 0) && tab.paneHidden === (index !== 0)),
+        `${label}: до касаний выбрана только вкладка «Модель»`,
+        initialTabs,
+      );
+
+      // Порядок касаний backdrop → surface → model: каждая вкладка до нажатия
+      // не выбрана, поэтому касание обязано переключить aria-selected.
+      const tabResults = [];
+      for (const kind of ['backdrop', 'surface', 'model']) {
+        const tabId = `scene-tab-${kind}`;
+        const paneId = `scene-pane-${kind}`;
+        const hit = await page.evaluate((id) => {
+          const round2 = (value) => +value.toFixed(2);
+          const tab = document.getElementById(id);
+          const strip = tab.closest('.scene-tabs');
+          // Полоса вкладок прокручивается к нужной вкладке (страница и панель не двигаются).
+          tab.scrollIntoView({ block: 'nearest', inline: 'center' });
+          const r = tab.getBoundingClientRect();
+          const sr = strip.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          const stack = document.elementsFromPoint(cx, cy);
+          return {
+            wasSelected: tab.getAttribute('aria-selected'),
+            cx: round2(cx),
+            cy: round2(cy),
+            left: round2(r.left),
+            right: round2(r.right),
+            width: round2(r.width),
+            height: round2(r.height),
+            stripLeft: round2(sr.left),
+            stripRight: round2(sr.right),
+            stripScrollLeft: strip.scrollLeft,
+            stripScrollWidth: strip.scrollWidth,
+            stripClientWidth: strip.clientWidth,
+            topElement: stack[0] ? stack[0].id || stack[0].className || stack[0].tagName : null,
+            // Верхний элемент в точке центра — сама вкладка; canvas лежит
+            // ниже панели в стеке и не должен быть первым получателем касания.
+            hitTab: stack[0] === tab,
+            overCanvas: stack[0] ? stack[0].id === 'scene' : false,
+          };
+        }, tabId);
+        check(hit.hitTab && !hit.overCanvas, `${label}: центр вкладки «${kind}» попадает во вкладку, а не в canvas`, hit);
+        check(hit.width >= 44 && hit.height >= 44, `${label}: вкладка «${kind}» — зона касания ≥44×44`, hit);
+        check(
+          hit.wasSelected === 'false' && hit.left >= hit.stripLeft - 0.5 && hit.right <= hit.stripRight + 0.5,
+          `${label}: прокрутка полосы показывает вкладку «${kind}» целиком, и она ещё не выбрана`,
+          hit,
+        );
+
+        await page.locator(`#${tabId}`).tap();
+        await page.waitForTimeout(140);
+        const switched = await page.evaluate(
+          ({ id, pid }) => {
+            const tabs = [...document.querySelectorAll('.scene-tab')];
+            return {
+              selected: document.getElementById(id).getAttribute('aria-selected'),
+              active: tabs.filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.id),
+              visiblePanes: [...document.querySelectorAll('.scene-pane')].filter((pane) => !pane.hidden).map((pane) => pane.id),
+              tabIndexes: tabs.map((tab) => tab.tabIndex),
+              expectedPane: pid,
+            };
+          },
+          { id: tabId, pid: paneId },
+        );
+        check(
+          switched.selected === 'true' &&
+            switched.active.length === 1 &&
+            switched.active[0] === tabId &&
+            switched.visiblePanes.length === 1 &&
+            switched.visiblePanes[0] === paneId,
+          `${label}: касание вкладки «${kind}» переключает aria-selected и открывает её панель`,
+          switched,
+        );
+
+        // Первая карточка вкладки после scrollIntoView должна оказаться в
+        // видимой области под липкой шапкой. Карточка при 200% выше панели
+        // 568×320 (257 px против 200 px), поэтому проверяем видимую часть и
+        // горизонтальные границы панели, а не полное вхождение по высоте.
+        const content = await page.evaluate(({ id, pid }) => {
+          const round2 = (value) => +value.toFixed(2);
+          const panel = document.getElementById('model-panel');
+          const top = panel.querySelector('.scene-top');
+          const pane = document.getElementById(pid);
+          panel.scrollTop = 0;
+          const card = pane.querySelector('.model-card, .scene-choice-card');
+          if (!card) return { card: null, paneId: pane.id };
+          card.scrollIntoView({ block: 'center', inline: 'nearest' });
+          const pr = panel.getBoundingClientRect();
+          const hr = top.getBoundingClientRect();
+          const r = card.getBoundingClientRect();
+          return {
+            paneId: pane.id,
+            cardId: card.id,
+            cardClass: card.className,
+            left: round2(r.left),
+            right: round2(r.right),
+            top: round2(r.top),
+            bottom: round2(r.bottom),
+            width: round2(r.width),
+            height: round2(r.height),
+            panelLeft: round2(pr.left),
+            panelRight: round2(pr.right),
+            panelTop: round2(pr.top),
+            panelBottom: round2(pr.bottom),
+            headerBottom: round2(hr.bottom),
+            scrollTop: panel.scrollTop,
+            panelScrollHeight: panel.scrollHeight,
+            panelClientHeight: panel.clientHeight,
+            visibleBelowHeader: round2(Math.max(0, Math.min(r.bottom, pr.bottom) - Math.max(r.top, hr.bottom))),
+            horizontallyInside: r.left >= pr.left - 0.5 && r.right <= pr.right + 0.5,
+            belowStickyHeader: r.bottom > hr.bottom + 0.5,
+          };
+        }, { id: tabId, pid: paneId });
+        const minVisibleCard = Math.min(40, visiblePane - 4);
+        check(
+          content.paneId === paneId &&
+            content.cardId &&
+            content.horizontallyInside &&
+            content.belowStickyHeader &&
+            content.visibleBelowHeader >= minVisibleCard,
+          `${label}: первая карточка вкладки «${kind}» после scrollIntoView видна под липкой шапкой в пределах панели по ширине`,
+          content,
+        );
+        check(
+          content.scrollTop > 0 && content.panelScrollHeight > content.panelClientHeight + 1,
+          `${label}: содержимое вкладки «${kind}» докручивается внутри панели`,
+          content,
+        );
+        tabResults.push({
+          kind,
+          hitTab: hit.hitTab,
+          overCanvas: hit.overCanvas,
+          tabWidth: hit.width,
+          tabHeight: hit.height,
+          stripScrollLeft: hit.stripScrollLeft,
+          selectedAfterTap: switched.selected,
+          firstCard: { id: content.cardId, height: content.height, visibleBelowHeader: content.visibleBelowHeader, scrollTop: content.scrollTop },
+        });
+      }
+
+      await page.evaluate(() => {
+        const panelEl = document.getElementById('model-panel');
+        if (panelEl) panelEl.scrollTop = 0;
+      });
+      await page.waitForTimeout(100);
+      const artifact = `stage19-${viewport.width}x${viewport.height}-200-scene.png`;
+      await fullShot(page, artifact);
+      shortPhoneRecords.push({
+        viewport,
+        layout,
+        panel,
+        header: opened.header,
+        headerShare,
+        visiblePane,
+        tabs: opened.tabs,
+        tabResults,
+        artifact,
+      });
+    });
+  }
+  record(section, 'text_200_short', { viewports: shortPhoneRecords });
 }
 
 
