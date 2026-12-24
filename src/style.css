@@ -394,11 +394,14 @@ input {
 }
 
 .save-fallback-panel {
+  --dialog-pad-top: 22px;
+  --dialog-pad-inline: 22px;
   padding: 22px 22px 20px;
 }
 
 .save-fallback-title {
-  margin: 0 0 10px;
+  --dialog-title-gap: 10px;
+  margin: 0;
   color: #f5f7f9;
   font-size: 1.3125rem;
   font-weight: 650;
@@ -493,16 +496,40 @@ input {
 }
 
 .photo-format-panel {
+  --dialog-pad-top: 22px;
+  --dialog-pad-inline: 22px;
   padding: 22px 22px 20px;
 }
 
 .photo-format-title {
-  margin: 0 0 8px;
+  --dialog-title-gap: 8px;
+  margin: 0;
   color: #f5f7f9;
   font-size: 1.3125rem;
   font-weight: 650;
   line-height: 1.22;
   letter-spacing: -0.01em;
+}
+
+/*
+ * При тексте 200% содержимое диалогов «Формат снимка» и «Не удалось сохранить…»
+ * выше их max-height, поэтому прокручивается сам <dialog>. Заголовок — закреплённая
+ * непрозрачная шапка: при прокрутке он остаётся у верхнего края, а остальное
+ * содержимое уходит под его фон. Отрицательные поля компенсируют поля панели
+ * (переменные выше), поэтому до прокрутки вид и отступы не меняются. Нижний
+ * отступ шапки равен прежнему отступу под заголовком: прокрученный текст
+ * обрезается на 8–10 px ниже букв, а не по их нижнему краю. Скругление 24px
+ * у диалога обрезает фон шапки по своим углам.
+ */
+.save-fallback-title,
+.photo-format-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-top: calc(-1 * var(--dialog-pad-top));
+  margin-inline: calc(-1 * var(--dialog-pad-inline));
+  padding: var(--dialog-pad-top) var(--dialog-pad-inline) var(--dialog-title-gap);
+  background: #23272e;
 }
 
 .photo-format-note {
@@ -3129,6 +3156,8 @@ input {
 
 .app[data-phone="true"] .photo-format-panel,
 .app[data-phone="true"] .save-fallback-panel {
+  --dialog-pad-top: 16px;
+  --dialog-pad-inline: 14px;
   padding: 16px 14px 14px;
 }
 
