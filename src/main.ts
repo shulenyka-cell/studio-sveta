@@ -375,6 +375,19 @@ function showSaveNotice(message: string, duration = SAVE_NOTICE_MS): void {
   announce(message);
 }
 
+/**
+ * Прокручивает диалог к началу. При крупном тексте содержимое выше
+ * max-height, а фокус на кнопке внизу заставляет браузер (Firefox 162)
+ * прокрутить диалог вниз ещё до отрисовки. Сброс повторяется в следующем
+ * кадре — на случай, если браузер докрутит контейнер после фокуса.
+ */
+function resetDialogScroll(dialog: HTMLDialogElement): void {
+  dialog.scrollTop = 0;
+  requestAnimationFrame(() => {
+    if (dialog.open) dialog.scrollTop = 0;
+  });
+}
+
 function presentSaveFallback(reason: SaveFallbackReason): void {
   if (!pendingSave) return;
   hideSaveNotice();
@@ -390,6 +403,7 @@ function presentSaveFallback(reason: SaveFallbackReason): void {
     else saveFallback.setAttribute('open', '');
   }
   saveToFiles.focus({ preventScroll: true });
+  resetDialogScroll(saveFallback);
   announce(SAVE_FALLBACK_TEXT[reason]);
 }
 
@@ -426,6 +440,7 @@ function showPhotoFormat(): void {
   if (typeof photoFormat.showModal === 'function') photoFormat.showModal();
   else photoFormat.setAttribute('open', '');
   button?.focus({ preventScroll: true });
+  resetDialogScroll(photoFormat);
 }
 
 function hidePhotoFormat(): void {
