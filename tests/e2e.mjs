@@ -67,6 +67,11 @@
  * 844×390, 360×800 и 360×800 с текстом 200%: зазоры до головы и панелей,
  * отсутствие горизонтальной прокрутки, касания ≥44×44, диалоги «В Фото» и
  * запасного «Файлов», режим «Для рисования», скриншоты stage19-*.png.
+ * 24.12.2026 (fix #4): при тексте 200% на 320×568 и 568×320 диалоги «Формат
+ * снимка» и «Не удалось сохранить…» выше экрана и прокручиваются. Проверяется,
+ * что оба открываются с начала (scrollTop=0, заголовок целиком в экране),
+ * заголовок закреплён (position: sticky, непрозрачный фон) и остаётся в экране
+ * при прокрутке, а все кнопки достижимы прокруткой и имеют зону ≥44×44.
  */
 
 import { chromium } from 'playwright-core';
@@ -169,6 +174,9 @@ const NARROW = { width: 540, height: 900 };
 const PHONE_PORTRAIT = { width: 390, height: 844 };
 const PHONE_LANDSCAPE = { width: 844, height: 390 };
 const PHONE_SMALL = { width: 360, height: 800 };
+/** Узкие телефоны ишью #4 (текст 200%): портрет 320×568 и короткий альбом 568×320. */
+const PHONE_TINY = { width: 320, height: 568 };
+const PHONE_TINY_SIDE = { width: 568, height: 320 };
 /** Для отладки: E2E_SOFT=1 печатает все проваленные проверки и продолжает прогон. */
 const SOFT_CHECKS = process.env.E2E_SOFT === '1';
 const failedChecks = [];
@@ -5816,7 +5824,9 @@ async function formatInfo(page) {
       note: note ? note.textContent.trim().replace(/\s+/g, ' ') : null,
       bodyText: dialog.innerText.replace(/\s+/g, ' ').trim(),
       dialogRect: rect(dialog),
+      titleRect: rect(title),
       scroll: {
+        top: +dialog.scrollTop.toFixed(2),
         w: dialog.scrollWidth,
         cw: dialog.clientWidth,
         h: dialog.scrollHeight,
@@ -5837,6 +5847,40 @@ async function formatInfo(page) {
       },
       activeElement: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
       shareCalls: window.__shareCalls ? window.__shareCalls.length : 0,
+    };
+  });
+}
+
+/** Состояние запасного диалога «Не удалось сохранить…»: прокрутка, заголовок, кнопки. */
+async function fallbackInfo(page) {
+  return page.evaluate(() => {
+    const dialog = document.querySelector('#save-fallback');
+    const title = dialog.querySelector('.save-fallback-title');
+    const rect = (element) => {
+      const r = element.getBoundingClientRect();
+      return {
+        left: +r.left.toFixed(2),
+        top: +r.top.toFixed(2),
+        right: +r.right.toFixed(2),
+        bottom: +r.bottom.toFixed(2),
+        width: +r.width.toFixed(2),
+        height: +r.height.toFixed(2),
+      };
+    };
+    return {
+      open: dialog.open === true,
+      dialogRect: rect(dialog),
+      titleRect: rect(title),
+      scroll: {
+        top: +dialog.scrollTop.toFixed(2),
+        w: dialog.scrollWidth,
+        cw: dialog.clientWidth,
+        h: dialog.scrollHeight,
+        ch: dialog.clientHeight,
+      },
+      files: rect(dialog.querySelector('#save-to-files')),
+      close: rect(dialog.querySelector('#save-fallback-close')),
+      activeElement: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
     };
   });
 }
@@ -9823,7 +9867,7 @@ async function sectionBackdropSurface() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800        */
+/* 19. Телефоны: 390×844, 844×390, 360×800, 320×568 и 568×320 (200%)    */
 /* ------------------------------------------------------------------ */
 
 /** Пять верхних кнопок с именами для сообщений. */
@@ -10122,8 +10166,235 @@ async function phoneLayoutSession(viewport, layout, prefix, label, section) {
   });
 }
 
+/**
+ * Ишью #4: при тексте 200% на 320×568 и 568×320 содержимое диалогов «Формат
+ * снимка» и «Не удалось сохранить…» выше их max-height. Проверяется, что оба
+ * открываются с начала (scrollTop=0, заголовок и начало текста видны),
+ * заголовок закреплён и остаётся в экране при прокрутке, а все действия
+ * достижимы прокруткой и имеют зону нажатия ≥44×44.
+ */
+async function phoneTinyLargeTextDialogs(viewport, prefix, label, section) {
+  await withSession({ viewport }, async ({ page }) => {
+    await applyLargeText(page);
+    await page.waitForTimeout(360);
+    const info = await domInfo(page);
+    check(info.app.phone === 'true', `${label}, текст 200%: включён телефонный уровень (data-phone="true")`, info.app);
+    check(
+      info.app.textScale === 'large',
+      `${label}, текст 200%: приложение распознало крупный текст (data-text-scale="large")`,
+      info.app,
+    );
+
+    const photoSave = page.locator('#photo-save');
+
+    // --- «Формат снимка» ---
+    await installShareStub(page, 'resolve');
+    await photoSave.scrollIntoViewIfNeeded();
+    await openPhotoFormat(page);
+    await page.waitForTimeout(120);
+    const fmt = await formatInfo(page);
+    check(fmt.open === true, `${label}, текст 200%: окно «Формат снимка» открыто`, fmt.open);
+    check(
+      fmt.scroll.top <= 1,
+      `${label}, текст 200%: «Формат снимка» открывается с начала (scrollTop ≤ 1)`,
+      fmt.scroll,
+    );
+    check(
+      fmt.titleRect.top >= 0 &&
+        fmt.titleRect.bottom <= viewport.height &&
+        fmt.titleRect.left >= 0 &&
+        fmt.titleRect.right <= viewport.width,
+      `${label}, текст 200%: заголовок «Формат снимка» целиком в экране сразу после открытия`,
+      fmt.titleRect,
+    );
+    check(
+      fmt.scroll.h > fmt.scroll.ch,
+      `${label}, текст 200%: содержимое «Формата снимка» выше окна и прокручивается`,
+      fmt.scroll,
+    );
+    check(
+      fmt.scroll.w <= fmt.scroll.cw + 1,
+      `${label}, текст 200%: горизонтальной прокрутки в «Формате снимка» нет`,
+      fmt.scroll,
+    );
+    const formatShot = await fullShot(page, `stage19-${prefix}-200-format.png`);
+    const formatStats = await opaqueStats(formatShot);
+    check(
+      formatStats.meanLuma > 8 && formatStats.sdLuma > 3,
+      `${label}, текст 200%: «Формат снимка» отрисован, скриншот не чёрный`,
+      formatStats,
+    );
+    // Шапка закреплена: после прокрутки на 200 px заголовок всё ещё в экране.
+    await page.evaluate(() => {
+      document.querySelector('#photo-format').scrollTop = 200;
+    });
+    await page.waitForTimeout(60);
+    const fmtScrolled = await formatInfo(page);
+    check(fmtScrolled.scroll.top >= 199, `${label}, текст 200%: «Формат снимка» прокручен вниз на 200 px`, fmtScrolled.scroll);
+    check(
+      fmtScrolled.titleRect.top >= 0 && fmtScrolled.titleRect.bottom <= viewport.height,
+      `${label}, текст 200%: заголовок «Формата снимка» закреплён и остаётся в экране при прокрутке`,
+      { titleRect: fmtScrolled.titleRect, scroll: fmtScrolled.scroll },
+    );
+    // Все действия достижимы прокруткой, не прячутся под шапкой и ≥44×44.
+    const formatActions = [
+      ['1:1', '#photo-ratio-1-1'],
+      ['4:5', '#photo-ratio-4-5'],
+      ['2:3', '#photo-ratio-2-3'],
+      ['3:4', '#photo-ratio-3-4'],
+      ['16:9', '#photo-ratio-16-9'],
+      ['Отмена', '#photo-format-cancel'],
+    ];
+    const reachable = {};
+    for (const [name, selector] of formatActions) {
+      const locator = page.locator(selector);
+      // Прокручиваем диалог так, как это сделал бы человек: кнопка встаёт
+      // на 4 px ниже закреплённой шапки (центрирование scrollIntoView на
+      // 568×320 завело бы высокую кнопку под шапку).
+      const r = await locator.evaluate((element) => {
+        const dialog = element.closest('dialog');
+        const dr = dialog.getBoundingClientRect();
+        const before = element.getBoundingClientRect();
+        const headerBottom = dialog.querySelector('.photo-format-title').getBoundingClientRect().bottom - dr.top;
+        dialog.scrollTop = before.top - dr.top + dialog.scrollTop - headerBottom - 4;
+        const b = element.getBoundingClientRect();
+        const t = element.closest('dialog').querySelector('.photo-format-title').getBoundingClientRect();
+        return {
+          left: +b.left.toFixed(2),
+          top: +b.top.toFixed(2),
+          right: +b.right.toFixed(2),
+          bottom: +b.bottom.toFixed(2),
+          width: +b.width.toFixed(2),
+          height: +b.height.toFixed(2),
+          titleBottom: +t.bottom.toFixed(2),
+        };
+      });
+      await page.waitForTimeout(40);
+      reachable[name] = r;
+      check(
+        r.width >= 44 && r.height >= 44,
+        `${label}, текст 200%: «${name}» в «Формате снимка» — зона нажатия ≥44×44`,
+        r,
+      );
+      check(
+        r.left >= -0.5 && r.right <= viewport.width + 0.5 && r.top >= r.titleBottom - 0.5 && r.bottom <= viewport.height + 0.5,
+        `${label}, текст 200%: «${name}» в «Формате снимка» достижима прокруткой и видна под шапкой`,
+        r,
+      );
+    }
+    await page.locator('#photo-format-cancel').tap();
+    await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 3000 });
+
+    // --- Запасной диалог «Не удалось сохранить в „Фото“» ---
+    await installShareStub(page, 'none');
+    await photoSave.scrollIntoViewIfNeeded();
+    await openPhotoFormat(page);
+    const ratio = page.locator('#photo-ratio-4-5');
+    await ratio.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await page.waitForTimeout(40);
+    await tapPhotoRatio(page, '4:5');
+    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 12000 });
+    await page.waitForTimeout(120);
+    const fb = await fallbackInfo(page);
+    check(fb.open === true, `${label}, текст 200%: запасной диалог «Не удалось сохранить…» открыт`, fb.open);
+    check(
+      fb.scroll.top <= 1,
+      `${label}, текст 200%: «Не удалось сохранить…» открывается с начала (scrollTop ≤ 1)`,
+      fb.scroll,
+    );
+    check(
+      fb.titleRect.top >= 0 &&
+        fb.titleRect.bottom <= viewport.height &&
+        fb.titleRect.left >= 0 &&
+        fb.titleRect.right <= viewport.width,
+      `${label}, текст 200%: заголовок запасного диалога целиком в экране сразу после открытия`,
+      fb.titleRect,
+    );
+    check(
+      fb.scroll.h > fb.scroll.ch,
+      `${label}, текст 200%: содержимое запасного диалога выше окна и прокручивается`,
+      fb.scroll,
+    );
+    check(
+      fb.scroll.w <= fb.scroll.cw + 1,
+      `${label}, текст 200%: горизонтальной прокрутки в запасном диалоге нет`,
+      fb.scroll,
+    );
+    const fallbackShot = await fullShot(page, `stage19-${prefix}-200-fallback.png`);
+    const fallbackStats = await opaqueStats(fallbackShot);
+    check(
+      fallbackStats.meanLuma > 8 && fallbackStats.sdLuma > 3,
+      `${label}, текст 200%: запасной диалог отрисован, скриншот не чёрный`,
+      fallbackStats,
+    );
+    // Прокрутка на 200 px (на 568×320 максимум меньше — браузер ограничит сам).
+    await page.evaluate(() => {
+      document.querySelector('#save-fallback').scrollTop = 200;
+    });
+    await page.waitForTimeout(60);
+    const fbScrolled = await fallbackInfo(page);
+    check(fbScrolled.scroll.top > 1, `${label}, текст 200%: запасной диалог прокручен вниз`, fbScrolled.scroll);
+    check(
+      fbScrolled.titleRect.top >= 0 && fbScrolled.titleRect.bottom <= viewport.height,
+      `${label}, текст 200%: заголовок запасного диалога закреплён и остаётся в экране при прокрутке`,
+      { titleRect: fbScrolled.titleRect, scroll: fbScrolled.scroll },
+    );
+    // До конца: обе кнопки видны под шапкой, ≥44×44 и внутри диалога.
+    await page.evaluate(() => {
+      const dialog = document.querySelector('#save-fallback');
+      dialog.scrollTop = dialog.scrollHeight;
+    });
+    await page.waitForTimeout(40);
+    const fbEnd = await fallbackInfo(page);
+    check(
+      Math.abs(fbEnd.scroll.top - (fbEnd.scroll.h - fbEnd.scroll.ch)) <= 1,
+      `${label}, текст 200%: запасной диалог прокручивается до конца`,
+      fbEnd.scroll,
+    );
+    for (const [name, r] of [
+      ['Сохранить в «Файлы»', fbEnd.files],
+      ['Закрыть', fbEnd.close],
+    ]) {
+      check(r.width >= 44 && r.height >= 44, `${label}, текст 200%: кнопка «${name}» запасного диалога — зона ≥44×44`, r);
+      check(
+        r.left >= fbEnd.dialogRect.left - 0.5 &&
+          r.right <= fbEnd.dialogRect.right + 0.5 &&
+          r.top >= fbEnd.titleRect.bottom - 0.5 &&
+          r.bottom <= fbEnd.dialogRect.bottom + 0.5 &&
+          r.bottom <= viewport.height + 0.5,
+        `${label}, текст 200%: кнопка «${name}» запасного диалога достижима прокруткой до конца и видна под шапкой`,
+        { r, dialog: fbEnd.dialogRect, title: fbEnd.titleRect },
+      );
+    }
+    await page.locator('#save-fallback-close').tap();
+    await page.waitForFunction(() => !document.querySelector('#save-fallback').open, null, { timeout: 4000 });
+    await page.waitForTimeout(160);
+
+    record(section, `text_200_${prefix}`, {
+      viewport,
+      phone: info.app.phone,
+      textScale: info.app.textScale,
+      format: {
+        scrollTop: fmt.scroll.top,
+        scroll: fmt.scroll,
+        titleRect: fmt.titleRect,
+        titleAfterScroll: fmtScrolled.titleRect,
+        actions: reachable,
+      },
+      fallback: {
+        scrollTop: fb.scroll.top,
+        scroll: fb.scroll,
+        titleRect: fb.titleRect,
+        titleAfterScroll: fbScrolled.titleRect,
+        end: { scroll: fbEnd.scroll, files: fbEnd.files, close: fbEnd.close },
+      },
+      artifacts: [`stage19-${prefix}-200-format.png`, `stage19-${prefix}-200-fallback.png`],
+    });
+  });
+}
+
 async function sectionPhones() {
-  const section = '19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800';
+  const section = '19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800, 320×568 и 568×320 при тексте 200%';
   await phoneLayoutSession(PHONE_PORTRAIT, 'bottom', '390x844', 'телефон 390×844', section);
   await phoneLayoutSession(PHONE_LANDSCAPE, 'side', '844x390', 'телефон 844×390', section);
   await phoneLayoutSession(PHONE_SMALL, 'bottom', '360x800', 'телефон 360×800', section);
@@ -10224,6 +10495,11 @@ async function sectionPhones() {
       artifacts: ['stage19-360x800-200-closed.png', 'stage19-360x800-200-light.png'],
     });
   });
+
+  // Ишью #4: 320×568 и 568×320 при тексте 200% — диалоги открываются с начала,
+  // заголовок закреплён, действия достижимы прокруткой.
+  await phoneTinyLargeTextDialogs(PHONE_TINY, '320x568', 'телефон 320×568', section);
+  await phoneTinyLargeTextDialogs(PHONE_TINY_SIDE, '568x320', 'телефон 568×320', section);
 }
 
 
@@ -10262,7 +10538,10 @@ async function main() {
     ['16. Анимация света (fix5)', sectionLightAnimation],
     ['17. Фон и поверхность (этап 7)', sectionBackdropSurface],
     ['18. Третий источник, RGB, типы и насадки', sectionLightStudioV5],
-    ['19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800', sectionPhones],
+    [
+      '19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800, 320×568 и 568×320 при тексте 200%',
+      sectionPhones,
+    ],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')
