@@ -10704,6 +10704,7 @@ async function sectionModelLoadingGate() {
       '21A: до выбора Давида «В Фото» 1:1 отдаёт PNG 2360×2360 (эталон со старой моделью)',
       beforePng,
     );
+    fs.writeFileSync(path.join(OUT, 'issue3-21-photo-1x1-head-structure.png'), beforeExport.buffer);
     metrics.artifacts['issue3-21-photo-1x1-head-structure.png'] = beforeExport.buffer.length;
     const exportKeepsScene = await diffShots(sceneBase, await sceneShot(page));
     check(exportKeepsScene.diffPixels === 0 && exportKeepsScene.maxDiff === 0, '21A: эталонный снимок до выбора Давида не меняет кадр', exportKeepsScene);
@@ -10869,6 +10870,7 @@ async function sectionModelLoadingGate() {
         '21A: после загрузки Давида «В Фото» 1:1 отдаёт PNG 2360×2360',
         afterPng,
       );
+      fs.writeFileSync(path.join(OUT, 'issue3-21-photo-1x1-david.png'), afterExport.buffer);
       metrics.artifacts['issue3-21-photo-1x1-david.png'] = afterExport.buffer.length;
       const exportVsBase = await diffShots(beforeExport.buffer, afterExport.buffer);
       check(
