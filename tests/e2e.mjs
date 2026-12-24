@@ -77,6 +77,13 @@
  * горизонтальной прокруткой, шапка ≤60% высоты панели, под ней остаётся
  * видимая область содержимого, каждая вкладка нажимается и переключает
  * aria-selected (запись text_200_short).
+ *
+ * Ишак #6 (раздел 20): синхронизация сцены между вкладками через событие
+ * `storage`. Три страницы одного контекста Playwright (общий localStorage, как
+ * у вкладок одного профиля): A выбирает «Яблоко» и фон «Бумага», простаивающая
+ * B узнаёт об этом без перезагрузки, поворачивает модель и сохраняет — яблоко и
+ * бумага не затираются; новая вкладка C открывается с яблоком, бумагой и новым
+ * ракурсом; A после этого по-прежнему показывает яблоко с бумагой.
  */
 
 import { chromium } from 'playwright-core';
@@ -10813,6 +10820,275 @@ async function sectionPhones() {
 }
 
 
+/**
+ * Ишак #6: синхронизация сцены между вкладками через событие `storage`.
+ * Один контекст Playwright — как вкладки одного профиля: общий localStorage,
+ * но независимые документы и своя копия состояния в памяти у каждой вкладки.
+ * Сценарий повторяет ишак: A выбирает «Яблоко» и фон «Бумага»; простаивавшая B
+ * узнаёт об этом без перезагрузки (по настоящему событию `storage`), поворачивает
+ * модель и сохраняет — при этом яблоко и бумага не затираются; новая вкладка C
+ * открывается с яблоком, бумагой и новым ракурсом, а A продолжает показывать
+ * яблоко с бумагой (её flush при скрытии не откатывает чужую правку).
+ * Дополнительно проверяется, что принятая чужая сцена не добавляет шаг в
+ * историю отмены вкладки.
+ */
+async function sectionTabSync() {
+  const section = '20. Синхронизация вкладок (ишак 6)';
+  const context = await browser.newContext({
+    viewport: PORTRAIT,
+    deviceScaleFactor: DPR,
+    hasTouch: true,
+    isMobile: true,
+    acceptDownloads: true,
+  });
+  const errors = [];
+  const watch = (page, name) => {
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`${name} console.error: ${msg.text()}`);
+    });
+    page.on('pageerror', (error) => errors.push(`${name} pageerror: ${error.message}`));
+    page.on('requestfailed', (request) =>
+      errors.push(`${name} requestfailed: ${request.url()} ${request.failure()?.errorText ?? ''}`),
+    );
+    page.on('response', (response) => {
+      if (response.status() >= 400) errors.push(`${name} http ${response.status()}: ${response.url()}`);
+    });
+  };
+  const canvasLabelOf = (page) =>
+    page.evaluate(() => document.getElementById('scene').getAttribute('aria-label') || '');
+  const modelPressedOf = (page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('#model-panel [data-subject]')]
+        .map((card) => card.dataset.subject + ':' + card.getAttribute('aria-pressed'))
+        .join('|'),
+    );
+  try {
+    // Две вкладки A и B одного профиля (общий localStorage).
+    const pageA = await context.newPage();
+    watch(pageA, 'A');
+    await pageA.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+    await waitReady(pageA);
+    const pageB = await context.newPage();
+    watch(pageB, 'B');
+    await pageB.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+    await waitReady(pageB);
+
+    const bootA = await canvasLabelOf(pageA);
+    const bootB = await canvasLabelOf(pageB);
+    check(
+      /плоскостн[а-я]* обрубовк[а-я]*/i.test(bootA) && (await modelPressedOf(pageA)).startsWith('head_structure:true'),
+      'A стартует с обрубовки (исходная сцена)',
+      { label: bootA },
+    );
+    check(
+      /плоскостн[а-я]* обрубовк[а-я]*/i.test(bootB) && (await modelPressedOf(pageB)).startsWith('head_structure:true'),
+      'B стартует с обрубовки (та же исходная сцена)',
+      { label: bootB },
+    );
+
+    // Счётчик настоящих событий `storage` в B до действий A: доказывает, что
+    // вкладка узнаёт о чужой записи от браузера, а не через перезагрузку.
+    await pageB.evaluate(() => {
+      window.__tabSyncEvents = [];
+      window.addEventListener('storage', (event) => {
+        window.__tabSyncEvents.push({ key: event.key, newValue: typeof event.newValue === 'string' });
+      });
+    });
+
+    /* --- A: «Яблоко», затем фон «Бумага» (вкладка «Фон» панели «Сцена») --- */
+    await pageA.bringToFront();
+    await openModelPanel(pageA);
+    await pageA.locator('#model-card-apple').tap();
+    await waitSubjectSettled(pageA);
+    const appleStateA = await readStateAfterSave(pageA, 320);
+    assertState(appleStateA, { ...DEFAULT_STATE, subject: 'apple' }, 0.001, 'A: после выбора «Яблока»');
+    await openSceneTab(pageA, 'backdrop');
+    await tapBackdropCard(pageA, 'paper');
+    const paperStateA = await readStateAfterSave(pageA, 320);
+    assertState(
+      paperStateA,
+      { ...DEFAULT_STATE, subject: 'apple', backdrop: { id: 'paper', color: '#ece5d8' }, surface: null },
+      0.001,
+      'A: после выбора фона «Бумага»',
+    );
+    const domA = await domInfo(pageA);
+    check(
+      /яблок[а-я]*/i.test(domA.attrs.canvasLabel) &&
+        domA.attrs.modelPressed.includes('apple:true') &&
+        domA.attrs.modelAriaLabel.includes('Яблоко') &&
+        domA.attrs.modelAriaLabel.includes('Бумага'),
+      'A показывает «Яблоко» и фон «Бумага»: подпись холста, выбранная карточка и имя кнопки «Сцена»',
+      { label: domA.attrs.canvasLabel, aria: domA.attrs.modelAriaLabel, pressed: domA.attrs.modelPressed },
+    );
+
+    /* --- B не перезагружалась и не трогалась: её DOM сам приходит к яблоку --- */
+    await pageB.bringToFront();
+    let adoptedByStorageEvent = true;
+    try {
+      await pageB.waitForFunction(
+        () => {
+          const canvas = document.getElementById('scene');
+          const apple = document.getElementById('model-card-apple');
+          const loading = document.getElementById('loading');
+          return (
+            Boolean(canvas && apple && loading) &&
+            /яблок/i.test(canvas.getAttribute('aria-label') || '') &&
+            apple.getAttribute('aria-pressed') === 'true' &&
+            loading.hidden === true
+          );
+        },
+        null,
+        { polling: 100, timeout: 15000 },
+      );
+    } catch {
+      adoptedByStorageEvent = false;
+    }
+    const domB = await domInfo(pageB);
+    const eventsB = await pageB.evaluate(() => window.__tabSyncEvents || []);
+    check(
+      adoptedByStorageEvent,
+      'простаивавшая B без перезагрузки показывает «Яблоко» (aria-label холста и aria-pressed карточки) и завершила загрузку модели',
+      { label: domB.attrs.canvasLabel, pressed: domB.attrs.modelPressed, events: eventsB },
+    );
+    check(
+      eventsB.some((event) => event.key === KEY && event.newValue === true),
+      'B получила настоящие события storage по ключу сцены от браузера',
+      eventsB,
+    );
+    check(
+      domB.attrs.modelAriaLabel.includes('Яблоко') && domB.attrs.modelAriaLabel.includes('Бумага'),
+      'B после синхронизации сообщает «Яблоко» и фон «Бумага» в имени кнопки «Сцена»',
+      { aria: domB.attrs.modelAriaLabel },
+    );
+    check(
+      domB.attrs.undoDisabled === true && domB.app.canUndo === 'false',
+      'принятая из другой вкладки сцена не стала шагом истории отмены B',
+      { undoDisabled: domB.attrs.undoDisabled, canUndo: domB.app.canUndo },
+    );
+
+    /* --- B: лёгкий поворот модели; сохранение не затирает яблоко и бумагу --- */
+    await waitSubjectSettled(pageB);
+    await touchDrag(pageB, { x: 410, y: 440 }, { x: 550, y: 470 }, { steps: 12, hold: 14 });
+    const savedByB = await readStateAfterSave(pageB, 420);
+    const expectedYaw = 26 + 140 * 0.32;
+    const expectedPitch = -3 + 30 * 0.3;
+    check(
+      savedByB !== null && savedByB.yaw > 26 + 20 && savedByB.yaw < 26 + 80,
+      'B: поворот пальцем действительно изменил yaw',
+      { yaw: savedByB?.yaw, expectedYaw },
+    );
+    assertState(
+      savedByB,
+      {
+        ...DEFAULT_STATE,
+        yaw: expectedYaw,
+        pitch: expectedPitch,
+        subject: 'apple',
+        backdrop: { id: 'paper', color: '#ece5d8' },
+        surface: null,
+        hasRotated: true,
+      },
+      0.6,
+      'B: после поворота в localStorage',
+    );
+    check(
+      savedByB.subject === 'apple' && savedByB.backdrop?.id === 'paper' && savedByB.backdrop?.color === '#ece5d8',
+      'устаревшая вкладка B не вернула обрубовку без фона: в localStorage остались apple и бумага',
+      { subject: savedByB.subject, backdrop: savedByB.backdrop },
+    );
+    const domBAfterRotate = await domInfo(pageB);
+    check(
+      /яблок[а-я]*/i.test(domBAfterRotate.attrs.canvasLabel) &&
+        domBAfterRotate.attrs.modelPressed.includes('apple:true') &&
+        domBAfterRotate.attrs.modelAriaLabel.includes('Бумага') &&
+        domBAfterRotate.attrs.hintAriaHidden === 'true' &&
+        domBAfterRotate.app.canUndo === 'true',
+      'B после поворота остаётся с «Яблоком» и «Бумагой»; поворот — шаг её истории, подсказка скрыта',
+      {
+        label: domBAfterRotate.attrs.canvasLabel,
+        aria: domBAfterRotate.attrs.modelAriaLabel,
+        hint: domBAfterRotate.attrs.hintAriaHidden,
+        canUndo: domBAfterRotate.app.canUndo,
+      },
+    );
+
+    /* --- A (скрытая, не тронутая): приняла поворот B и не откатывает его --- */
+    await pageA.waitForTimeout(220);
+    const domAAfterB = await domInfo(pageA);
+    check(
+      /яблок[а-я]*/i.test(domAAfterB.attrs.canvasLabel) &&
+        domAAfterB.attrs.modelPressed.includes('apple:true') &&
+        domAAfterB.attrs.modelAriaLabel.includes('Бумага'),
+      'A после сохранения из B по-прежнему показывает «Яблоко» и «Бумагу»',
+      { label: domAAfterB.attrs.canvasLabel, aria: domAAfterB.attrs.modelAriaLabel },
+    );
+
+    /* --- Новая вкладка C того же профиля открывается с актуальной сценой --- */
+    const pageC = await context.newPage();
+    watch(pageC, 'C');
+    await pageC.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+    await waitReady(pageC);
+    const bootC = await domInfo(pageC);
+    const savedC = await readState(pageC);
+    assertState(savedC, savedByB, 0.001, 'C: снимок в localStorage после открытия');
+    check(
+      /яблок[а-я]*/i.test(bootC.attrs.canvasLabel) &&
+        bootC.attrs.modelPressed.includes('apple:true') &&
+        bootC.attrs.modelAriaLabel.includes('Яблоко') &&
+        bootC.attrs.modelAriaLabel.includes('Бумага'),
+      'новая вкладка C открылась с «Яблоком» и фоном «Бумага», а не с обрубовкой без фона',
+      { label: bootC.attrs.canvasLabel, aria: bootC.attrs.modelAriaLabel, pressed: bootC.attrs.modelPressed },
+    );
+    check(
+      near(savedC.yaw, expectedYaw, 0.6) && near(savedC.pitch, expectedPitch, 0.6) && savedC.hasRotated === true,
+      'вкладка C получила новый ракурс поворота из сохранения B',
+      { yaw: savedC.yaw, pitch: savedC.pitch, expectedYaw, expectedPitch },
+    );
+
+    /* --- Итог: скрытие A/B при открытии C не затёрло сохранённое --- */
+    await pageA.waitForTimeout(360);
+    const finalState = await readState(pageA);
+    const finalDomA = await domInfo(pageA);
+    check(
+      finalState !== null &&
+        finalState.subject === 'apple' &&
+        finalState.backdrop?.id === 'paper' &&
+        finalState.backdrop?.color === '#ece5d8' &&
+        near(finalState.yaw, expectedYaw, 0.6),
+      'после действий B и открытия C в localStorage по-прежнему яблоко, бумага и новый ракурс',
+      { subject: finalState?.subject, backdrop: finalState?.backdrop, yaw: finalState?.yaw },
+    );
+    check(
+      /яблок[а-я]*/i.test(finalDomA.attrs.canvasLabel) &&
+        finalDomA.attrs.modelPressed.includes('apple:true') &&
+        finalDomA.attrs.modelAriaLabel.includes('Яблоко') &&
+        finalDomA.attrs.modelAriaLabel.includes('Бумага'),
+      'A после действий B и открытия C по-прежнему показывает «Яблоко» и «Бумагу»',
+      { label: finalDomA.attrs.canvasLabel, aria: finalDomA.attrs.modelAriaLabel },
+    );
+    check(errors.length === 0, 'в консоли и сети нет ошибок ни у одной из вкладок A/B/C', { errors });
+    record(section, 'result', {
+      savedByA: { subject: paperStateA.subject, backdrop: paperStateA.backdrop },
+      storageEventsInB: eventsB,
+      savedByB: {
+        yaw: savedByB.yaw,
+        pitch: savedByB.pitch,
+        subject: savedByB.subject,
+        backdrop: savedByB.backdrop,
+        surface: savedByB.surface,
+      },
+      cBoot: { yaw: savedC.yaw, pitch: savedC.pitch, subject: savedC.subject, backdrop: savedC.backdrop },
+      finalState: { yaw: finalState.yaw, subject: finalState.subject, backdrop: finalState.backdrop },
+    });
+    log(
+      section,
+      `A: apple+paper → B (${eventsB.length} событий storage) повернула до yaw=${round(savedByB.yaw)}; C открылась с yaw=${round(savedC.yaw)}; A показывает «Яблоко»`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   log('START', `LAN URL: ${BASE_URL}; Edge: ${EDGE}`);
@@ -10852,6 +11128,7 @@ async function main() {
       '19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800, 320×568 и 568×320 при тексте 200%',
       sectionPhones,
     ],
+    ['20. Синхронизация вкладок (ишак 6)', sectionTabSync],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')
