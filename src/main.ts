@@ -179,6 +179,12 @@ let gestures: SceneGesturesHandle | null = null;
 /** Какая лампа выбрана для настройки. Только интерфейс: не история и не localStorage. */
 let activeLamp: LampSlot = 'primary';
 let ready = false;
+/**
+ * Идёт загрузка выбранной модели: на экране ещё прежняя, а рендерер ждёт новую.
+ * Пока флаг поднят, «Для рисования» и «В Фото» недоступны (ишак 3): иначе кадр
+ * заблокировался бы со старой моделью, а снимок молча экспортировал бы её же.
+ */
+let subjectLoading = false;
 let panelOpen = false;
 /** Какая панель открыта (при panelOpen = true). */
 let openedPanel: PanelKind = 'light';
@@ -419,7 +425,7 @@ function afterShareFailure(error: unknown): void {
  * свет, история отмены, панель, масштаб и localStorage не меняются.
  */
 function focusPhotoSave(): void {
-  if (ready && !fatalShown && !drawingMode.active && !photoSave.hidden) {
+  if (ready && !fatalShown && !drawingMode.active && !photoSave.hidden && !photoSave.disabled) {
     photoSave.focus({ preventScroll: true });
   }
 }
@@ -451,13 +457,13 @@ function cancelPhotoFormat(): void {
 }
 
 function onPhotoSaveClick(): void {
-  if (!ready || fatalShown || drawingMode.active || photoBusy || saveFallback.open || photoFormat.open) return;
+  if (!ready || fatalShown || drawingMode.active || subjectLoading || photoBusy || saveFallback.open || photoFormat.open) return;
   if (!scene) return;
   showPhotoFormat();
 }
 
 function savePhotoWithRatio(ratio: PhotoRatio): void {
-  if (!scene || photoBusy) return;
+  if (!scene || subjectLoading || photoBusy) return;
   lastPhotoRatio = ratio.id;
   hidePhotoFormat();
   const now = new Date();
@@ -543,7 +549,7 @@ saveFallback.addEventListener('close', () => {
     pendingSave = null;
     announce('Сохранение отменено. Сцена осталась прежней.');
   }
-  if (ready && !fatalShown && !drawingMode.active) {
+  if (ready && !fatalShown && !drawingMode.active && !photoSave.disabled) {
     photoSave.focus({ preventScroll: true });
   }
 });
@@ -561,6 +567,12 @@ function renderUi(): void {
   undoButton.hidden = !showTop;
   drawingStart.hidden = !showTop;
   photoSave.hidden = !showTop;
+  // Пока выбранная модель грузится, оба действия ждут её готовности: кнопки
+  // недоступны и для касания, и для VoiceOver (как «Отменить», когда отменять нечего).
+  drawingStart.disabled = subjectLoading;
+  drawingStart.setAttribute('aria-disabled', subjectLoading ? 'true' : 'false');
+  photoSave.disabled = subjectLoading;
+  photoSave.setAttribute('aria-disabled', subjectLoading ? 'true' : 'false');
 
   const showTrigger = showTop && !panelOpen;
   trigger.hidden = !showTrigger;
@@ -596,6 +608,7 @@ function showFatal(kind: SceneErrorKind): void {
   scenePanel?.endAllPickers();
   fatalShown = true;
   ready = false;
+  subjectLoading = false;
   pendingSave = null;
   photoBusy = false;
   hideSaveNotice();
@@ -1165,7 +1178,7 @@ function chooseSubject(id: SubjectId): void {
 /* ------------------------------------------------------------------ */
 
 function enterDrawingMode(): void {
-  if (!ready || fatalShown || drawingMode.active) return;
+  if (!ready || fatalShown || subjectLoading || drawingMode.active) return;
   scenePanel?.endAllPickers();
   // Бег лампы — часть обычного режима: вход в «Для рисования» останавливает
   // его (накопленный шаг истории фиксируется), а сами учебные маркеры
@@ -1295,9 +1308,11 @@ function boot(): void {
       },
       onLoadingChange: (busy) => {
         // Первичная загрузка уже показывает «Загружаем модель…» до markReady.
+        subjectLoading = busy;
         if (!ready || fatalShown) return;
         loading.textContent = 'Загружаем модель…';
         loading.hidden = !busy;
+        renderUi();
       },
     });
   } catch {
