@@ -132,7 +132,11 @@ input {
   left: calc((100% - var(--reserve-right, 0px)) / 2);
   bottom: calc(var(--reserve-bottom, 0px) + env(safe-area-inset-bottom, 0px) + 14px);
   width: max-content;
-  max-width: calc(100% - 28px);
+  /* Подсказка центрируется по свободной области слева от боковой панели
+     (см. left выше), поэтому предел ширины вычитает и её резерв, а не только
+     поля окна. Длинная фраза переносится внутри свободной области, а не
+     уходит за левый край экрана. */
+  max-width: calc(100% - var(--reserve-right, 0px) - 28px);
   margin: 0;
   padding: 11px 18px;
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -147,7 +151,7 @@ input {
   line-height: 1.25;
   letter-spacing: 0.004em;
   text-align: center;
-  white-space: nowrap;
+  white-space: normal;
   pointer-events: none;
   opacity: 1;
   transform: translateX(-50%);
@@ -2859,7 +2863,7 @@ input {
 }
 
 .app[data-phone="true"] .hint {
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - var(--reserve-right, 0px) - 24px);
   padding: 9px 14px;
   font-size: 0.875rem;
 }

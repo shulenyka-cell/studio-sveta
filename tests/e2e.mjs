@@ -67,6 +67,12 @@
  * 844×390, 360×800 и 360×800 с текстом 200%: зазоры до головы и панелей,
  * отсутствие горизонтальной прокрутки, касания ≥44×44, диалоги «В Фото» и
  * запасного «Файлов», режим «Для рисования», скриншоты stage19-*.png.
+ * 24.12.2026 (ишак #5): подсказка первого запуска переносится внутри
+ * свободной области слева от боковой панели (.hint: white-space normal,
+ * max-width с вычетом var(--reserve-right)). Дополнительно проверяются
+ * 568×320, 640×360, 480×300 и с текстом 200% — 844×390, 740×360, 568×320:
+ * подсказка целиком на экране, её центр — в свободной области, верхние
+ * кнопки не перекрыты; скриншоты stage19-issue5-*.png.
  * Issue #2 (короткие телефоны с текстом 200%): 844×390, 740×360, 568×320
  * (боковая панель) и 320×568 (нижняя): вкладки «Сцены» — одна строка с
  * горизонтальной прокруткой, шапка ≤60% высоты панели, под ней остаётся
@@ -10246,6 +10252,93 @@ async function sectionPhones() {
       artifacts: ['stage19-360x800-200-closed.png', 'stage19-360x800-200-light.png'],
     });
   });
+
+  // Ишак #5: подсказка первого запуска на узких телефонах в альбомной
+  // ориентации (100%). Она должна переноситься внутри свободной области слева
+  // от боковой панели (резерв 336 px), а не выходить за левый край экрана.
+  // Перекрытие с силуэтом на этих размерах не проверяется: важны границы
+  // окна, центр в свободной области и верхние кнопки.
+  for (const [w, h] of [[568, 320], [640, 360], [480, 300]]) {
+    const viewport = { width: w, height: h };
+    const label = `ишак #5: телефон ${w}×${h}, текст 100%`;
+    await withSession({ viewport }, async ({ page }) => {
+      const info = await domInfo(page);
+      checkShell(info, viewport, 'side');
+      check(info.app.phone === 'true', `${label}: включён телефонный уровень (data-phone="true")`, info.app);
+      checkClosedFresh(info);
+      const hint = info.rects.hint;
+      check(
+        hint.left >= 8 && hint.right <= w - 8 && hint.bottom <= h - 8,
+        `${label}: подсказка первого запуска целиком на экране с полями ≥8 px`,
+        hint,
+      );
+      assertNear(
+        hint.left + hint.width / 2,
+        (w - 336) / 2,
+        2,
+        `${label}: центр подсказки — в свободной области слева от панели (резерв 336 px)`,
+      );
+      check(!rectsOverlap(hint, info.rects.topControls), `${label}: подсказка не перекрывает верхние кнопки`, {
+        hint,
+        top: info.rects.topControls,
+      });
+      const shot = await fullShot(page, `stage19-issue5-${w}x${h}.png`);
+      const stats = await opaqueStats(shot);
+      check(stats.meanLuma > 8 && stats.sdLuma > 3, `${label}: экран с подсказкой отрисован, скриншот не чёрный`, stats);
+      record(section, `issue5_${w}x${h}`, {
+        viewport,
+        hint,
+        topControls: info.rects.topControls,
+        hintCenter: round(hint.left + hint.width / 2),
+        freeCenter: (w - 336) / 2,
+        artifacts: [`stage19-issue5-${w}x${h}.png`],
+      });
+    });
+  }
+
+  // Ишак #5: текст 200% на телефонах в альбоме. Подсказка крупнее и
+  // переносится на несколько строк, но остаётся внутри свободной области;
+  // крупный текст включается тем же хелпером applyLargeText, что и выше.
+  for (const [w, h] of [[844, 390], [740, 360], [568, 320]]) {
+    const viewport = { width: w, height: h };
+    const label = `ишак #5: телефон ${w}×${h}, текст 200%`;
+    await withSession({ viewport }, async ({ page }) => {
+      await applyLargeText(page);
+      await page.waitForTimeout(360);
+      const info = await domInfo(page);
+      check(info.app.textScale === 'large', `${label}: приложение распознало крупный текст (data-text-scale="large")`, info.app);
+      checkShell(info, viewport, 'side');
+      check(info.app.phone === 'true', `${label}: включён телефонный уровень (data-phone="true")`, info.app);
+      checkClosedFresh(info);
+      const hint = info.rects.hint;
+      check(
+        hint.left >= 8 && hint.right <= w - 8 && hint.bottom <= h - 8,
+        `${label}: подсказка первого запуска целиком на экране с полями ≥8 px`,
+        hint,
+      );
+      assertNear(
+        hint.left + hint.width / 2,
+        (w - 336) / 2,
+        2,
+        `${label}: центр подсказки — в свободной области слева от панели (резерв 336 px)`,
+      );
+      check(!rectsOverlap(hint, info.rects.topControls), `${label}: подсказка не перекрывает верхние кнопки`, {
+        hint,
+        top: info.rects.topControls,
+      });
+      const shot = await fullShot(page, `stage19-issue5-${w}x${h}-200.png`);
+      const stats = await opaqueStats(shot);
+      check(stats.meanLuma > 8 && stats.sdLuma > 3, `${label}: экран с подсказкой отрисован, скриншот не чёрный`, stats);
+      record(section, `issue5_${w}x${h}_200`, {
+        viewport,
+        hint,
+        topControls: info.rects.topControls,
+        hintCenter: round(hint.left + hint.width / 2),
+        freeCenter: (w - 336) / 2,
+        artifacts: [`stage19-issue5-${w}x${h}-200.png`],
+      });
+    });
+  }
 
   // Текст 200% на коротких телефонах (issue #2): вкладки «Сцены» — одна
   // горизонтальная строка с собственной прокруткой, шапка компактная
