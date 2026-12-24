@@ -89,6 +89,7 @@ import {
   type SceneState,
   type StateStorage,
 } from './state';
+import { remoteSceneFromStorageEvent } from './tabSync';
 
 /** Пауза, после которой серия wheel-событий считается одной законченной операцией. */
 const WHEEL_GROUP_MS = 300;
@@ -241,6 +242,32 @@ function scheduleSave(): void {
 window.addEventListener('pagehide', flushSave);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushSave();
+});
+
+/**
+ * Синхронизация сцены между вкладками (ишак #6). Событие `storage` браузер
+ * присылает только в остальные вкладки того же origin, поэтому принятую сцену
+ * не сохраняем обратно (иначе вкладки пересылали бы её по кругу) и не пишем в
+ * историю отмены этой вкладки. Если здесь уже идёт своё действие (жест, серия
+ * колеса, анимация лампы) или запись вот-вот случится (saveTimer), входящий
+ * снимок пропускается: локальная правка свежее и сама разойдётся по вкладкам.
+ */
+window.addEventListener('storage', (event) => {
+  if (!ready || fatalShown || drawingMode.active || storage === null) return;
+  const incoming = remoteSceneFromStorageEvent(event);
+  if (!incoming) return;
+  if (saveTimer !== null || activeSources.size > 0 || wheelTimer !== null || lightAnimation !== null) return;
+  const hadSurface = state.surface !== null;
+  state = incoming;
+  // Как и при отмене: если выбранной лампы в чужой сцене нет, активной снова
+  // становится первая; иначе выбор лампы (только интерфейс) сохраняется.
+  if (!getLamp(state, activeLamp)) activeLamp = 'primary';
+  scene?.apply(state);
+  lightPanel?.sync(state, activeLamp);
+  scenePanel?.sync(state);
+  syncSubjectUi();
+  if (hadSurface !== (state.surface !== null)) refreshLayout();
+  updateHint();
 });
 
 /* ------------------------------------------------------------------ */
