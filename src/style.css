@@ -2760,7 +2760,10 @@ input {
   gap: 5px;
 }
 
-/* Крупный текст (200%): вкладки столбцом, карточки — по ширине панели. */
+/* Крупный текст (200%): вкладки столбцом, карточки — по ширине панели.
+   Телефоны исключены: там вкладки остаются одной строкой (см. блок
+   телефонов ниже), иначе шапка из трёх вкладок выше самой панели на
+   коротких экранах и содержимое не видно. */
 .app[data-text-scale="large"] .scene-head {
   flex-wrap: wrap;
   row-gap: 8px;
@@ -2777,8 +2780,8 @@ input {
   margin-left: auto;
 }
 
-.app[data-text-scale="large"][data-layout="side"] .scene-tabs,
-.app[data-text-scale="large"][data-layout="bottom"][data-narrow="true"] .scene-tabs {
+.app[data-text-scale="large"][data-layout="side"]:not([data-phone="true"]) .scene-tabs,
+.app[data-text-scale="large"][data-layout="bottom"][data-narrow="true"]:not([data-phone="true"]) .scene-tabs {
   flex-direction: column;
 }
 
@@ -2965,6 +2968,19 @@ input {
   white-space: normal;
 }
 
+/* Страховка от разрастания липкой шапки «Сцены» на телефоне (портрет и
+   альбом): её обычная высота — 112–114 px, то есть не больше 56% самой
+   низкой панели (568×320 при 200% текста), поэтому предел 40vh не
+   срабатывает. Если шапка всё же вырастет (нестандартный шрифт, очень
+   низкое окно), она прокручивается сама и не отнимает у панели всё место.
+   Проценты здесь не подходят: высота панели задана max-height, а не
+   определённой высотой. */
+.app[data-phone="true"] .scene-top {
+  max-height: 40vh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
 /* Панель «Сцена» на телефоне: заголовок с «Готово» и вкладки — двумя
    строками, чтобы «Сцена», три вкладки и «Готово» не сжимались в 284 px. */
 .app[data-phone="true"][data-layout="bottom"] .model-panel {
@@ -3086,6 +3102,50 @@ input {
 .app[data-phone="true"][data-layout="side"] .scene-tab {
   padding: 5px 4px;
   font-size: 0.75rem;
+}
+
+/* Текст 200% на телефоне (портрет и альбом): три вкладки остаются одной
+   строкой. При корневом шрифте 32 px подписи шире панели, поэтому полоса
+   вкладок прокручивается по горизонтали внутри себя (не панель и не
+   страница), а вкладка не сжимается меньше своей подписи и остаётся
+   зоной касания ≥44 px. */
+.app[data-phone="true"][data-text-scale="large"] .scene-tabs {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .scene-tab {
+  flex: 1 1 auto;
+  min-width: max-content;
+}
+
+/* Шапка «Сцена» при 200% на телефоне: «Сцена» и «Готово» помещаются в одну
+   строку (иначе шапка растёт до трёх рядов и на коротком экране занимает
+   почти всю панель), вкладки идут второй строкой. Кегль заголовка и
+   «Готово» здесь чуть меньше удвоенного, чтобы строка уместилась в
+   254–258 px контента боковой панели и портрета 320 px. */
+.app[data-phone="true"][data-text-scale="large"] .scene-head {
+  row-gap: 6px;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .scene-head .model-heading {
+  gap: 8px;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .scene-head .model-title {
+  font-size: 1.125rem;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .scene-head #model-done {
+  padding: 8px 10px;
+  font-size: 0.8125rem;
 }
 
 /* --- Диалоги «В Фото» и запасного «Файлов» помещаются на 320–360 px --- */
