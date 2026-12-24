@@ -1054,7 +1054,15 @@ export class StudioScene {
    * Ничего в состоянии сцены, истории или localStorage метод не меняет.
    */
   renderPhoto(width: number, height: number): HTMLCanvasElement {
-    if (this.disposed || !this.activeSubject) throw new Error('Сцена ещё не готова');
+    // Пока грузится другая выбранная модель, activeSubject — ещё прежняя: снимок
+    // по ней молча экспортировал бы не то, что выбрал художник. Ждём готовности.
+    if (
+      this.disposed ||
+      !this.activeSubject ||
+      (this.requestedSubject !== null && this.requestedSubject !== this.activeSubject)
+    ) {
+      throw new Error('Сцена ещё не готова');
+    }
     if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) {
       throw new Error('Неверный размер снимка');
     }

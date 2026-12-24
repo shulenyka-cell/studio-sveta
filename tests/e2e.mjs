@@ -79,6 +79,13 @@
  * B узнаёт об этом без перезагрузки, поворачивает модель и сохраняет — яблоко и
  * бумага не затираются; новая вкладка C открывается с яблоком, бумагой и новым
  * ракурсом; A после этого по-прежнему показывает яблоко с бумагой.
+ *
+ * Ишак 3 (24.12.2026, раздел 21): пока выбранная модель грузится, «Для рисования»
+ * и «В Фото» недоступны (disabled + aria-disabled) и не реагируют на касания;
+ * после загрузки Давида «Для рисования» открывает кадр с Давидом, «В Фото» 1:1
+ * (меню «Поделиться» и запасные «Файлы») отдаёт PNG 2360×2360 с Давидом, а отмена
+ * выбора черепа во время загрузки скрывает «Загружаем модель…», разблокирует
+ * кнопки и оставляет Давида.
  */
 
 import { chromium } from 'playwright-core';
@@ -5875,7 +5882,10 @@ async function shareViaFormat(page, ratioId, expectedCalls) {
 }
 
 async function waitNoticeShown(page) {
-  await page.waitForFunction(() => !document.querySelector('#save-notice').hidden, null, { timeout: 4000 });
+  // Таймерный опрос, а не rAF: под нагрузкой (несколько прогонов SwiftShader сразу)
+  // кадр может заняться дольше, чем живёт плашка (SAVE_NOTICE_MS = 3600 мс), и
+  // rAF-опрос Playwright успевает просмотреть окно, когда она уже скрыта.
+  await page.waitForFunction(() => !document.querySelector('#save-notice').hidden, null, { timeout: 4000, polling: 100 });
 }
 
 function checkDialogFits(fmt, viewport, label) {
@@ -10543,6 +10553,567 @@ async function sectionPhones() {
   record(section, 'text_200_short', { viewports: shortPhoneRecords });
 }
 
+/* ------------------------------------------------------------------ */
+/* 20. Загрузка модели: «Для рисования» и «В Фото» ждут (ишак 3)       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Гейт сетевого запроса GLB: обработчик route держит ответ, пока тест не
+ * вызовет release(). hit срабатывает, когда запрос действительно перехвачен:
+ * без перехвата сценарий «во время загрузки» не имел бы смысла, поэтому это
+ * отдельная проверка, а не предположение.
+ */
+function issue3Gate() {
+  let release;
+  let hit;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const intercepted = new Promise((resolve) => {
+    hit = resolve;
+  });
+  let requests = 0;
+  return {
+    hit: intercepted,
+    requests: () => requests,
+    async handler(route) {
+      requests += 1;
+      hit();
+      await held;
+      try {
+        await route.continue();
+      } catch {
+        /* страница могла закрыться, пока запрос стоял на гейте */
+      }
+    },
+    release: () => release(),
+  };
+}
+
+async function issue3WaitHit(gate, timeoutMs, label) {
+  const hit = await Promise.race([gate.hit.then(() => true), wait(timeoutMs).then(() => false)]);
+  check(hit, label, { requests: gate.requests() });
+}
+
+/**
+ * Состояние верхних кнопок и надписи загрузки. Для каждой кнопки — disabled,
+ * aria-disabled, видимость, центр и элемент, который реально находится под
+ * пальцем в этом центре (чтобы касание в тесте попадало именно в кнопку).
+ */
+async function issue3UiState(page) {
+  return page.evaluate(() => {
+    const q = (id) => document.getElementById(id);
+    const button = (id) => {
+      const el = q(id);
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      const top = r.width > 0 && r.height > 0 ? document.elementFromPoint(cx, cy) : null;
+      const buttonTop = top && typeof top.closest === 'function' ? top.closest('button') : null;
+      return {
+        hidden: el.hidden,
+        visible: !el.hidden && r.width > 0 && r.height > 0 && style.display !== 'none' && style.visibility !== 'hidden',
+        disabled: el.disabled === true,
+        ariaDisabled: el.getAttribute('aria-disabled'),
+        rect: { x: +r.x.toFixed(2), y: +r.y.toFixed(2), width: +r.width.toFixed(2), height: +r.height.toFixed(2) },
+        cx: Math.round(cx),
+        cy: Math.round(cy),
+        topId: buttonTop ? buttonTop.id : top ? top.id || top.tagName : null,
+      };
+    };
+    const app = q('app');
+    const loading = q('loading');
+    const lr = loading.getBoundingClientRect();
+    const ls = getComputedStyle(loading);
+    const format = q('photo-format');
+    const fallback = q('save-fallback');
+    return {
+      mode: app.dataset.mode,
+      ready: app.dataset.ready,
+      panel: app.dataset.panel,
+      panelKind: app.dataset.panelKind,
+      canUndo: app.dataset.canUndo,
+      loading: {
+        hidden: loading.hidden,
+        visible:
+          !loading.hidden &&
+          lr.width > 0 &&
+          lr.height > 0 &&
+          ls.display !== 'none' &&
+          ls.visibility !== 'hidden' &&
+          Number(ls.opacity) > 0.05,
+        text: loading.textContent.trim(),
+      },
+      drawingStart: button('drawing-start'),
+      photoSave: button('photo-save'),
+      undoDisabled: q('undo').disabled,
+      drawingLayerHidden: q('drawing-layer').hidden,
+      photoFormatOpen: format.open === true,
+      saveFallbackOpen: fallback.open === true,
+      shareCalls: Array.isArray(window.__shareCalls) ? window.__shareCalls.length : 0,
+      notice: q('save-notice').textContent.trim(),
+      activeElement: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
+    };
+  });
+}
+
+function issue3ButtonsLocked(state) {
+  return (
+    state.drawingStart.visible &&
+    state.drawingStart.disabled &&
+    state.drawingStart.ariaDisabled === 'true' &&
+    state.photoSave.visible &&
+    state.photoSave.disabled &&
+    state.photoSave.ariaDisabled === 'true'
+  );
+}
+
+function issue3ButtonsReady(state) {
+  return (
+    state.drawingStart.visible &&
+    state.drawingStart.disabled === false &&
+    state.drawingStart.ariaDisabled === 'false' &&
+    state.photoSave.visible &&
+    state.photoSave.disabled === false &&
+    state.photoSave.ariaDisabled === 'false'
+  );
+}
+
+async function sectionModelLoadingGate() {
+  const section = '21. Загрузка модели: «Для рисования» и «В Фото» ждут (ишак 3)';
+  const photoNamePattern = /^Студия света — \d{2}\.\d{2}\.\d{4} \d{2}-\d{2}-\d{2}\.png$/u;
+
+  /* --- A. Давид под гейтом: замок на время загрузки, затем рисование и снимок --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const infoBase = await domInfo(page);
+    check(
+      infoBase.app.ready === 'true' && infoBase.app.mode === 'normal' && infoBase.visible.loading === false && infoBase.attrs.canvasLabel.includes('плоскостн'),
+      '21A: старт — готовая сцена с плоскостной обрубовкой, без надписи загрузки',
+      { app: infoBase.app, loading: infoBase.visible.loading },
+    );
+    const sceneBase = await sceneShot(page, 'issue3-21-head-structure.png');
+    await installShareStub(page, 'resolve');
+
+    // Эталон «В Фото» 1:1 ДО выбора Давида: в нём старая модель (обрубовка).
+    await openPhotoFormat(page);
+    const beforeExport = await shareViaFormat(page, '1:1', 1);
+    const beforePng = pngInfo(beforeExport.buffer);
+    check(
+      beforePng.isPng && beforePng.width === 2360 && beforePng.height === 2360,
+      '21A: до выбора Давида «В Фото» 1:1 отдаёт PNG 2360×2360 (эталон со старой моделью)',
+      beforePng,
+    );
+    metrics.artifacts['issue3-21-photo-1x1-head-structure.png'] = beforeExport.buffer.length;
+    const exportKeepsScene = await diffShots(sceneBase, await sceneShot(page));
+    check(exportKeepsScene.diffPixels === 0 && exportKeepsScene.maxDiff === 0, '21A: эталонный снимок до выбора Давида не меняет кадр', exportKeepsScene);
+    // Сбрасываем журнал вызовов меню: дальше считаются только вызовы после выбора Давида.
+    await installShareStub(page, 'resolve');
+    await page.waitForTimeout(180);
+
+    const gate = issue3Gate();
+    await page.route('**/models/david_head.glb', (route) => gate.handler(route));
+    try {
+      await openModelPanel(page);
+      await page.locator('#model-card-david').tap();
+      await issue3WaitHit(gate, 8000, '21A: запрос models/david_head.glb действительно задержан гейтом');
+      // «Готово» закрывает панель «Модель»: только тогда верхние кнопки снова видны.
+      await page.locator('#model-done').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+      await page.waitForTimeout(320);
+
+      const during = await issue3UiState(page);
+      check(
+        during.loading.visible === true && during.loading.hidden === false && during.loading.text === 'Загружаем модель…',
+        '21A: пока GLB Давида держится гейтом, видна надпись «Загружаем модель…»',
+        during.loading,
+      );
+      check(
+        during.mode === 'normal' && during.panel === 'closed' && during.drawingLayerHidden === true && during.photoFormatOpen === false,
+        '21A: во время загрузки обычный режим, слой рисования скрыт, окно формата не открыто',
+        { mode: during.mode, panel: during.panel, drawingLayerHidden: during.drawingLayerHidden, photoFormatOpen: during.photoFormatOpen },
+      );
+      check(
+        issue3ButtonsLocked(during),
+        '21A: во время загрузки «Для рисования» и «В Фото» видны, но disabled и aria-disabled="true"',
+        { drawingStart: during.drawingStart, photoSave: during.photoSave },
+      );
+      check(
+        during.drawingStart.topId === 'drawing-start' && during.photoSave.topId === 'photo-save',
+        '21A: в центрах обеих кнопок находится именно кнопка (касание в тесте попадёт в неё)',
+        { drawingStart: during.drawingStart.topId, photoSave: during.photoSave.topId },
+      );
+      check(
+        during.undoDisabled === false && during.canUndo === 'true',
+        '21A: «Отменить» во время загрузки остаётся доступной — выбор можно отменить',
+        { undoDisabled: during.undoDisabled, canUndo: during.canUndo },
+      );
+      const sceneDuring = await sceneShot(page, 'issue3-21-david-loading.png');
+      const stillOld = await diffShots(sceneBase, sceneDuring);
+      check(
+        stillOld.diffPixels === 0 && stillOld.maxDiff === 0,
+        '21A: до готовности Давида на экране по-прежнему старая обрубовка, кадр не меняется',
+        stillOld,
+      );
+
+      // Касания по заблокированным кнопкам (как палец художника) — ничего не делают.
+      await page.touchscreen.tap(during.drawingStart.cx, during.drawingStart.cy);
+      await page.waitForTimeout(200);
+      const afterDrawingTap = await issue3UiState(page);
+      check(
+        afterDrawingTap.mode === 'normal' &&
+          afterDrawingTap.drawingLayerHidden === true &&
+          afterDrawingTap.loading.visible === true &&
+          issue3ButtonsLocked(afterDrawingTap),
+        '21A: касание «Для рисования» во время загрузки — no-op: режим обычный, слой рисования скрыт, загрузка идёт, кнопки заблокированы',
+        {
+          mode: afterDrawingTap.mode,
+          drawingLayerHidden: afterDrawingTap.drawingLayerHidden,
+          loading: afterDrawingTap.loading.visible,
+          drawingStart: afterDrawingTap.drawingStart.disabled,
+          photoSave: afterDrawingTap.photoSave.disabled,
+        },
+      );
+      await page.touchscreen.tap(afterDrawingTap.photoSave.cx, afterDrawingTap.photoSave.cy);
+      await page.waitForTimeout(240);
+      const afterPhotoTap = await issue3UiState(page);
+      check(
+        afterPhotoTap.photoFormatOpen === false &&
+          afterPhotoTap.saveFallbackOpen === false &&
+          afterPhotoTap.shareCalls === 0 &&
+          afterPhotoTap.mode === 'normal' &&
+          afterPhotoTap.loading.visible === true &&
+          issue3ButtonsLocked(afterPhotoTap),
+        '21A: касание «В Фото» во время загрузки — no-op: выбор формата и запасное окно не открываются, меню «Поделиться» не вызывается',
+        {
+          photoFormatOpen: afterPhotoTap.photoFormatOpen,
+          saveFallbackOpen: afterPhotoTap.saveFallbackOpen,
+          shareCalls: afterPhotoTap.shareCalls,
+          mode: afterPhotoTap.mode,
+          loading: afterPhotoTap.loading.visible,
+        },
+      );
+      const sceneAfterTaps = await sceneShot(page);
+      const tapDiff = await diffShots(sceneDuring, sceneAfterTaps);
+      check(tapDiff.diffPixels === 0 && tapDiff.maxDiff === 0, '21A: касания по заблокированным кнопкам не меняют кадр ни на пиксель', tapDiff);
+      const sceneStillOld = await diffShots(sceneBase, sceneAfterTaps);
+      check(sceneStillOld.diffPixels === 0 && sceneStillOld.maxDiff === 0, '21A: в кадре всё ещё старая обрубовка — Давид не показан раньше времени', sceneStillOld);
+
+      // Отпускаем гейт: Давид догружается.
+      gate.release();
+      await waitSubjectSettled(page);
+      const afterLoad = await issue3UiState(page);
+      check(
+        afterLoad.loading.hidden === true && afterLoad.loading.visible === false,
+        '21A: после загрузки Давида надпись «Загружаем модель…» скрыта',
+        afterLoad.loading,
+      );
+      check(
+        issue3ButtonsReady(afterLoad),
+        '21A: после готовности Давида кнопки снова активны: disabled снят, aria-disabled="false"',
+        { drawingStart: afterLoad.drawingStart, photoSave: afterLoad.photoSave },
+      );
+      const sceneDavid = await sceneShot(page, 'issue3-21-david-loaded.png');
+      const davidVsBase = await diffShots(sceneBase, sceneDavid);
+      check(
+        davidVsBase.diffPixels > 30000,
+        '21A: после загрузки в кадре Давид — кадр заметно отличается от прежней обрубовки (> 30000 пикселей)',
+        { diffPixels: davidVsBase.diffPixels, maxDiff: davidVsBase.maxDiff },
+      );
+      const stateAfterLoad = await readStateAfterSave(page, 340);
+      check(stateAfterLoad.subject === 'david', '21A: в сохранённом состоянии subject=david', { subject: stateAfterLoad.subject });
+
+      // «Для рисования» после загрузки: входит в режим, загрузки нет, в кадре Давид.
+      await page.locator('#drawing-start').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.mode === 'drawing', null, { timeout: 4000 });
+      await page.waitForTimeout(280);
+      const drawingInfo = await domInfo(page);
+      checkDrawingUi(drawingInfo, PORTRAIT, '21A: после загрузки Давида «Для рисования»: ');
+      const drawingState = await issue3UiState(page);
+      check(
+        drawingState.loading.hidden === true && drawingState.loading.visible === false,
+        '21A: в режиме рисования надпись «Загружаем модель…» не висит поверх слоя рисования (скрыта)',
+        drawingState.loading,
+      );
+      const sceneInDrawing = await sceneShot(page, 'issue3-21-david-drawing.png');
+      const inDrawingVsBase = await diffShots(sceneBase, sceneInDrawing);
+      check(
+        inDrawingVsBase.diffPixels > 30000,
+        '21A: под слоем рисования зафиксирован Давид, а не старая обрубовка (> 30000 пикселей от исходного кадра)',
+        { diffPixels: inDrawingVsBase.diffPixels, maxDiff: inDrawingVsBase.maxDiff },
+      );
+      const inDrawingVsDavid = await diffShots(sceneDavid, sceneInDrawing);
+      record(section, 'drawingAfterLoad', {
+        mode: drawingInfo.app.mode,
+        loadingVisible: drawingState.loading.visible,
+        vsBase: inDrawingVsBase.diffPixels,
+        vsLoadedDavid: inDrawingVsDavid.diffPixels,
+        artifacts: ['issue3-21-david-loaded.png', 'issue3-21-david-drawing.png'],
+      });
+      check(
+        inDrawingVsDavid.diffPixels <= 30000,
+        '21A: кадр в режиме рисования остаётся кадром Давида (не подменяется на другую модель)',
+        { diffPixels: inDrawingVsDavid.diffPixels, maxDiff: inDrawingVsDavid.maxDiff },
+      );
+
+      // Выходим из «Для рисования» и снимаем «В Фото» 1:1 после загрузки.
+      await page.locator('#drawing-return').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.mode === 'normal', null, { timeout: 4000 });
+      await page.waitForTimeout(320);
+      await installShareStub(page, 'resolve');
+      await openPhotoFormat(page);
+      const afterExport = await shareViaFormat(page, '1:1', 1);
+      const afterPng = pngInfo(afterExport.buffer);
+      check(
+        afterPng.isPng && afterPng.width === 2360 && afterPng.height === 2360,
+        '21A: после загрузки Давида «В Фото» 1:1 отдаёт PNG 2360×2360',
+        afterPng,
+      );
+      metrics.artifacts['issue3-21-photo-1x1-david.png'] = afterExport.buffer.length;
+      const exportVsBase = await diffShots(beforeExport.buffer, afterExport.buffer);
+      check(
+        exportVsBase.diffPixels > 30000,
+        '21A: PNG 1:1 после загрузки — Давид, а не старая обрубовка: попиксельное отличие от эталона до выбора > 30000',
+        { diffPixels: exportVsBase.diffPixels, maxDiff: exportVsBase.maxDiff },
+      );
+      await page.waitForTimeout(180);
+
+      // Запасной путь из ишака: «В Фото» → 1:1 → «Сохранить в «Файлы»» → PNG.
+      await installShareStub(page, 'none');
+      await openPhotoFormat(page);
+      await tapPhotoRatio(page, '1:1');
+      await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
+      const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
+      await page.locator('#save-to-files').tap();
+      const download = await downloadPromise;
+      const savePath = path.join(OUT, 'issue3-21-photo-1x1-files.png');
+      await download.saveAs(savePath);
+      const downloaded = fs.readFileSync(savePath);
+      metrics.artifacts['issue3-21-photo-1x1-files.png'] = downloaded.length;
+      const downloadedPng = pngInfo(downloaded);
+      check(
+        downloadedPng.isPng &&
+          downloadedPng.width === 2360 &&
+          downloadedPng.height === 2360 &&
+          photoNamePattern.test(download.suggestedFilename()),
+        '21A: запасной путь «Файлы» после загрузки получает PNG 1:1 2360×2360 с понятным именем',
+        { png: downloadedPng, name: download.suggestedFilename() },
+      );
+      const downloadedVsOld = await diffShots(beforeExport.buffer, downloaded);
+      check(
+        downloadedVsOld.diffPixels > 30000,
+        '21A: PNG из «Файлов» — Давид, а не старая обрубовка (> 30000 пикселей от эталона до выбора)',
+        { diffPixels: downloadedVsOld.diffPixels, maxDiff: downloadedVsOld.maxDiff },
+      );
+      const downloadedVsShare = await diffShots(afterExport.buffer, downloaded);
+      check(
+        downloadedVsShare.diffPixels === 0 && downloadedVsShare.maxDiff === 0,
+        '21A: PNG из «Файлов» попиксельно совпадает с PNG 1:1 из «В Фото» после загрузки Давида',
+        downloadedVsShare,
+      );
+      await page.waitForTimeout(320);
+      const afterFiles = await issue3UiState(page);
+      check(
+        afterFiles.saveFallbackOpen === false && issue3ButtonsReady(afterFiles),
+        '21A: после записи в «Файлы» запасное окно закрыто, «Для рисования» и «В Фото» активны',
+        {
+          saveFallbackOpen: afterFiles.saveFallbackOpen,
+          drawingStart: afterFiles.drawingStart.disabled,
+          photoSave: afterFiles.photoSave.disabled,
+        },
+      );
+      const stateAfterExport = await readState(page);
+      check(
+        stateAfterExport.subject === 'david' && stateAfterExport.zoom === DEFAULT_STATE.zoom && stateAfterExport.yaw === DEFAULT_STATE.yaw,
+        '21A: съёмка и запасное сохранение не изменили сцену (subject=david, ракурс и масштаб прежние)',
+        { subject: stateAfterExport.subject, zoom: stateAfterExport.zoom, yaw: stateAfterExport.yaw },
+      );
+      const exportKeepsDavid = await diffShots(sceneDavid, await sceneShot(page));
+      check(
+        exportKeepsDavid.diffPixels === 0 && exportKeepsDavid.maxDiff === 0,
+        '21A: после снимков и записи в «Файлы» 3D-кадр попиксельно тот же Давид',
+        exportKeepsDavid,
+      );
+
+      record(section, 'davidGate', {
+        loading: during.loading,
+        locked: {
+          drawingStart: { disabled: during.drawingStart.disabled, ariaDisabled: during.drawingStart.ariaDisabled },
+          photoSave: { disabled: during.photoSave.disabled, ariaDisabled: during.photoSave.ariaDisabled },
+          undoDisabled: during.undoDisabled,
+        },
+        tapDiff: tapDiff.diffPixels,
+        stillOldWhileLoading: stillOld.diffPixels,
+        unlocked: {
+          drawingStart: { disabled: afterLoad.drawingStart.disabled, ariaDisabled: afterLoad.drawingStart.ariaDisabled },
+          photoSave: { disabled: afterLoad.photoSave.disabled, ariaDisabled: afterLoad.photoSave.ariaDisabled },
+        },
+        davidVsBase: davidVsBase.diffPixels,
+        export: {
+          before: beforePng,
+          after: afterPng,
+          diffPixels: exportVsBase.diffPixels,
+          maxDiff: exportVsBase.maxDiff,
+        },
+        files: {
+          name: download.suggestedFilename(),
+          bytes: downloaded.length,
+          png: downloadedPng,
+          vsOld: downloadedVsOld.diffPixels,
+          vsShare: downloadedVsShare.diffPixels,
+        },
+        artifacts: [
+          'issue3-21-head-structure.png',
+          'issue3-21-david-loading.png',
+          'issue3-21-david-loaded.png',
+          'issue3-21-david-drawing.png',
+          'issue3-21-photo-1x1-head-structure.png',
+          'issue3-21-photo-1x1-david.png',
+          'issue3-21-photo-1x1-files.png',
+        ],
+      });
+    } finally {
+      gate.release();
+    }
+  });
+
+  /* --- Б. Регресс отмены: Undo во время загрузки черепа возвращает Давида и снимает замок --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, subject: 'david', hasRotated: true } }, async ({ page }) => {
+    const start = await domInfo(page);
+    check(
+      start.app.ready === 'true' && start.app.mode === 'normal' && start.attrs.canvasLabel.includes('Давид'),
+      '21Б: старт — готовая сцена с Давидом',
+      { app: start.app, label: start.attrs.canvasLabel },
+    );
+    const sceneDavid = await sceneShot(page, 'issue3-21-undo-david.png');
+    const gate = issue3Gate();
+    await page.route('**/models/skull.glb', (route) => gate.handler(route));
+    try {
+      await openModelPanel(page);
+      await page.locator('#model-card-skull').tap();
+      await issue3WaitHit(gate, 8000, '21Б: запрос models/skull.glb действительно задержан гейтом');
+      await page.locator('#model-done').tap();
+      await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+      await page.waitForTimeout(320);
+
+      const during = await issue3UiState(page);
+      const stateDuring = await readStateAfterSave(page, 360);
+      check(
+        during.loading.visible === true && during.loading.text === 'Загружаем модель…',
+        '21Б: пока череп грузится, видна надпись «Загружаем модель…»',
+        during.loading,
+      );
+      check(
+        issue3ButtonsLocked(during),
+        '21Б: при загрузке черепа «Для рисования» и «В Фото» disabled и aria-disabled="true"',
+        { drawingStart: during.drawingStart, photoSave: during.photoSave },
+      );
+      check(
+        stateDuring.subject === 'skull' && during.undoDisabled === false && during.canUndo === 'true',
+        '21Б: состояние уже skull, «Отменить» доступна для отмены выбора',
+        { subject: stateDuring.subject, undoDisabled: during.undoDisabled, canUndo: during.canUndo },
+      );
+      const loadingSkull = await diffShots(sceneDavid, await sceneShot(page));
+      check(
+        loadingSkull.diffPixels === 0 && loadingSkull.maxDiff === 0,
+        '21Б: пока череп грузится, на экране остаётся Давид (старая модель не подменена)',
+        loadingSkull,
+      );
+
+      // Undo во время загрузки: выбор отменён, загрузка больше не нужна.
+      await page.locator('#undo').tap();
+      await page.waitForFunction(() => document.getElementById('loading').hidden === true, null, { timeout: 4000 });
+      await page.waitForTimeout(280);
+      const afterUndo = await issue3UiState(page);
+      const stateAfterUndo = await readStateAfterSave(page, 360);
+      check(
+        afterUndo.loading.hidden === true && afterUndo.loading.visible === false,
+        '21Б: после Undo во время загрузки надпись «Загружаем модель…» скрыта',
+        afterUndo.loading,
+      );
+      check(
+        issue3ButtonsReady(afterUndo),
+        '21Б: после отмены выбора кнопки снова активны: disabled снят, aria-disabled="false"',
+        { drawingStart: afterUndo.drawingStart, photoSave: afterUndo.photoSave },
+      );
+      check(
+        afterUndo.undoDisabled === true && afterUndo.canUndo === 'false' && stateAfterUndo.subject === 'david' && afterUndo.mode === 'normal',
+        '21Б: отмена вернула subject=david, история пуста, режим обычный',
+        { subject: stateAfterUndo.subject, undoDisabled: afterUndo.undoDisabled, canUndo: afterUndo.canUndo, mode: afterUndo.mode },
+      );
+      const undoDiff = await diffShots(sceneDavid, await sceneShot(page));
+      check(
+        undoDiff.diffPixels === 0 && undoDiff.maxDiff === 0,
+        '21Б: после отмены кадр попиксельно равен прежнему Давиду',
+        undoDiff,
+      );
+
+      // Отпускаем гейт: поздно пришедший череп должен быть отброшен.
+      gate.release();
+      await page.waitForTimeout(1800);
+      const afterLate = await issue3UiState(page);
+      const stateAfterLate = await readState(page);
+      check(
+        afterLate.loading.hidden === true &&
+          afterLate.loading.visible === false &&
+          issue3ButtonsReady(afterLate) &&
+          stateAfterLate.subject === 'david' &&
+          afterLate.undoDisabled === true,
+        '21Б: поздно пришедший череп отброшен — загрузка скрыта, кнопки активны, состояние david, новый шаг истории не появился',
+        {
+          loading: afterLate.loading,
+          drawingStart: afterLate.drawingStart.disabled,
+          photoSave: afterLate.photoSave.disabled,
+          subject: stateAfterLate.subject,
+          undoDisabled: afterLate.undoDisabled,
+        },
+      );
+      const lateDiff = await diffShots(sceneDavid, await sceneShot(page));
+      check(
+        lateDiff.diffPixels === 0 && lateDiff.maxDiff === 0,
+        '21Б: после позднего ответа черепа кадр по-прежнему попиксельно Давид',
+        lateDiff,
+      );
+      // После отмены загрузки «В Фото» снова работает и снимает Давида (не череп).
+      await installShareStub(page, 'resolve');
+      await openPhotoFormat(page);
+      const undoExport = await shareViaFormat(page, '1:1', 1);
+      const undoPng = pngInfo(undoExport.buffer);
+      check(undoPng.isPng && undoPng.width === 2360 && undoPng.height === 2360, '21Б: после отмены загрузки «В Фото» 1:1 снова доступно и отдаёт PNG 2360×2360', undoPng);
+
+      record(section, 'undoDuringLoading', {
+        loadingText: during.loading.text,
+        locked: {
+          drawingStart: during.drawingStart.disabled,
+          photoSave: during.photoSave.disabled,
+          undoDisabled: during.undoDisabled,
+        },
+        afterUndo: {
+          loadingHidden: afterUndo.loading.hidden,
+          drawingStartDisabled: afterUndo.drawingStart.disabled,
+          photoSaveDisabled: afterUndo.photoSave.disabled,
+          drawingStartAriaDisabled: afterUndo.drawingStart.ariaDisabled,
+          photoSaveAriaDisabled: afterUndo.photoSave.ariaDisabled,
+          undoDisabled: afterUndo.undoDisabled,
+          subject: stateAfterUndo.subject,
+          frameDiffVsDavid: undoDiff.diffPixels,
+        },
+        afterLateSkull: {
+          loadingHidden: afterLate.loading.hidden,
+          drawingStartDisabled: afterLate.drawingStart.disabled,
+          photoSaveDisabled: afterLate.photoSave.disabled,
+          subject: stateAfterLate.subject,
+          frameDiffVsDavid: lateDiff.diffPixels,
+        },
+        shareAfterUndo: undoPng,
+        artifacts: ['issue3-21-undo-david.png'],
+      });
+    } finally {
+      gate.release();
+    }
+  });
+}
+
 
 /**
  * Ишак #6: синхронизация сцены между вкладками через событие `storage`.
@@ -10850,6 +11421,7 @@ async function main() {
     ['18. Третий источник, RGB, типы и насадки', sectionLightStudioV5],
     ['19. Телефоны: портрет 390×844, альбом 844×390, малый 360×800', sectionPhones],
     ['20. Синхронизация вкладок (ишак 6)', sectionTabSync],
+    ['21. Загрузка модели: «Для рисования» и «В Фото» ждут (ишак 3)', sectionModelLoadingGate],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')
