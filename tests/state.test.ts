@@ -104,7 +104,6 @@ describe('исходное состояние сцены', () => {
       hasRotated: false,
       analysis: DEFAULT_ANALYSIS,
       composition: DEFAULT_COMPOSITION,
-      composition: DEFAULT_COMPOSITION,
     });
     expect(state.yaw).toBe(DEFAULTS.yaw);
     expect(state.primaryLight).toEqual(PRIMARY_LIGHT_DEFAULTS);

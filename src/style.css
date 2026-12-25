@@ -3814,6 +3814,8 @@ input {
    main.ts ставит её компактной строкой под верхними кнопками и резервирует
    под неё место в кадре (computeTopReserve). */
 .app[data-hint-placement="top"] .hint,
+.app[data-hint-placement="top"][data-layout="bottom"][data-narrow="true"] .hint,
+.app[data-hint-placement="top"][data-layout="bottom"][data-phone="true"] .hint,
 .app[data-hint-placement="top"][data-narrow="true"] .hint,
 .app[data-hint-placement="top"][data-text-scale="large"] .hint,
 .app[data-hint-placement="top"][data-phone="true"] .hint {
@@ -4070,6 +4072,18 @@ input {
   font-size: 0.8125rem;
 }
 
+/* 200% текст в боковой панели (≈294 px контента): общее правило
+   .analysis-action с min-width: max-content растягивало «Сбросить
+   композицию» шире панели, и кнопка обрезалась справа (scrollWidth 355 при
+   clientWidth 330). Разрешаем подписи переноситься внутри кнопки. */
+.app[data-text-scale="large"] .analysis-composition .composition-reset {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 /* Короткий альбомный телефон с крупным текстом: панель узкая (≈284 px),
    поэтому инструменты становятся компактными, а readout переносится по
    словам — ничего не выходит за панель. */
@@ -4082,6 +4096,22 @@ input {
 .app[data-phone="true"][data-layout="side"] .analysis-composition .analysis-action-icon {
   width: 18px;
   height: 18px;
+}
+
+/* Телефоны: общее правило .analysis-mode (flex: 1 1 auto; min-width:
+   max-content) перебивало min-width: 44px у чипов композиции, и короткие
+   подписи «Нет», «1:1», «4:5», «2:3», «3:4», «16:9» сжимались до 41–44 px.
+   Возвращаем цель ≥44×44 и запрещаем сжатие меньше подписи: длинные ряды
+   переносятся (или прокручиваются) внутри панели, не выходя за её край. */
+.app[data-phone="true"][data-layout="bottom"] .analysis-composition .composition-chip,
+.app[data-phone="true"][data-layout="side"] .analysis-composition .composition-chip {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  padding: 5px 8px;
+  font-size: 0.8125rem;
+  line-height: 1.15;
 }
 
 /* При тексте 200% даже широкая нижняя панель переходит в одну колонку:

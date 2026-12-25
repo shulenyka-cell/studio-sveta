@@ -938,7 +938,7 @@ function sampleCompositionAt(point: Point, clientX: number, clientY: number): vo
     kind: 'picker',
     hex: sample.hex,
     lightness: sample.lightnessPct,
-    rgb: `${sample.r, sample.g, sample.b}`,
+    rgb: `${sample.r},${sample.g},${sample.b}`,
     color: sample.hex,
     source,
   });
