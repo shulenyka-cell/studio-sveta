@@ -54,3 +54,56 @@ export function prefersTouchQuality(
     return false;
   }
 }
+
+/**
+ * Пиксельный бюджет мишеней «Анализа» (D-08): 3840×2160 ≈ 8,3 млн пикселей.
+ * Half-float RGBA-мишень такого размера занимает ≈ 66 МБ; на экранах с
+ * большим drawing buffer (4K при DPR 2) сцена «Анализа» рендерится в
+ * уменьшенную мишень и растягивается финальным проходом на весь холст.
+ */
+export const ANALYSIS_TARGET_MAX_PIXELS = 3840 * 2160;
+
+/** Выбранный формат мишеней «Анализа»: half-float + MSAA или 8-битный fallback. */
+export interface AnalysisTargetProfile {
+  /** Можно ли рендерить в half-float RGBA (иначе UnsignedByteType). */
+  readonly halfFloat: boolean;
+  /** Число выборок MSAA сцены анализа (0 — без сглаживания). */
+  readonly samples: number;
+}
+
+/**
+ * D-08: без расширения color-buffer half-float (или float) мишень
+ * HalfFloatType даёт чёрный кадр «Анализа». Поэтому half-float включается
+ * только при подтверждённой поддержке, а MSAA — только если драйвер
+ * сообщает MAX_SAMPLES ≥ 4. В fallback — 8-битные мишени без MSAA.
+ */
+export function resolveAnalysisTargetProfile(
+  halfFloatSupported: boolean,
+  maxSamples: number,
+  quality: SceneQuality,
+): AnalysisTargetProfile {
+  const samples = Number.isFinite(maxSamples) ? Math.max(0, Math.floor(maxSamples)) : 0;
+  if (!halfFloatSupported) return { halfFloat: false, samples: 0 };
+  return { halfFloat: true, samples: quality.antialias && samples >= 4 ? 4 : 0 };
+}
+
+/**
+ * Вписывает размер мишени анализа в пиксельный бюджет с сохранением
+ * пропорций. Возвращает целые ширину и высоту ≥ 1; если площадь уже в
+ * бюджете — исходные значения без изменений.
+ */
+export function fitAnalysisTargetSize(
+  width: number,
+  height: number,
+  maxPixels: number = ANALYSIS_TARGET_MAX_PIXELS,
+): { width: number; height: number } {
+  const w = Math.max(1, Math.round(Number.isFinite(width) ? width : 1));
+  const h = Math.max(1, Math.round(Number.isFinite(height) ? height : 1));
+  const budget = Number.isFinite(maxPixels) && maxPixels > 0 ? Math.floor(maxPixels) : 1;
+  if (w * h <= budget) return { width: w, height: h };
+  const scale = Math.sqrt(budget / (w * h));
+  return {
+    width: Math.max(1, Math.min(w, Math.floor(w * scale))),
+    height: Math.max(1, Math.min(h, Math.floor(h * scale))),
+  };
+}

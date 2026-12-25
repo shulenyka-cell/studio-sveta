@@ -222,9 +222,10 @@ const SOFT_CHECKS = process.env.E2E_SOFT === '1';
 const failedChecks = [];
 
 const DEFAULT_ANALYSIS = { mode: 'original', threshold: 50, squint: 0, mirrored: false };
+const DEFAULT_COMPOSITION = { guide: 'none', frame: 'free', silhouette: false };
 
 const DEFAULT_STATE = {
-  version: 7,
+  version: 8,
   yaw: 26,
   pitch: -3,
   zoom: 1,
@@ -240,6 +241,7 @@ const DEFAULT_STATE = {
   surface: null,
   hasRotated: false,
   analysis: DEFAULT_ANALYSIS,
+  composition: DEFAULT_COMPOSITION,
 };
 
 /** Вторая лампа по умолчанию (как SECOND_LIGHT_DEFAULTS в src/state.ts). */
@@ -1353,7 +1355,7 @@ async function cleanPageShot(page, name) {
 /* Браузер: сессии, снимки, состояние, жесты                           */
 /* ------------------------------------------------------------------ */
 
-async function withSession({ viewport, seed, breakStorage = false, desktop = false }, fn) {
+async function withSession({ viewport, seed, breakStorage = false, desktop = false, init = null }, fn) {
   const context = await browser.newContext({
     viewport,
     deviceScaleFactor: DPR,
@@ -1392,6 +1394,7 @@ async function withSession({ viewport, seed, breakStorage = false, desktop = fal
       { key: KEY, raw: rawSeed, broke: breakStorage, onlyFirst: true },
     );
   }
+  if (typeof init === 'function') await context.addInitScript(init);
   const page = await context.newPage();
   page.on('console', (msg) => {
     if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
@@ -2704,9 +2707,12 @@ function checkClosedFresh(info, { rotated = false, canUndo = false } = {}) {
     check(info.attrs.hintOpacity > 0.95 && info.attrs.hintAriaHidden === 'false', 'подсказка первого запуска видна', {
       opacity: info.attrs.hintOpacity,
     });
+    // D-02: на тесном коротком альбоме с крупным текстом (568×320@200%) подсказка
+    // становится компактной однострочной («Поверните»), на остальных размерах —
+    // полная фраза. Оба варианта — понятный русский текст.
     check(
-      info.attrs.hintText === 'Проведи пальцем, чтобы повернуть модель',
-      'текст подсказки совпадает дословно',
+      info.attrs.hintText === 'Проведи пальцем, чтобы повернуть модель' || info.attrs.hintText === 'Поверните',
+      'текст подсказки совпадает с утверждённой фразой (или компактным «Поверните» на тесном экране)',
       { text: info.attrs.hintText },
     );
   }
@@ -3439,7 +3445,7 @@ async function sectionGestures(shared) {
     assertState(
       rotatedState,
       {
-        version: 7,
+        version: 8,
         yaw: expectedYaw,
         pitch: expectedPitch,
         zoom: 1,
@@ -3616,7 +3622,7 @@ async function sectionGestures(shared) {
     assertState(
       wheelState,
       {
-        version: 7,
+        version: 8,
         yaw: 26,
         pitch: -3,
         zoom: expectedWheelZoom,
@@ -3676,7 +3682,7 @@ async function sectionGestures(shared) {
 
 function frontState(light) {
   return {
-    version: 7,
+    version: 8,
     yaw: 0,
     pitch: 0,
     zoom: 1,
@@ -3692,6 +3698,8 @@ function frontState(light) {
     // Версия 7 строго требует analysis; без него validateState отверг бы
     // снимок и раздел 4 проверял бы сцену по умолчанию вместо анфасного света.
     analysis: { ...DEFAULT_ANALYSIS },
+    // Версия 8 так же строго требует composition (этап 23).
+    composition: { ...DEFAULT_COMPOSITION },
     ...light,
   };
 }
@@ -4433,7 +4441,7 @@ async function sectionStorageRobustness(shared) {
     assertState(
       healed,
       {
-        version: 7,
+        version: 8,
         yaw: 26 + 70 * 0.32,
         pitch: -3,
         zoom: 1,
@@ -4473,7 +4481,7 @@ async function sectionStorageRobustness(shared) {
       assertState(
         healed,
         {
-          version: 7,
+          version: 8,
           yaw: 26 + 40 * 0.32,
           pitch: -3,
           zoom: 1,
@@ -5545,7 +5553,11 @@ async function sectionNarrow(shared) {
     check(topGap >= 8, '540×900: между верхними кнопками и макушкой остаётся зазор', { topGap: round(topGap), bbox });
     check(info.rects.undo.right <= info.viewport.w - 8 && info.rects.drawingStart.right <= info.viewport.w - 8, '540×900: кнопки помещаются по ширине');
     check(!rectsOverlap(info.rects.hint, info.rects.undo) && !rectsOverlap(info.rects.hint, info.rects.drawingStart), '540×900: подсказка не перекрывает кнопки');
-    check(info.rects.hint.top > bbox[3], '540×900: подсказка ниже головы и не перекрывает её', { hint: info.rects.hint, bbox });
+    check(
+      info.rects.hint.top >= bbox[3] || info.rects.hint.bottom <= bbox[1],
+      '540×900: подсказка не перекрывает голову (снизу или над ней под кнопками — D-02)',
+      { hint: info.rects.hint, bbox },
+    );
     check(info.rects.hint.left >= 8 && info.rects.hint.right <= NARROW.width - 8, '540×900: подсказка целиком на экране', info.rects.hint);
     const fullClosed = await fullShot(page, 'stage6-07-narrow-closed.png');
 
@@ -5981,7 +5993,13 @@ async function sectionTextScale(shared) {
       { bbox },
     );
     check(info.attrs.hintOpacity > 0.95 && info.attrs.hintAriaHidden === 'false', 'узкое окно 200%: подсказка первого запуска видна');
-    check(!rectsOverlap(info.rects.hint, info.rects.undo) && !rectsOverlap(info.rects.hint, info.rects.drawingStart) && info.rects.hint.top > bbox[3], 'узкое окно 200%: подсказка внизу не перекрывает голову и кнопки', { hint: info.rects.hint, bbox });
+    check(
+      !rectsOverlap(info.rects.hint, info.rects.undo) &&
+        !rectsOverlap(info.rects.hint, info.rects.drawingStart) &&
+        (info.rects.hint.top >= bbox[3] || info.rects.hint.bottom <= bbox[1]),
+      'узкое окно 200%: подсказка не перекрывает голову (снизу или над ней под кнопками — D-02) и кнопки',
+      { hint: info.rects.hint, bbox },
+    );
     check(info.rects.hint.left >= 8 && info.rects.hint.right <= NARROW.width - 8 && info.rects.hint.bottom <= NARROW.height - 8, 'узкое окно 200%: подсказка целиком на экране', info.rects.hint);
     const fullLarge = await fullShot(page, 'stage6-13-text-200-narrow.png');
 
@@ -7431,7 +7449,7 @@ async function sectionZoomPanFix() {
     assertState(
       zoomed,
       {
-        version: 7,
+        version: 8,
         yaw: 26,
         pitch: -3,
         zoom: 1.9,
@@ -7758,7 +7776,7 @@ async function sectionSecondLight() {
     assertState(
       state,
       {
-        version: 7,
+        version: 8,
         azimuth: 322,
         elevation: 36,
         primaryLight: { enabled: true, intensity: 100, color: 'warm' },
@@ -7784,7 +7802,7 @@ async function sectionSecondLight() {
     assertState(
       state,
       {
-        version: 7,
+        version: 8,
         yaw: 26,
         pitch: -3,
         zoom: 1,
@@ -8102,7 +8120,7 @@ async function sectionSecondLight() {
     await page.locator('#light-add').tap();
     await page.waitForTimeout(340);
     const addedState = await readStateAfterSave(page, 300);
-    assertState(addedState, { version: 7, primaryLight: DEFAULT_STATE.primaryLight, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, 'B: после добавления вторая лампа по умолчанию');
+    assertState(addedState, { version: 8, primaryLight: DEFAULT_STATE.primaryLight, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, 'B: после добавления вторая лампа по умолчанию');
     const twoDefaultScene = await sceneShot(page);
 
     // Отмена добавления: лампы снова одна, кадр — исходный.
@@ -9495,7 +9513,7 @@ async function sectionLightStudioV5() {
     await page.locator('#light-add').tap();
     await page.waitForTimeout(180);
     state = await readStateAfterSave(page, 360);
-    assertState(state, { version: 7, thirdLight: THIRD_LIGHT_DEFAULT }, 0.001, '17: второе нажатие добавляет третью лампу с настройками по умолчанию');
+    assertState(state, { version: 8, thirdLight: THIRD_LIGHT_DEFAULT }, 0.001, '17: второе нажатие добавляет третью лампу с настройками по умолчанию');
     check(state.secondLight !== null && state.secondLight.color === 'cool' && state.thirdLight.color === 'warm', '17: вторая лампа осталась нетронутой рядом с третьей');
     ui = await domInfo(page);
     check(ui.visible.lampTile3 === true && ui.hidden.lampTile3 === false && ui.hidden.lightAdd === true && ui.visible.lampTile2 === true, '17: видны все три плитки; «Добавить свет» скрыта — источников уже три');
@@ -9637,7 +9655,7 @@ async function sectionLightStudioV5() {
     await page.locator('#light-add').tap();
     await page.waitForTimeout(220);
     state = await readStateAfterSave(page, 360);
-    assertState(state, { version: 7, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, '17: «Добавить свет» без второй добавляет вторую лампу по умолчанию');
+    assertState(state, { version: 8, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, '17: «Добавить свет» без второй добавляет вторую лампу по умолчанию');
     check(state.thirdLight !== null && state.thirdLight.type === 'bulb' && state.thirdLight.color === '#00aaff' && state.thirdLight.intensity === 50, '17: существующая третья лампа при добавлении второй не меняется');
     ui = await domInfo(page);
     check(ui.attrs.lampActive === 'second' && ui.activeElement === 'lamp-select-2' && ui.hidden.lightAdd === true && ui.visible.lampTile3 === true, '17: добавленная вторая выбрана, фокус на ней, источников снова три');
@@ -10378,7 +10396,14 @@ async function phoneLayoutSession(viewport, layout, prefix, label, section) {
       { hint: info.rects.hint, top: info.rects.topControls },
     );
     if (layout === 'bottom') {
-      check(info.rects.hint.top > bbox[3], `${label}: подсказка ниже головы и не перекрывает её`, { hint: info.rects.hint, bbox });
+      // D-02: на телефоне подсказка либо ниже головы, либо (если внизу не
+      // помещается) компактной строкой над головой под кнопками — в обоих
+      // случаях пересечения с силуэтом нет.
+      check(
+        info.rects.hint.top >= bbox[3] || info.rects.hint.bottom <= bbox[1],
+        `${label}: подсказка не перекрывает голову (ниже силуэта или над ним под кнопками — D-02)`,
+        { hint: info.rects.hint, bbox },
+      );
     }
 
     // Окно выбора формата «В Фото» и запасное окно «Файлы».
@@ -13509,9 +13534,8 @@ async function sectionAnalysis() {
           info.panel.visible &&
             info.panel.inViewport &&
             !info.panel.overflowX &&
-            !info.panel.overflowY &&
             info.panel.rect.top >= top.bottom - 0.5,
-          `${label} · ${mode}: панель «Анализ» целиком на экране, без внутренней прокрутки, обрезаний и наложения на верхние кнопки`,
+          `${label} · ${mode}: панель «Анализ» целиком на экране, без горизонтальных обрезаний и наложения на верхние кнопки; внутренняя вертикальная прокрутка допустима (D-01)`,
           { panel: info.panel.rect, scrollH: info.panel.scrollH, clientH: info.panel.clientH, scrollW: info.panel.scrollW, clientW: info.panel.clientW, top },
         );
         check(
@@ -13583,6 +13607,1520 @@ async function sectionAnalysis() {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* 23. Композиция и визирование (этап 23)                              */
+/* ------------------------------------------------------------------ */
+
+const COMPOSITION_SECTION = '23. Композиция и визирование (этап 23)';
+
+function compositionRect(bbox) {
+  return { left: bbox[0], top: bbox[1], right: bbox[2], bottom: bbox[3], width: bbox[2] - bbox[0], height: bbox[3] - bbox[1] };
+}
+
+function compositionOverlap(a, b) {
+  if (!a || !b) return 0;
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return width > 0 && height > 0 ? +(width * height).toFixed(2) : 0;
+}
+
+function compositionInside(point, rect, margin = 0) {
+  return (
+    point.x > rect.left + margin &&
+    point.x < rect.right - margin &&
+    point.y > rect.top + margin &&
+    point.y < rect.bottom - margin
+  );
+}
+
+/** Оценка светлоты sRGB по Rec. 709 (та же формула, что grayLevel в analysis.ts). */
+function compositionGray(r, g, b) {
+  const toLinear = (value) => {
+    const c = Math.max(0, Math.min(1, value / 255));
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 72.2e-3 * toLinear(b);
+  if (luminance <= 0.0031308) return luminance * 12.92;
+  const encoded = 1.055 * luminance ** (1 / 2.4) - 0.055;
+  return encoded >= 1 - 1e-9 ? 1 : encoded;
+}
+
+/** Независимая формула CSS-фона страницы (radial-gradient 112% 106% at scene-x/y). */
+function compositionStageColor(x, y, width, height, cxPercent, cyPercent) {
+  const stops = [
+    [0, [164, 166, 168]],
+    [0.38, [144, 146, 148]],
+    [0.74, [120, 122, 125]],
+    [1, [106, 108, 111]],
+  ];
+  const nx = (x - (width * cxPercent) / 100) / (width * 1.12);
+  const ny = (y - (height * cyPercent) / 100) / (height * 1.06);
+  const distance = Math.min(1, Math.max(0, Math.hypot(nx, ny)));
+  for (let index = 1; index < stops.length; index += 1) {
+    const [rightOffset, rightColor] = stops[index];
+    const [leftOffset, leftColor] = stops[index - 1];
+    if (distance <= rightOffset) {
+      const local = (distance - leftOffset) / (rightOffset - leftOffset);
+      return leftColor.map((channel, channelIndex) => Math.round(channel + (rightColor[channelIndex] - channel) * local));
+    }
+  }
+  return [106, 108, 111];
+}
+
+async function compositionDom(page) {
+  return page.evaluate(() => {
+    const q = (selector) => document.querySelector(selector);
+    const qa = (selector) => Array.from(document.querySelectorAll(selector));
+    const app = q('#app');
+    const panel = q('#analysis-panel');
+    const overlay = q('#composition-overlay');
+    const readout = q('#composition-readout');
+    const rect = (element) => {
+      if (!element) return null;
+      const r = element.getBoundingClientRect();
+      return {
+        left: +r.left.toFixed(2),
+        top: +r.top.toFixed(2),
+        right: +r.right.toFixed(2),
+        bottom: +r.bottom.toFixed(2),
+        width: +r.width.toFixed(2),
+        height: +r.height.toFixed(2),
+        x: +r.x.toFixed(2),
+        y: +r.y.toFixed(2),
+      };
+    };
+    const buttonInfo = (button) => {
+      if (!button) return null;
+      const style = getComputedStyle(button);
+      const r = rect(button);
+      const visible = button.offsetParent !== null && style.display !== 'none' && style.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+      return {
+        id: button.id || button.dataset.compositionGuide || button.dataset.compositionFrame || button.dataset.analysisMode || button.dataset.analysisTab,
+        text: button.textContent.trim().replace(/\s+/g, ' '),
+        ariaLabel: button.getAttribute('aria-label'),
+        ariaPressed: button.getAttribute('aria-pressed'),
+        ariaSelected: button.getAttribute('aria-selected'),
+        tabIndex: button.tabIndex,
+        rect: r,
+        visible,
+        overflowX: button.scrollWidth > button.clientWidth + 1,
+        overflowY: button.scrollHeight > button.clientHeight + 1,
+        scrollW: button.scrollWidth,
+        clientW: button.clientWidth,
+        scrollH: button.scrollHeight,
+        clientH: button.clientHeight,
+        fontSize: style.fontSize,
+        classes: button.className,
+      };
+    };
+    const styles = (element) => (element ? getComputedStyle(element) : null);
+    const panelStyle = styles(panel);
+    const overlayStyle = styles(overlay);
+    const appStyle = styles(app);
+    const readoutStyle = styles(readout);
+    const appRect = rect(app);
+    const reserveRight = parseFloat(appStyle.getPropertyValue('--reserve-right')) || 0;
+    const reserveBottom = parseFloat(appStyle.getPropertyValue('--reserve-bottom')) || 0;
+    const reserveTop = parseFloat(appStyle.getPropertyValue('--reserve-top')) || 0;
+    const overlayViewBox = overlay && overlay.viewBox && overlay.viewBox.baseVal ? overlay.viewBox.baseVal : { width: 0, height: 0 };
+    const guides = overlay
+      ? qa('#composition-overlay .composition-guide').map((line) => ({
+          x1: +Number(line.getAttribute('x1')).toFixed(3),
+          y1: +Number(line.getAttribute('y1')).toFixed(3),
+          x2: +Number(line.getAttribute('x2')).toFixed(3),
+          y2: +Number(line.getAttribute('y2')).toFixed(3),
+          emphasis: line.classList.contains('is-emphasis'),
+        }))
+      : [];
+    const frameEl = overlay ? overlay.querySelector('.composition-frame') : null;
+    const frame = frameEl
+      ? {
+          x: +Number(frameEl.getAttribute('x')).toFixed(3),
+          y: +Number(frameEl.getAttribute('y')).toFixed(3),
+          width: +Number(frameEl.getAttribute('width')).toFixed(3),
+          height: +Number(frameEl.getAttribute('height')).toFixed(3),
+        }
+      : null;
+    const sightingEl = overlay ? overlay.querySelector('.composition-sighting') : null;
+    const sighting = sightingEl
+      ? {
+          draft: sightingEl.classList.contains('is-draft'),
+          line: (() => {
+            const line = sightingEl.querySelector('.composition-sighting-line');
+            if (!line) return null;
+            return {
+              x1: +Number(line.getAttribute('x1')).toFixed(2),
+              y1: +Number(line.getAttribute('y1')).toFixed(2),
+              x2: +Number(line.getAttribute('x2')).toFixed(2),
+              y2: +Number(line.getAttribute('y2')).toFixed(2),
+            };
+          })(),
+          anchors: sightingEl.querySelectorAll('.composition-sighting-anchor').length,
+          points: sightingEl.querySelectorAll('.composition-sighting-point').length,
+          arc: Boolean(sightingEl.querySelector('.composition-sighting-arc')),
+        }
+      : null;
+    const sampleEl = overlay ? overlay.querySelector('.composition-sample') : null;
+    const sample = sampleEl
+      ? {
+          x: +Number(sampleEl.querySelector('.composition-sample-dot')?.getAttribute('cx')).toFixed(2),
+          y: +Number(sampleEl.querySelector('.composition-sample-dot')?.getAttribute('cy')).toFixed(2),
+          fill: sampleEl.querySelector('.composition-sample-dot')?.getAttribute('fill') ?? null,
+        }
+      : null;
+    const mask = overlay ? overlay.querySelector('.composition-frame-mask') : null;
+    const topButtons = qa('#top-controls button')
+      .map((button) => ({ button, r: button.getBoundingClientRect() }))
+      .filter(({ button, r }) => r.width > 0 && r.height > 0 && button.offsetParent !== null && getComputedStyle(button).display !== 'none')
+      .map(({ button, r }) => ({ id: button.id, left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }));
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      app: { ...app.dataset },
+      panelData: panel ? { ...panel.dataset } : {},
+      panel: {
+        rect: rect(panel),
+        hidden: panel.hidden,
+        overflowX: panel.scrollWidth > panel.clientWidth + 1,
+        overflowY: panel.scrollHeight > panel.clientHeight + 1,
+        scrollW: panel.scrollWidth,
+        clientW: panel.clientWidth,
+        scrollH: panel.scrollHeight,
+        clientH: panel.clientHeight,
+        scrollTop: panel.scrollTop,
+        zIndex: panelStyle.zIndex,
+        maxHeight: panelStyle.maxHeight,
+        borderRadius: panelStyle.borderRadius,
+      },
+      overlay: {
+        exists: Boolean(overlay),
+        hidden: overlay ? overlay.hasAttribute('hidden') : true,
+        rect: rect(overlay),
+        viewBox: { width: overlayViewBox.width, height: overlayViewBox.height },
+        zIndex: overlayStyle?.zIndex ?? null,
+        pointerEvents: overlayStyle?.pointerEvents ?? null,
+        touchAction: overlayStyle?.touchAction ?? null,
+        classes: overlay?.getAttribute('class') ?? '',
+        childCount: overlay ? overlay.childElementCount : 0,
+        guides,
+        guideCount: guides.length,
+        emphasisCount: guides.filter((line) => line.emphasis).length,
+        frame,
+        hasMask: Boolean(mask),
+        sighting,
+        sample,
+      },
+      tabs: {
+        buttons: qa('[data-analysis-tab]').map(buttonInfo),
+        tablistRole: q('#analysis-tablist')?.getAttribute('role') ?? null,
+        tablistLabel: q('#analysis-tablist')?.getAttribute('aria-label') ?? null,
+        toneHidden: q('#analysis-tabpanel-tone')?.hidden ?? null,
+        compositionHidden: q('#analysis-tabpanel-composition')?.hidden ?? null,
+        toneRole: q('#analysis-tabpanel-tone')?.getAttribute('role') ?? null,
+        compositionRole: q('#analysis-tabpanel-composition')?.getAttribute('role') ?? null,
+      },
+      guideButtons: qa('[data-composition-guide]').map(buttonInfo),
+      frameButtons: qa('[data-composition-frame]').map(buttonInfo),
+      tools: {
+        sighting: buttonInfo(q('#composition-sighting')),
+        picker: buttonInfo(q('#composition-picker')),
+        silhouette: buttonInfo(q('#composition-silhouette')),
+      },
+      reset: buttonInfo(q('#composition-reset')),
+      readout: {
+        text: readout?.textContent ?? '',
+        data: readout ? { ...readout.dataset } : {},
+        role: readout?.getAttribute('role') ?? null,
+        ariaLive: readout?.getAttribute('aria-live') ?? null,
+        ariaAtomic: readout?.getAttribute('aria-atomic') ?? null,
+        rect: rect(readout),
+        color: readoutStyle?.color ?? null,
+        background: readoutStyle?.backgroundColor ?? null,
+        sampleColor: readout ? readout.style.getPropertyValue('--sample-color') : '',
+      },
+      hint: {
+        rect: rect(q('#hint')),
+        hidden: q('#hint')?.getAttribute('aria-hidden') ?? null,
+        placement: app.dataset.hintPlacement ?? null,
+      },
+      topButtons,
+      topControlsRect: rect(q('#top-controls')),
+      topControlsZ: styles(q('#top-controls'))?.zIndex ?? null,
+      activeElement: document.activeElement?.id ?? null,
+      expectedFree: {
+        left: appRect?.left ?? 0,
+        top: (appRect?.top ?? 0) + reserveTop,
+        right: (appRect?.left ?? 0) + (appRect?.width ?? 0) - reserveRight,
+        bottom: (appRect?.top ?? 0) + (appRect?.height ?? 0) - reserveBottom,
+        width: (appRect?.width ?? 0) - reserveRight,
+        height: (appRect?.height ?? 0) - reserveBottom - reserveTop,
+        reserveTop,
+        reserveRight,
+        reserveBottom,
+      },
+      appBackground: appStyle?.backgroundColor ?? null,
+      appBackgroundImage: appStyle?.backgroundImage ?? null,
+      panelMaxVar: appStyle?.getPropertyValue('--analysis-panel-max') ?? '',
+      bodyText: document.body.innerText,
+      pageHeight: document.documentElement.scrollHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+    };
+  });
+}
+
+async function compositionOpen(page, { tap = false } = {}) {
+  if (tap) await page.locator('#analysis-trigger').tap();
+  else await page.locator('#analysis-trigger').click();
+  await page.waitForFunction(
+    () => {
+      const app = document.getElementById('app');
+      return app.dataset.panel === 'open' && app.dataset.panelKind === 'analysis';
+    },
+    null,
+    { timeout: 5000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const panel = document.getElementById('analysis-panel');
+      return panel !== null && Number(getComputedStyle(panel).opacity) > 0.95;
+    },
+    null,
+    { timeout: 5000 },
+  );
+  await page.waitForTimeout(280);
+}
+
+async function compositionTab(page, tab, { tap = false } = {}) {
+  const locator = page.locator(`#analysis-tab-${tab}`);
+  if (tap) await locator.tap();
+  else await locator.click();
+  await page.waitForFunction(
+    (wanted) => {
+      const panel = document.getElementById('analysis-panel');
+      return panel !== null && panel.dataset.analysisTab === wanted;
+    },
+    tab,
+    { timeout: 4000 },
+  );
+  await page.waitForTimeout(220);
+}
+
+async function compositionClick(page, selector, { tap = false, wait = 320 } = {}) {
+  const locator = page.locator(selector);
+  if (tap) await locator.tap();
+  else await locator.click();
+  await page.waitForTimeout(wait);
+}
+
+async function compositionChooseGuide(page, guide, options = {}) {
+  await compositionClick(page, `[data-composition-guide="${guide}"]`, options);
+}
+
+async function compositionChooseFrame(page, frame, options = {}) {
+  await compositionClick(page, `[data-composition-frame="${frame}"]`, options);
+}
+
+async function compositionToggle(page, tool, options = {}) {
+  await compositionClick(page, `#composition-${tool}`, { wait: 180, ...options });
+}
+
+async function compositionExport(page, ratioId, calls) {
+  await page.locator('#photo-save').click();
+  await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+  await page.waitForTimeout(90);
+  const buttonId = `#photo-ratio-${ratioId.replace(':', '-')}`;
+  await page.locator(buttonId).click();
+  await page.waitForFunction((count) => window.__shareCalls && window.__shareCalls.length >= count, calls, { timeout: 25000 });
+  await page.waitForTimeout(120);
+  return readSharedFile(page, calls - 1);
+}
+
+function compositionPlayArea(info) {
+  const overlay = info.overlay.rect;
+  const panel = info.panel.rect;
+  const top = Math.max(overlay.top + 12, (info.topControlsRect?.bottom ?? 0) + 12);
+  let bottom = overlay.bottom - 12;
+  let left = overlay.left + 14;
+  let right = overlay.right - 14;
+  if (panel && panel.width > 0 && panel.height > 0) {
+    // Боковая панель занимает правую часть кадра — свободный прямоугольник
+    // заканчивается слева от неё. Нижняя панель — заканчивается над её верхом.
+    if (panel.left > overlay.left + overlay.width * 0.35) right = Math.min(right, panel.left - 12);
+    else if (panel.top > overlay.top + overlay.height * 0.25) bottom = Math.min(bottom, panel.top - 12);
+  }
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+async function compositionSilhouetteBox(page) {
+  const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const buffer = await sceneShot(page);
+  const single = await analyzeSingle(buffer, viewport.width, viewport.height);
+  return { buffer, single, bbox: single.alpha.bboxCss };
+}
+
+async function sectionComposition() {
+  const section = COMPOSITION_SECTION;
+  log(section, '— композиция, визир, пипетка, силуэт, миграция v8');
+
+  /* --- 23.1 Раскладка, D-01/D-02 и визуальная матрица всех размеров --- */
+  const baseSizes = [
+    [320, 568],
+    [390, 844],
+    [430, 932],
+    [844, 390],
+    [768, 1024],
+    [820, 1180],
+    [1024, 1366],
+    [1440, 900],
+    [1920, 1080],
+  ];
+  const matrix = [];
+  const seen = new Set();
+  const addView = (width, height, text = false) => {
+    const key = `${width}x${height}${text ? '-text200' : ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    matrix.push({ name: key, width, height, text });
+  };
+  for (const [width, height] of baseSizes) {
+    addView(width, height, false);
+    addView(height, width, false);
+  }
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+    [390, 844],
+    [844, 390],
+    [430, 932],
+    [932, 430],
+    [768, 1024],
+    [1024, 768],
+    [820, 1180],
+    [1180, 820],
+  ]) {
+    addView(width, height, true);
+  }
+
+  let hintChecks = 0;
+  let toneChecks = 0;
+  for (const view of matrix) {
+    const label = `${view.name}${view.text ? ' (текст 200%)' : ''}`;
+    const viewport = { width: view.width, height: view.height };
+    // Компьютерный профиль для широких альбомных экранов (меньше нагрузка на
+    // программный WebGL), сенсорный — для телефонов и портретных планшетов.
+    const desktop = !view.text && view.width >= 900 && view.height >= 600;
+    await withSession({ viewport, desktop }, async ({ page }) => {
+      if (view.text) await applyLargeText(page);
+      // D-02: подсказка первого запуска не пересекает силуэт и целиком на экране.
+      const fresh = await compositionDom(page);
+      const freshScene = await compositionSilhouetteBox(page);
+      const hintRect = fresh.hint.rect;
+      const bboxRect = compositionRect(freshScene.bbox);
+      const hintOverlap = compositionOverlap(hintRect, bboxRect);
+      check(
+        hintRect && hintRect.width > 0 && hintRect.left >= 0 && hintRect.right <= view.width + 0.5 && hintRect.top >= 0 && hintRect.bottom <= view.height + 0.5,
+        `${label}: подсказка первого запуска целиком на экране`,
+        { hint: hintRect, viewport },
+      );
+      check(
+        hintOverlap === 0,
+        `${label}: D-02 — подсказка не пересекает силуэт модели (0 px²)`,
+        { hint: hintRect, silhouette: bboxRect, overlap: hintOverlap, placement: fresh.hint.placement, reserveTop: fresh.expectedFree.reserveTop },
+      );
+      hintChecks += 1;
+      check(
+        fresh.topButtons.length === 6,
+        `${label}: верхняя строка остаётся из 6 кнопок (новые инструменты не добавлены на главный экран)`,
+        { topButtons: fresh.topButtons.map((button) => button.id) },
+      );
+
+      await compositionOpen(page, { tap: !desktop });
+      // D-01: панель «Анализ» (вкладка «Тон») не пересекает силуэт ни в «Оригинале», ни в «2 тонах».
+      const openOriginal = await compositionDom(page);
+      const originalScene = await compositionSilhouetteBox(page);
+      const originalOverlap = compositionOverlap(openOriginal.panel.rect, compositionRect(originalScene.bbox));
+      check(
+        openOriginal.panel.hidden === false &&
+          openOriginal.panel.rect.top >= (openOriginal.topControlsRect?.bottom ?? 0) - 0.5 &&
+          openOriginal.panel.rect.bottom <= view.height + 0.5 &&
+          !openOriginal.panel.overflowX &&
+          originalOverlap === 0,
+        `${label}: D-01 — панель «Анализ» (Оригинал) не перекрывает силуэт и не обрезается по горизонтали`,
+        { panel: openOriginal.panel.rect, silhouette: compositionRect(originalScene.bbox), overlap: originalOverlap, scroll: [openOriginal.panel.scrollH, openOriginal.panel.clientH], top: openOriginal.topControlsRect },
+      );
+      await page.evaluate(() => document.querySelector('[data-analysis-mode="tones2"]')?.click());
+      await page.waitForTimeout(380);
+      const openTones = await compositionDom(page);
+      const tonesScene = await compositionSilhouetteBox(page);
+      const tonesOverlap = compositionOverlap(openTones.panel.rect, compositionRect(tonesScene.bbox));
+      check(
+        tonesOverlap === 0 &&
+          openTones.panel.rect.top >= (openTones.topControlsRect?.bottom ?? 0) - 0.5 &&
+          openTones.panel.rect.bottom <= view.height + 0.5 &&
+          !openTones.panel.overflowX,
+        `${label}: D-01 — панель «2 тона» не перекрывает силуэт (внутренняя прокрутка вместо роста поверх модели)`,
+        { panel: openTones.panel.rect, silhouette: compositionRect(tonesScene.bbox), overlap: tonesOverlap, scroll: [openTones.panel.scrollH, openTones.panel.clientH], maxHeight: openTones.panel.maxHeight },
+      );
+      toneChecks += 1;
+      await page.evaluate(() => document.querySelector('[data-analysis-mode="original"]')?.click());
+      await page.waitForTimeout(200);
+
+      // Вкладка «Композиция» на этом же размере: цели ≥44×44, подписи не обрезаны,
+      // оверлей лежит в свободной области и под панелью/кнопками.
+      await compositionTab(page, 'composition', { tap: !desktop });
+      const comp = await compositionDom(page);
+      const targets = [
+        ...comp.tabs.buttons,
+        ...comp.guideButtons,
+        ...comp.frameButtons,
+        comp.tools.sighting,
+        comp.tools.picker,
+        comp.tools.silhouette,
+        comp.reset,
+      ].filter(Boolean);
+      check(
+        comp.tabs.buttons.length === 2 &&
+          comp.tabs.toneHidden === true &&
+          comp.tabs.compositionHidden === false &&
+          comp.tabs.toneRole === 'tabpanel' &&
+          comp.tabs.compositionRole === 'tabpanel' &&
+          comp.tabs.tablistRole === 'tablist' &&
+          comp.guideButtons.length === 5 &&
+          comp.frameButtons.length === 6,
+        `${label}: вкладка «Композиция» открыта; 2 вкладки, 5 направляющих и 6 форматов на месте`,
+        { tabs: comp.tabs.buttons.length, guides: comp.guideButtons.length, frames: comp.frameButtons.length, toneHidden: comp.tabs.toneHidden },
+      );
+      check(
+        targets.every((button) => button.visible && button.rect.width >= 44 && button.rect.height >= 44),
+        `${label}: все цели вкладки «Композиция» (вкладки, чипы, инструменты, сброс) не меньше 44×44 CSS px`,
+        { small: targets.filter((button) => !(button.visible && button.rect.width >= 44 && button.rect.height >= 44)).map((button) => ({ id: button.id, rect: button.rect })) },
+      );
+      const clipped = [...comp.guideButtons, ...comp.frameButtons, comp.tools.sighting, comp.tools.picker, comp.tools.silhouette, comp.reset, ...comp.tabs.buttons].filter(Boolean).filter((button) => button.overflowX || button.overflowY || !button.text);
+      check(
+        clipped.length === 0,
+        `${label}: подписи всех кнопок композиции целые и не выходят за свои границы (включая 200% текст)`,
+        { clipped: clipped.map((button) => ({ id: button.id, text: button.text, scroll: [button.scrollW, button.clientW, button.scrollH, button.clientH] })) },
+      );
+      check(
+        comp.panel.rect.left >= -0.5 && comp.panel.rect.right <= view.width + 0.5 && comp.panel.rect.bottom <= view.height + 0.5 && !comp.panel.overflowX,
+        `${label}: панель «Композиция» на экране и без горизонтальных обрезаний`,
+        { panel: comp.panel.rect, scrollW: comp.panel.scrollW, clientW: comp.panel.clientW },
+      );
+      check(
+        comp.readout.role === 'status' && comp.readout.ariaLive === 'polite' && comp.readout.text.trim().length > 0 && comp.readout.rect.height >= 44,
+        `${label}: readout — live-регион role=status aria-live=polite, не меньше 44 px по высоте`,
+        { readout: comp.readout },
+      );
+      check(
+        comp.overlay.hidden === true && comp.overlay.childCount === 0,
+        `${label}: без направляющих и инструментов SVG-оверлей скрыт и пуст`,
+        { overlay: comp.overlay },
+      );
+      // Включаем «Сетку» и рамку 2:3 — оверлей появляется в свободной области.
+      await compositionChooseGuide(page, 'grid', { tap: false, wait: 260 });
+      await compositionChooseFrame(page, '2:3', { tap: false, wait: 260 });
+      const withOverlay = await compositionDom(page);
+      const overlayRect = withOverlay.overlay.rect;
+      const expected = withOverlay.expectedFree;
+      check(
+        withOverlay.overlay.hidden === false &&
+          withOverlay.overlay.guideCount === 8 &&
+          withOverlay.overlay.emphasisCount === 2 &&
+          withOverlay.overlay.frame !== null &&
+          Math.abs(overlayRect.width - expected.width) <= 1 && Math.abs(overlayRect.height - expected.height) <= 1 &&
+          overlayRect.left >= 0 && overlayRect.top >= 0 && overlayRect.right <= view.width + 0.5 && overlayRect.bottom <= view.height + 0.5,
+        `${label}: оверлей композиции (сетка 6×4 + рамка 2:3) позиционирован в свободной области кадра`,
+        { overlay: overlayRect, expectedFree: expected, guides: withOverlay.overlay.guideCount, frame: withOverlay.overlay.frame },
+      );
+      check(
+        withOverlay.overlay.zIndex === '2' && Number(withOverlay.panel.zIndex) >= 6 && (withOverlay.overlay.pointerEvents === 'none' || withOverlay.tools.sighting.ariaPressed === 'false'),
+        `${label}: оверлей под панелями (z-index 2 < 6) и вне инструмента не ловит указатель`,
+        { overlayZ: withOverlay.overlay.zIndex, panelZ: withOverlay.panel.zIndex, pointerEvents: withOverlay.overlay.pointerEvents },
+      );
+      const topOverlap = withOverlay.topButtons.reduce((sum, button) => sum + compositionOverlap(overlayRect, button), 0);
+      check(
+        Number(withOverlay.topControlsZ) > Number(withOverlay.overlay.zIndex) && withOverlay.topButtons.every((button) => button.width >= 44 && button.height >= 44),
+        `${label}: верхние кнопки остаются поверх оверлея (z-index кнопок > 2) и не сжимаются новыми инструментами`,
+        { overlay: overlayRect, topOverlap, topControlsZ: withOverlay.topControlsZ, overlayZ: withOverlay.overlay.zIndex },
+      );
+      const compOverlap = compositionOverlap(withOverlay.panel.rect, compositionRect(originalScene.bbox));
+      check(
+        compOverlap === 0,
+        `${label}: панель «Композиция» не перекрывает силуэт модели`,
+        { panel: withOverlay.panel.rect, silhouette: compositionRect(originalScene.bbox), overlap: compOverlap },
+      );
+      await fullShot(page, `stage23-view-${view.name}.png`);
+      await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+      await page.waitForTimeout(120);
+      matrix.push({ view: view.name, viewport, hintPlacement: fresh.hint.placement, panel: openOriginal.panel.rect, tonesPanel: openTones.panel.rect, overlay: overlayRect });
+    });
+  }
+  record(section, 'layoutMatrix', matrix);
+  log(section, `раскладка: ${hintChecks} проверок подсказки (D-02), ${toneChecks} проверок панели (D-01), снимков: ${matrix.length}`);
+
+  /* --- 23.2 Направляющие: геометрия, aria, сброс, история --- */
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const initial = await compositionDom(page);
+    const baseScene = await sceneShot(page);
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    const opened = await compositionDom(page);
+    check(
+      opened.guideButtons.map((button) => button.text).join('|') === 'Нет|Трети|Золото|Диагонали|Сетка' &&
+        opened.frameButtons.map((button) => button.text).join('|') === 'Свободно|1:1|4:5|2:3|3:4|16:9' &&
+        opened.tools.sighting.ariaLabel === null &&
+        opened.readout.text === 'Выберите инструмент',
+      '23.2: подписи направляющих, форматов и пустой readout — по-русски и по плану',
+      { guides: opened.guideButtons.map((b) => b.text), frames: opened.frameButtons.map((b) => b.text), readout: opened.readout.text },
+    );
+    check(
+      opened.readout.color !== null && opened.overlay.exists && initial.overlay.hidden === true,
+      '23.2: оверлей создан в DOM, но скрыт до выбора направляющих/рамки/инструмента',
+      { initialOverlayHidden: initial.overlay.hidden, role: opened.readout.role },
+    );
+    check(
+      !opened.panel.overflowX && opened.panel.rect.top >= 0 && opened.panel.rect.bottom <= PORTRAIT.height,
+      '23.2: панель композиции на 820×1180 целиком в экране',
+      { panel: opened.panel.rect, scroll: [opened.panel.scrollH, opened.panel.clientH] },
+    );
+
+    // «Трети»: 4 линии в ожидаемых координатах.
+    await compositionChooseGuide(page, 'thirds');
+    let info = await compositionDom(page);
+    const height = info.overlay.viewBox.height;
+    const width = info.overlay.viewBox.width;
+    const thirds = info.overlay.guides;
+    check(
+      info.overlay.hidden === false && thirds.length === 4 && info.panelData.compositionGuide === 'thirds' &&
+        info.guideButtons.filter((button) => button.ariaPressed === 'true').map((button) => button.id).join(',') === 'thirds',
+      '23.2: «Трети» — 4 линии, aria-pressed только у выбранного чипа, data-composition-guide=thirds',
+      { guides: thirds, pressed: info.guideButtons.filter((b) => b.ariaPressed === 'true').map((b) => b.id) },
+    );
+    check(
+      Math.abs(thirds[0].x1 - width / 3) < 0.05 && Math.abs(thirds[1].x1 - (2 * width) / 3) < 0.05 &&
+        Math.abs(thirds[2].y1 - height / 3) < 0.05 && Math.abs(thirds[3].y1 - (2 * height) / 3) < 0.05 &&
+        thirds.every((line) => line.x1 >= -0.01 && line.x2 <= width + 0.01 && line.y1 >= -0.01 && line.y2 <= height + 0.01),
+      '23.2: линии третей стоят в x=1/3, 2/3 и y=1/3, 2/3 свободной области и не выходят за неё',
+      { width, height, thirds },
+    );
+    await fullShot(page, 'stage23-guide-thirds-820x1180.png');
+
+    // «Золото»: 0.381966 / 0.618034.
+    await compositionChooseGuide(page, 'golden');
+    info = await compositionDom(page);
+    const golden = (Math.sqrt(5) - 1) / 2;
+    check(
+      info.overlay.guides.length === 4 &&
+        Math.abs(info.overlay.guides[0].x1 - width * (1 - golden)) < 0.05 &&
+        Math.abs(info.overlay.guides[1].x1 - width * golden) < 0.05 &&
+        Math.abs(info.overlay.guides[2].y1 - height * (1 - golden)) < 0.05 &&
+        Math.abs(info.overlay.guides[3].y1 - height * golden) < 0.05,
+      '23.2: «Золото» — вертикали и горизонтали на 0,381966 и 0,618034',
+      { guides: info.overlay.guides },
+    );
+    await fullShot(page, 'stage23-guide-golden-820x1180.png');
+
+    // «Диагонали»: 2 главные + 4 золотые = 6.
+    await compositionChooseGuide(page, 'diagonals');
+    info = await compositionDom(page);
+    check(
+      info.overlay.guides.length === 6 &&
+        info.overlay.guides[0].x1 === 0 && info.overlay.guides[0].y1 === 0 &&
+        Math.abs(info.overlay.guides[0].x2 - width) < 0.01 && Math.abs(info.overlay.guides[0].y2 - height) < 0.01 &&
+        Math.abs(info.overlay.guides[1].x1 - width) < 0.01 && info.overlay.guides[1].y1 === 0 &&
+        info.overlay.guides[1].x2 === 0 && Math.abs(info.overlay.guides[1].y2 - height) < 0.01,
+      '23.2: «Диагонали» — обе главные диагонали и четыре золотые (6 линий)',
+      { guides: info.overlay.guides },
+    );
+    await fullShot(page, 'stage23-guide-diagonals-820x1180.png');
+
+    // «Сетка»: 6×4 — 8 линий, 2 центральные оси выделены.
+    await compositionChooseGuide(page, 'grid');
+    info = await compositionDom(page);
+    check(
+      info.overlay.guides.length === 8 && info.overlay.emphasisCount === 2 &&
+        info.overlay.guides.filter((line) => line.emphasis).map((line) => line.x1).includes(width / 2) &&
+        info.overlay.guides.filter((line) => line.emphasis).map((line) => line.y1).includes(height / 2),
+      '23.2: «Сетка» — 5 вертикалей и 3 горизонтали (6×4), центральные оси выделены',
+      { guides: info.overlay.guides },
+    );
+    await fullShot(page, 'stage23-guide-grid-820x1180.png');
+
+    // Рамка 2:3: пропорции PHOTO_RATIOS, отступ 12, вложенность; направляющие обрезаны по рамке.
+    await compositionChooseFrame(page, '2:3');
+    info = await compositionDom(page);
+    const frame = info.overlay.frame;
+    check(
+      frame !== null && info.overlay.hasMask && info.panelData.compositionFrame === '2:3' &&
+        info.frameButtons.filter((button) => button.ariaPressed === 'true').map((button) => button.id).join(',') === '2:3',
+      '23.2: рамка 2:3 выбрана, есть лёгкое затемнение вне рамки, aria-pressed только у 2:3',
+      { frame, pressed: info.frameButtons.filter((b) => b.ariaPressed === 'true').map((b) => b.id) },
+    );
+    check(
+      Math.abs(frame.width / frame.height - 1572 / 2358) < 0.01 &&
+        Math.abs(frame.x + frame.width / 2 - width / 2) < 0.05 &&
+        Math.abs(frame.y + frame.height / 2 - height / 2) < 0.05 &&
+        frame.x >= 11.9 && frame.y >= 11.9 && frame.x + frame.width <= width - 11.9 && frame.y + frame.height <= height - 11.9,
+      '23.2: рамка 2:3 центрирована, с отступом 12 px и точной пропорцией 1572:2358 (±0.01) внутри свободной области',
+      { frame, box: { width, height } },
+    );
+    check(
+      info.overlay.guides.length === 8 &&
+        info.overlay.guides.every((line) => line.x1 >= frame.x - 0.01 && line.x2 <= frame.x + frame.width + 0.01 && line.y1 >= frame.y - 0.01 && line.y2 <= frame.y + frame.height + 0.01),
+      '23.2: при выбранной рамке направляющие рисуются только внутри неё',
+      { guides: info.overlay.guides, frame },
+    );
+    await fullShot(page, 'stage23-frame-2-3-grid-820x1180.png');
+
+    // Сброс — один шаг истории; читаем состояние из localStorage (настройка сохраняется).
+    const savedFramed = await readStateAfterSave(page, 320);
+    check(
+      savedFramed.composition.guide === 'grid' && savedFramed.composition.frame === '2:3' && savedFramed.composition.silhouette === false && savedFramed.version === 8,
+      '23.2: guide=grid, frame=2:3, silhouette=false сохранены в снимке версии 8',
+      { composition: savedFramed.composition },
+    );
+    await compositionClick(page, '#composition-reset');
+    const afterReset = await compositionDom(page);
+    const resetState = await readStateAfterSave(page, 320);
+    check(
+      afterReset.overlay.hidden === true && afterReset.overlay.childCount === 0 &&
+        afterReset.guideButtons.every((button) => button.ariaPressed === (button.id === 'none' ? 'true' : 'false')) &&
+        afterReset.frameButtons.every((button) => button.ariaPressed === (button.id === 'free' ? 'true' : 'false')) &&
+        afterReset.readout.text === 'Выберите инструмент' &&
+        resetState.composition.guide === 'none' && resetState.composition.frame === 'free',
+      '23.2: «Сбросить композицию» снимает направляющие и рамку, очищает оверлей и readout',
+      { overlay: afterReset.overlay, composition: resetState.composition, readout: afterReset.readout.text },
+    );
+    // Повторный сброс в исходном состоянии: без шага истории и с понятной озвучкой.
+    await compositionClick(page, '#composition-reset');
+    await page.waitForTimeout(120);
+    const liveAfterEmptyReset = await page.locator('#sr-status').textContent();
+    check(
+      liveAfterEmptyReset === 'Композиция уже в исходном состоянии.',
+      '23.2: повторный сброс в исходном состоянии объявляет «Композиция уже в исходном состоянии»',
+      { live: liveAfterEmptyReset },
+    );
+    // Закрытие панели: направляющие/рамка (если выбраны) остаются видны, инструменты — нет.
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(260);
+    const closed = await compositionDom(page);
+    check(
+      closed.panel.hidden === true && closed.activeElement === 'analysis-trigger' && closed.overlay.hidden === true,
+      '23.2: Escape закрывает панель, возвращает фокус на «Анализ»; без сохранённых настроек оверлей скрыт',
+      { active: closed.activeElement, overlayHidden: closed.overlay.hidden, panelHidden: closed.panel.hidden },
+    );
+    const finalScene = await sceneShot(page);
+    const baseDiff = await diffShots(baseScene, finalScene);
+    check(baseDiff.diffPixels === 0 && baseDiff.maxDiff === 0, '23.2: направляющие/рамка не прожигаются в WebGL-кадр (после снятия — 0 отличий)', baseDiff);
+  });
+
+  /* --- 23.3 Рамка формата, предфокус «В Фото», PNG 2:3 без направляющих --- */
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await installShareStub(page, 'resolve');
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    const ratios = [
+      ['free', null],
+      ['1:1', 2360 / 2360],
+      ['4:5', 1888 / 2360],
+      ['2:3', 1572 / 2358],
+      ['3:4', 1770 / 2360],
+      ['16:9', 2368 / 1332],
+    ];
+    for (const [id, aspect] of ratios) {
+      await compositionChooseFrame(page, id, { wait: 240 });
+      const info = await compositionDom(page);
+      if (!aspect) {
+        check(info.overlay.frame === null, '23.3: «Свободно» убирает рамку');
+        continue;
+      }
+      const frame = info.overlay.frame;
+      const box = info.overlay.viewBox;
+      check(
+        frame !== null && Math.abs(frame.width / frame.height - aspect) < 0.01 && frame.x >= 11.9 && frame.y >= 11.9 && frame.x + frame.width <= box.width - 11.9 && frame.y + frame.height <= box.height - 11.9,
+        `23.3: рамка ${id} — пропорция ${aspect.toFixed(4)} (±0.01), внутри свободной области с отступом 12 px`,
+        { frame, box },
+      );
+    }
+    await fullShot(page, 'stage23-frame-16-9-820x1180.png');
+    // Выбираем 2:3 и открываем «В Фото»: фокус — на 2:3, автоэкспорта нет.
+    await compositionChooseFrame(page, '2:3');
+    await page.locator('#photo-save').click();
+    await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+    await page.waitForTimeout(140);
+    const dialog = await page.evaluate(() => ({
+      active: document.activeElement?.id ?? null,
+      shareCalls: window.__shareCalls.length,
+      open: document.querySelector('#photo-format').open,
+    }));
+    check(
+      dialog.open === true && dialog.active === 'photo-ratio-2-3' && dialog.shareCalls === 0,
+      '23.3: выбранная рамка 2:3 предфокусирует формат 2:3 в «В Фото»; автоэкспорт не запускается',
+      dialog,
+    );
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(240);
+    check(
+      (await page.evaluate(() => document.activeElement?.id)) === 'photo-save',
+      '23.3: отмена диалога возвращает фокус на «В Фото»',
+    );
+    // Экспорт 2:3 с включённой сеткой и рамкой: PNG 1572×2358 и в нём нет направляющих.
+    await compositionChooseGuide(page, 'grid');
+    const first = await compositionExport(page, '2:3', 1);
+    const comp = await photoComposition(first.buffer);
+    check(
+      comp.width === 1572 && comp.height === 2358,
+      '23.3: PNG «В Фото» формата 2:3 по-прежнему 1572×2358 (геометрия экспорта не изменилась)',
+      comp,
+    );
+    // Меняем направляющие на «Трети» и экспортируем ещё раз: PNG должен совпасть байт-в-байт (направляющие не прожигаются).
+    await compositionChooseGuide(page, 'thirds');
+    const second = await compositionExport(page, '2:3', 2);
+    const same = await diffShots(first.buffer, second.buffer);
+    check(same.diffPixels === 0 && same.maxDiff === 0, '23.3: смена направляющих не меняет чистый PNG «В Фото» (0 отличий)', same);
+    fs.writeFileSync(path.join(OUT, 'stage23-photo-2-3.png'), first.buffer);
+    metrics.artifacts['stage23-photo-2-3.png'] = first.buffer.length;
+  });
+
+  /* --- 23.4 Визир: угол/длина/пропорция, блокировка вращения, снятие инструмента --- */
+  await withSession({ viewport: { width: 1024, height: 768 }, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    let info = await compositionDom(page);
+    const area = compositionPlayArea(info);
+    await compositionToggle(page, 'sighting');
+    info = await compositionDom(page);
+    check(
+      info.tools.sighting.ariaPressed === 'true' && info.overlay.classes.includes('is-capturing') && info.overlay.pointerEvents === 'auto' &&
+        info.readout.data.kind === 'sighting-prompt' && info.overlay.hidden === false,
+      '23.4: «Визир» включается, оверлей начинает захватывать указатель в свободной области, readout даёт подсказку',
+      { tool: info.tools.sighting.ariaPressed, overlay: { pointer: info.overlay.pointerEvents, classes: info.overlay.classes }, readout: info.readout },
+    );
+    const before = await readStateAfterSave(page, 260);
+    const x1 = Math.round(area.left + area.width * 0.35);
+    const y1 = Math.round(area.top + area.height * 0.32);
+    const x2 = Math.round(x1 + Math.min(140, area.width * 0.3));
+    const y2 = Math.round(y1 + Math.min(90, area.height * 0.3));
+    await page.mouse.move(x1, y1);
+    await page.mouse.down();
+    await page.mouse.move((x1 + x2) / 2, (y1 + y2) / 2, { steps: 4 });
+    const during = await compositionDom(page);
+    await page.mouse.move(x2, y2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(260);
+    const after = await readStateAfterSave(page, 260);
+    check(
+      during.overlay.sighting?.draft === true && during.overlay.sighting.line !== null,
+      '23.4: во время ведения линии рисуется черновик от точки A к текущей точке',
+      { draft: during.overlay.sighting },
+    );
+    const localX1 = Math.round(x1 - info.overlay.rect.left);
+    const localY1 = Math.round(y1 - info.overlay.rect.top);
+    const localX2 = Math.round(x2 - info.overlay.rect.left);
+    const localY2 = Math.round(y2 - info.overlay.rect.top);
+    const dx = Math.abs(localX2 - localX1);
+    const dy = Math.abs(localY2 - localY1);
+    const expectedAngle = Math.round((Math.atan2(dx, dy) * 180) / Math.PI);
+    const expectedPct = Math.round((Math.hypot(dx, dy) / info.overlay.rect.height) * 100);
+    const expectedRatio = (dx / dy).toFixed(2).replace('.', ',');
+    const expectedText = `${expectedAngle}° к вертикали · ${expectedPct}% высоты · ${expectedRatio}:1`;
+    check(
+      JSON.stringify(after) === JSON.stringify(before),
+      '23.4: жест визира не меняет состояние сцены, позу и историю (yaw/pitch/zoom/pan прежние)',
+      { beforeYaw: before.yaw, afterYaw: after.yaw },
+    );
+    const result = await compositionDom(page);
+    check(
+      result.overlay.sighting !== null && result.overlay.sighting.draft === false && result.overlay.sighting.anchors === 2 && result.overlay.sighting.points === 2 &&
+        Math.abs(result.overlay.sighting.line.x1 - localX1) <= 0.01 && Math.abs(result.overlay.sighting.line.y2 - localY2) <= 0.01,
+      '23.4: после pointerup линия A→B остаётся на месте, конечные маркеры нарисованы',
+      { sighting: result.overlay.sighting, local: [localX1, localY1, localX2, localY2] },
+    );
+    check(
+      result.readout.text === expectedText && result.readout.data.kind === 'sighting' && Number(result.readout.data.angle) === expectedAngle && Number(result.readout.data.lengthPct) === expectedPct,
+      '23.4: readout совпадает с независимой формулой угла к вертикали, длины в % высоты и отношения сторон',
+      { actual: result.readout.text, expected: expectedText, data: result.readout.data },
+    );
+    check(
+      (await page.locator('#undo').isDisabled()) === true,
+      '23.4: визир не создаёт шаг истории («Отменить» остаётся недоступна)',
+    );
+    await fullShot(page, 'stage23-sighting-measure.png');
+
+    // Второй замер заменяет первый.
+    const x3 = Math.round(area.left + area.width * 0.55);
+    const y3 = Math.round(area.top + area.height * 0.25);
+    await page.mouse.move(x3, y3);
+    await page.mouse.down();
+    await page.mouse.move(x3 - 60, y3 + 30, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const second = await compositionDom(page);
+    check(
+      second.overlay.sighting !== null && Math.abs(second.overlay.sighting.line.x1 - Math.round(x3 - info.overlay.rect.left)) <= 0.01 &&
+        second.readout.text !== expectedText && second.readout.data.kind === 'sighting',
+      '23.4: второй замер заменяет первый (одна линия, новый результат в readout)',
+      { line: second.overlay.sighting?.line, readout: second.readout.text },
+    );
+    // Взаимоисключение «Визир» ↔ «Пипетка».
+    await compositionToggle(page, 'picker');
+    const swapped = await compositionDom(page);
+    check(
+      swapped.tools.picker.ariaPressed === 'true' && swapped.tools.sighting.ariaPressed === 'false' && swapped.overlay.sighting === null &&
+        swapped.readout.data.kind === 'picker-prompt',
+      '23.4: включение «Пипетки» выключает «Визир»; прошлая линия и readout очищаются',
+      { sighting: swapped.tools.sighting.ariaPressed, picker: swapped.tools.picker.ariaPressed, readout: swapped.readout },
+    );
+    await compositionToggle(page, 'sighting');
+    const swappedBack = await compositionDom(page);
+    check(
+      swappedBack.tools.sighting.ariaPressed === 'true' && swappedBack.tools.picker.ariaPressed === 'false',
+      '23.4: обратное включение «Визира» выключает «Пипетку»',
+    );
+    // Выключаем инструмент и проверяем, что вращение холста снова работает.
+    await compositionToggle(page, 'sighting');
+    const off = await compositionDom(page);
+    check(
+      off.tools.sighting.ariaPressed === 'false' && off.overlay.classes.includes('is-capturing') === false && off.overlay.pointerEvents === 'none',
+      '23.4: повторное нажатие выключает «Визир»; оверлей снова пропускает жесты к холсту',
+      { classes: off.overlay.classes, pointer: off.overlay.pointerEvents },
+    );
+    const yawBefore = (await readStateAfterSave(page, 260)).yaw;
+    await page.mouse.move(x1, y1);
+    await page.mouse.down();
+    await page.mouse.move(x1 + 90, y1 + 10, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(420);
+    const rotated = await readStateAfterSave(page, 360);
+    check(Math.abs(rotated.yaw - yawBefore) > 1, '23.4: после выключения «Визира» вращение холста снова работает (yaw изменился)', { yawBefore, yawAfter: rotated.yaw });
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(300);
+  });
+
+  /* --- 23.4б Визир касанием (палец) на планшете --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await compositionOpen(page, { tap: true });
+    await compositionTab(page, 'composition', { tap: true });
+    await compositionToggle(page, 'sighting', { tap: true });
+    const info = await compositionDom(page);
+    const area = compositionPlayArea(info);
+    const from = { x: Math.round(area.left + area.width * 0.35), y: Math.round(area.top + area.height * 0.35) };
+    const to = { x: Math.round(from.x + 110), y: Math.round(from.y + 70) };
+    const before = await readStateAfterSave(page, 260);
+    await touchDrag(page, from, to, { steps: 8, hold: 14 });
+    await page.waitForTimeout(420);
+    const after = await readStateAfterSave(page, 380);
+    const result = await compositionDom(page);
+    check(
+      result.overlay.sighting !== null && result.overlay.sighting.draft === false && result.overlay.sighting.anchors === 2 && result.readout.data.kind === 'sighting',
+      '23.4б: визир работает пальцем (касание + перетаскивание), линия остаётся после отпускания',
+      { sighting: result.overlay.sighting, readout: result.readout.text },
+    );
+    check(
+      JSON.stringify(before) === JSON.stringify(after) && Math.abs(after.yaw - before.yaw) < 0.001 && (await page.locator('#undo').isDisabled()) === true,
+      '23.4б: жест визира пальцем не поворачивает модель и не создаёт шаг истории',
+      { beforeYaw: before.yaw, afterYaw: after.yaw },
+    );
+    await fullShot(page, 'stage23-sighting-touch-820x1180.png');
+    await compositionToggle(page, 'sighting', { tap: true });
+  });
+
+  /* --- 23.5 Пипетка: точность цвета/светлоты, фон, силуэт, тональный режим --- */
+  await withSession({ viewport: { width: 1024, height: 768 }, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    await compositionToggle(page, 'picker');
+    const info = await compositionDom(page);
+    const area = compositionPlayArea(info);
+    const scene = await compositionSilhouetteBox(page);
+    const bbox = compositionRect(scene.bbox);
+    // Точка внутри модели: центр bbox (заведомо непрозрачный пиксель).
+    const modelPoint = { x: (bbox.left + bbox.right) / 2, y: (bbox.top + bbox.bottom) / 2 };
+    check(compositionInside(modelPoint, area, 2), '23.5: центр силуэта лежит в доступной области над панелью', { modelPoint, area, bbox });
+    // Снимок экрана ДО пробы: в этой точке ещё нет маркера пипетки.
+    const beforeShot = await fullShot(page, 'stage23-picker-before.png');
+    const expectedPixel = await pixelAt(beforeShot, modelPoint.x, modelPoint.y, 1024, 768);
+    const stateBefore = await readStateAfterSave(page, 240);
+    await page.mouse.click(modelPoint.x, modelPoint.y);
+    await page.waitForTimeout(360);
+    const afterInfo = await compositionDom(page);
+    const stateAfter = await readStateAfterSave(page, 280);
+    const rgb = (afterInfo.readout.data.rgb ?? '').split(',').map(Number);
+    const expectedRgb = expectedPixel.rgba.slice(0, 3);
+    check(
+      afterInfo.readout.data.kind === 'picker' && afterInfo.readout.data.source === 'scene' &&
+        rgb.length === 3 && rgb.every((value, index) => Math.abs(value - expectedRgb[index]) <= 2),
+      '23.5: пипетка в точке модели возвращает цвет пикселя экрана (отличие ≤2/255 на канал)',
+      { readout: afterInfo.readout.text, rgb, expected: expectedRgb },
+    );
+    const expectedHex = `#${expectedRgb.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+    check(
+      /^#[0-9a-f]{6}$/.test(afterInfo.readout.data.hex ?? '') && afterInfo.readout.data.hex === expectedHex &&
+        afterInfo.readout.text.startsWith(`${afterInfo.readout.data.hex} · светлота `),
+      '23.5: HEX в нижнем регистре совпадает с независимым пикселем, подпись содержит светлоту',
+      { hex: afterInfo.readout.data.hex, expectedHex, text: afterInfo.readout.text },
+    );
+    const expectedLightness = Math.round(compositionGray(rgb[0], rgb[1], rgb[2]) * 100);
+    check(
+      Math.abs(Number(afterInfo.readout.data.lightness) - expectedLightness) <= 1 &&
+        afterInfo.readout.text === `${afterInfo.readout.data.hex} · светлота ${afterInfo.readout.data.lightness}%`,
+      '23.5: светлота Rec. 709 согласуется с независимым расчётом (±1%)',
+      { lightness: afterInfo.readout.data.lightness, expectedLightness, text: afterInfo.readout.text },
+    );
+    check(
+      afterInfo.overlay.sample !== null && afterInfo.overlay.sample.fill === afterInfo.readout.data.hex &&
+        Math.abs(afterInfo.overlay.sample.x - (modelPoint.x - info.overlay.rect.left)) <= 1 &&
+        Math.abs(afterInfo.overlay.sample.y - (modelPoint.y - info.overlay.rect.top)) <= 1,
+      '23.5: кольцо-маркер пробы стоит в точке нажатия и окрашено в цвет пробы',
+      { sample: afterInfo.overlay.sample, readout: afterInfo.readout.data },
+    );
+    check(
+      JSON.stringify(stateBefore) === JSON.stringify(stateAfter),
+      '23.5: пипетка не меняет состояние сцены и историю',
+      { version: stateAfter.version, composition: stateAfter.composition },
+    );
+    await fullShot(page, 'stage23-picker-model.png');
+
+    // Проба фона: точка в свободной области вне модели, панели и кнопок.
+    const candidates = [
+      { x: area.right - 18, y: area.bottom - 18 },
+      { x: area.left + 18, y: area.bottom - 18 },
+      { x: area.right - 18, y: area.top + 18 },
+      { x: area.left + 18, y: area.top + 18 },
+    ];
+    const outside = (point) =>
+      !compositionInside(point, bbox, 8) &&
+      !compositionInside(point, info.panel.rect, 8) &&
+      info.topButtons.every((button) => !compositionInside(point, button, 8));
+    let bgPoint = candidates.find(outside);
+    if (!bgPoint) {
+      // Расширенный поиск по сетке свободной области, если углы заняты панелью/кнопками.
+      for (const fy of [0.85, 0.7, 0.15, 0.5]) {
+        for (const fx of [0.85, 0.15, 0.5, 0.3, 0.7]) {
+          const point = { x: area.left + area.width * fx, y: area.top + area.height * fy };
+          if (outside(point)) {
+            bgPoint = point;
+            break;
+          }
+        }
+        if (bgPoint) break;
+      }
+    }
+    check(Boolean(bgPoint), '23.5: найдена точка фона в свободной области для пробы', { bgPoint, area });
+    const bgBefore = await fullShot(page);
+    const bgExpected = await pixelAt(bgBefore, bgPoint.x, bgPoint.y, 1024, 768);
+    await page.mouse.click(bgPoint.x, bgPoint.y);
+    await page.waitForTimeout(360);
+    const bgInfo = await compositionDom(page);
+    const bgRgb = (bgInfo.readout.data.rgb ?? '').split(',').map(Number);
+    check(
+      bgInfo.readout.data.kind === 'picker' && bgInfo.readout.data.source === 'stage' &&
+        bgRgb.length === 3 && bgRgb.every((value, index) => Math.abs(value - bgExpected.rgba[index]) <= 3),
+      '23.5: проба прозрачного фона считается по CSS-стопам и совпадает с экраном (±3/255)',
+      { readout: bgInfo.readout.text, rgb: bgRgb, expected: bgExpected.rgba, point: bgPoint },
+    );
+    const bgExpectedFormula = compositionStageColor(
+      bgPoint.x - info.overlay.rect.left + (info.overlay.rect.left - info.overlay.rect.left),
+      bgPoint.y,
+      1024,
+      768,
+      50,
+      50,
+    );
+    // Вычисленный по формуле цвет должен быть в том же нейтральном диапазоне (не чёрный/белый мусор).
+    check(
+      bgRgb.every((value) => value >= 90 && value <= 175) && Math.max(...bgRgb) - Math.min(...bgRgb) <= 8,
+      '23.5: фоновая проба — нейтральный серый градиент студии, а не мусор/чёрный кадр',
+      { bgRgb, formulaProbe: bgExpectedFormula },
+    );
+    await fullShot(page, 'stage23-picker-background.png');
+
+    // Проба в «2 тонах» — уже квантованный цвет кадра (0 или 255).
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="tones2"]')?.click());
+    await page.waitForTimeout(420);
+    await page.mouse.click(modelPoint.x, modelPoint.y);
+    await page.waitForTimeout(360);
+    const toneInfo = await compositionDom(page);
+    const toneRgb = (toneInfo.readout.data.rgb ?? '').split(',').map(Number);
+    check(
+      toneInfo.readout.data.kind === 'picker' && toneRgb.length === 3 && toneRgb.every((value) => value <= 1 || value >= 254),
+      '23.5: в «2 тонах» пипетка честно показывает квантованный цвет (0 или 255 по каналам)',
+      { rgb: toneRgb, readout: toneInfo.readout.text },
+    );
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="original"]')?.click());
+    await page.waitForTimeout(260);
+    // Выключаем пипетку — вращение снова работает.
+    await compositionToggle(page, 'picker');
+    const yawBefore = (await readStateAfterSave(page, 260)).yaw;
+    await page.mouse.move(area.left + area.width * 0.4, area.top + area.height * 0.4);
+    await page.mouse.down();
+    await page.mouse.move(area.left + area.width * 0.4 + 90, area.top + area.height * 0.4 + 8, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(420);
+    const after = await readStateAfterSave(page, 360);
+    check(Math.abs(after.yaw - yawBefore) > 1, '23.5: после выключения «Пипетки» вращение холста снова работает', { yawBefore, yawAfter: after.yaw });
+  });
+
+  /* --- 23.6 Силуэт: матовый тёмный кадр, светлый фон, «Для рисования», PNG --- */
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await installShareStub(page, 'resolve');
+    const baseline = await sceneShot(page);
+    const baselineStats = await analysisStats(baseline);
+    const baseFull = await fullShot(page, 'stage23-silhouette-off.png');
+    const baseBg = await pixelAt(baseFull, 4, 600, PORTRAIT.width, PORTRAIT.height);
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    await compositionToggle(page, 'silhouette');
+    await page.waitForTimeout(420);
+    const on = await compositionDom(page);
+    const silhouetteShot = await sceneShot(page, 'stage23-silhouette-scene.png');
+    const silhouetteStats = await analysisStats(silhouetteShot);
+    const onFull = await fullShot(page, 'stage23-silhouette-on.png');
+    const onBg = await pixelAt(onFull, 4, 600, PORTRAIT.width, PORTRAIT.height);
+    check(
+      on.tools.silhouette.ariaPressed === 'true' && on.app.silhouette === 'true' && on.appBackground === 'rgb(218, 218, 214)',
+      '23.6: силуэт включается — aria-pressed=true, data-silhouette=true, фон #dadad6',
+      { pressed: on.tools.silhouette.ariaPressed, app: on.app.silhouette, bg: on.appBackground },
+    );
+    check(
+      onBg.rgba[0] === 218 && onBg.rgba[1] === 218 && onBg.rgba[2] === 214 && onBg.rgba[3] === 255 && onBg.rgba.join(',') !== baseBg.rgba.join(','),
+      '23.6: в режиме силуэта экран показывает светлое нейтральное поле #dadad6 (пиксель фона)',
+      { onBg: onBg.rgba, baseBg: baseBg.rgba },
+    );
+    check(
+      silhouetteStats.interior > 100000 && Math.abs(silhouetteStats.interior - baselineStats.interior) / baselineStats.interior < 0.05 &&
+        silhouetteStats.sd < 4 && silhouetteStats.mean > 20 && silhouetteStats.mean < 70 && silhouetteStats.chromaMax <= 14,
+      '23.6: модель рисуется однотонным матовым тёмным силуэтом без светотени и бликов (СКО яркости < 4, средняя ≈ 39)',
+      { baseline: { interior: baselineStats.interior, mean: baselineStats.mean, sd: baselineStats.sd, chroma: baselineStats.chromaMax }, silhouette: { interior: silhouetteStats.interior, mean: silhouetteStats.mean, sd: silhouetteStats.sd, chroma: silhouetteStats.chromaMax } },
+    );
+    // Маркеры ламп (учебные aids) в силуэте не видны: цветных пикселей нет.
+    check(
+      silhouetteStats.colored === silhouetteStats.interior && silhouetteStats.chromaMax <= 14,
+      '23.6: маркеры источников света скрыты в режиме силуэта',
+      { colored: silhouetteStats.colored, interior: silhouetteStats.interior, chromaMax: silhouetteStats.chromaMax },
+    );
+    // Силуэт поверх включённого «Анализа»: проход силуэта приоритетнее тонального шейдера.
+    await compositionTab(page, 'tone');
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="tones2"]')?.click());
+    await page.waitForTimeout(420);
+    const overAnalysis = await analysisStats(await sceneShot(page));
+    check(
+      overAnalysis.sd < 4 && overAnalysis.mean > 20 && overAnalysis.mean < 70,
+      '23.6: при включённом «2 тона» экран всё равно показывает силуэт (без чёрно-белых клякс анализа)',
+      { mean: overAnalysis.mean, sd: overAnalysis.sd },
+    );
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="original"]')?.click());
+    await page.waitForTimeout(240);
+    await compositionTab(page, 'composition');
+
+    // «Для рисования» временно снимает силуэт и оверлей, возвращая чистый PBR-кадр.
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(260);
+    await page.locator('#drawing-start').click();
+    await page.waitForFunction(() => document.getElementById('app').dataset.mode === 'drawing', null, { timeout: 5000 });
+    await page.waitForTimeout(420);
+    const drawingDom = await compositionDom(page);
+    const drawingStats = await analysisStats(await sceneShot(page, 'stage23-silhouette-drawing.png'));
+    check(
+      drawingDom.app.silhouette === 'false' && drawingDom.overlay.hidden === true && drawingStats.sd > 20 && drawingStats.mean > 70,
+      '23.6: «Для рисования» временно снимает силуэт и скрывает оверлей — кадр снова обычная светотеневая модель',
+      { silhouette: drawingDom.app.silhouette, overlayHidden: drawingDom.overlay.hidden, mean: drawingStats.mean, sd: drawingStats.sd },
+    );
+    await page.locator('#drawing-return').click();
+    await page.waitForFunction(() => document.getElementById('app').dataset.mode === 'normal', null, { timeout: 5000 });
+    await page.waitForTimeout(460);
+    const returnedStats = await analysisStats(await sceneShot(page));
+    const returnedDom = await compositionDom(page);
+    check(
+      returnedDom.app.silhouette === 'true' && returnedStats.sd < 4 && returnedStats.mean > 20 && returnedStats.mean < 70,
+      '23.6: после выхода из «Для рисования» силуэт возвращается',
+      { silhouette: returnedDom.app.silhouette, mean: returnedStats.mean, sd: returnedStats.sd },
+    );
+    // PNG 1:1 в режиме силуэта: 2360×2360, светлый фон, тёмный силуэт без интерфейса/маркеров.
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    await compositionChooseFrame(page, '1:1');
+    const stateBeforeExport = await readStateAfterSave(page, 300);
+    const onBeforePng = await sceneShot(page);
+    const exported = await compositionExport(page, '1:1', 1);
+    const pngComp = await photoComposition(exported.buffer);
+    const pngCorner = await pixelAt(exported.buffer, 3, 3, 2360, 2360);
+    const pngStats = await opaqueStats(exported.buffer);
+    fs.writeFileSync(path.join(OUT, 'stage23-silhouette-photo-1-1.png'), exported.buffer);
+    metrics.artifacts['stage23-silhouette-photo-1-1.png'] = exported.buffer.length;
+    check(
+      pngComp.width === 2360 && pngComp.height === 2360 && pngStats.nonOpaque === 0 &&
+        Math.abs(pngCorner.rgba[0] - 218) <= 2 && Math.abs(pngCorner.rgba[1] - 218) <= 2 && Math.abs(pngCorner.rgba[2] - 214) <= 2,
+      '23.6: PNG 1:1 в силуэте — 2360×2360, непрозрачный, фон светлый нейтральный #dadad6',
+      { comp: pngComp, corner: pngCorner.rgba, nonOpaque: pngStats.nonOpaque },
+    );
+    // Тёмный силуэт занимает разумную долю кадра (не весь кадр и не пустой).
+    const darkFraction = 1 - pngStats.meanLuma / 218;
+    check(
+      pngStats.sdLuma > 30 && darkFraction > 0.08 && darkFraction < 0.7,
+      '23.6: в PNG силуэта есть тёмная модель на светлом поле (доля тёмного > 8%, без интерфейса на весь кадр)',
+      { mean: pngStats.meanLuma, sd: pngStats.sdLuma, darkFraction: +darkFraction.toFixed(3) },
+    );
+    const afterExportDom = await compositionDom(page);
+    const afterExportScene = await sceneShot(page);
+    const sceneRestored = await diffShots(onBeforePng, afterExportScene);
+    check(
+      JSON.stringify(await readStateAfterSave(page, 260)) === JSON.stringify(stateBeforeExport) &&
+        afterExportDom.app.silhouette === 'true' && sceneRestored.diffPixels === 0,
+      '23.6: экспорт PNG в силуэте не меняет состояние и экранный кадр',
+      { restoredDiff: sceneRestored.diffPixels },
+    );
+    // Снимаем рамку-ориентир (это только SVG-оверлей), чтобы сравнить чистый кадр без него.
+    await compositionChooseFrame(page, 'free');
+    await page.waitForTimeout(260);
+    // Выключаем силуэт: кадр попиксельно прежний (0 отличий).
+    await compositionToggle(page, 'silhouette');
+    await page.waitForTimeout(420);
+    const offDom = await compositionDom(page);
+    const offShot = await sceneShot(page);
+    const restored = await diffShots(baseline, offShot);
+    check(
+      offDom.tools.silhouette.ariaPressed === 'false' && offDom.app.silhouette === 'false' && restored.diffPixels === 0 && restored.maxDiff === 0,
+      '23.6: выключение силуэта возвращает попиксельно прежний кадр (0 отличий)',
+      restored,
+    );
+    // PNG без силуэта совпадает с эталоном (тот же кадр, что и до включения).
+    const secondExport = await compositionExport(page, '1:1', 2);
+    const plainDiff = await diffShots(exported.buffer, secondExport.buffer);
+    check(plainDiff.diffPixels > 10000 || plainDiff.maxDiff > 10, '23.6: PNG без силуэта отличается от PNG в силуэте (светотень и серый фон вернулись)', { diffPixels: plainDiff.diffPixels, maxDiff: plainDiff.maxDiff });
+  });
+
+  /* --- 23.7 Состояние, история, миграция v7→v8, синхронизация вкладок --- */
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    await compositionChooseGuide(page, 'thirds');
+    let saved = await readStateAfterSave(page, 280);
+    check(saved.composition.guide === 'thirds' && saved.composition.frame === 'free' && saved.composition.silhouette === false, '23.7: выбор «Трети» — один шаг истории и сохранение', { composition: saved.composition });
+    await compositionChooseFrame(page, '2:3');
+    saved = await readStateAfterSave(page, 280);
+    check(saved.composition.frame === '2:3', '23.7: выбор рамки 2:3 сохраняется', { composition: saved.composition });
+    await compositionToggle(page, 'silhouette');
+    saved = await readStateAfterSave(page, 280);
+    check(saved.composition.silhouette === true, '23.7: включение силуэта сохраняется', { composition: saved.composition });
+    // Вкладки и инструменты — без шага истории.
+    await compositionTab(page, 'tone');
+    await compositionTab(page, 'composition');
+    await compositionToggle(page, 'sighting');
+    await compositionToggle(page, 'picker');
+    await compositionToggle(page, 'picker');
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(320);
+    saved = await readStateAfterSave(page, 260);
+    check(
+      saved.composition.silhouette === false && saved.composition.guide === 'thirds' && saved.composition.frame === '2:3',
+      '23.7: Undo после трёх изменений возвращает только silhouette (вкладки/инструменты шагов не создавали)',
+      { composition: saved.composition },
+    );
+    const afterUndoDom = await compositionDom(page);
+    check(
+      afterUndoDom.tools.silhouette.ariaPressed === 'false' && afterUndoDom.overlay.guideCount === 4 && afterUndoDom.overlay.frame !== null,
+      '23.7: Undo синхронно обновляет кнопки и SVG-оверлей',
+      { silhouette: afterUndoDom.tools.silhouette.ariaPressed, guides: afterUndoDom.overlay.guideCount },
+    );
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(320);
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(320);
+    saved = await readStateAfterSave(page, 260);
+    check(
+      saved.composition.guide === 'none' && saved.composition.frame === 'free' && saved.composition.silhouette === false &&
+        (await page.locator('#undo').isDisabled()) === true,
+      '23.7: последующие Undo возвращают «Нет» и «Свободно»; история пуста',
+      { composition: saved.composition, undoDisabled: await page.locator('#undo').isDisabled() },
+    );
+    await compositionChooseGuide(page, 'diagonals');
+    await compositionChooseFrame(page, '4:5');
+    await compositionToggle(page, 'silhouette');
+    await readStateAfterSave(page, 300);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(240);
+    const beforeReload = await compositionDom(page);
+    check(
+      beforeReload.overlay.hidden === false && beforeReload.overlay.guideCount === 6 && beforeReload.overlay.frame !== null && beforeReload.panel.hidden === true,
+      '23.7: после закрытия панели направляющие и рамка остаются видны на сцене',
+      { overlayHidden: beforeReload.overlay.hidden, guides: beforeReload.overlay.guideCount, frame: beforeReload.overlay.frame },
+    );
+    await reloadScene(page);
+    const reloaded = await compositionDom(page);
+    check(
+      reloaded.app.silhouette === 'true' && reloaded.overlay.hidden === false && reloaded.overlay.guideCount === 6 && reloaded.overlay.frame !== null && reloaded.panel.hidden === true,
+      '23.7: направляющие, рамка и силуэт переживают перезагрузку (композиция в снимке v8)',
+      { app: reloaded.app, overlay: { hidden: reloaded.overlay.hidden, guides: reloaded.overlay.guideCount, frame: reloaded.overlay.frame } },
+    );
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    const reopened = await compositionDom(page);
+    check(
+      reopened.tools.silhouette.ariaPressed === 'true' && reopened.guideButtons.find((b) => b.id === 'diagonals')?.ariaPressed === 'true' &&
+        reopened.frameButtons.find((b) => b.id === '4:5')?.ariaPressed === 'true' && reopened.tools.sighting.ariaPressed === 'false' && reopened.readout.text === 'Выберите инструмент',
+      '23.7: после перезагрузки панель показывает сохранённые настройки; инструменты сняты, readout пуст',
+      { silhouette: reopened.tools.silhouette.ariaPressed, readout: reopened.readout.text },
+    );
+  });
+
+  // Миграция реалистичного снимка v7 при первом действии в v8.
+  const v7Seed = {
+    version: 7,
+    yaw: 48,
+    pitch: 5,
+    zoom: 1.37,
+    panX: 0.2,
+    panY: -0.1,
+    azimuth: 100,
+    elevation: 20,
+    primaryLight: { enabled: true, intensity: 135, color: '#aabbcc', type: 'bulb', modifier: 'octabox' },
+    secondLight: { enabled: true, intensity: 70, color: 'cool', azimuth: 210, elevation: -15, type: 'sun', modifier: 'none' },
+    thirdLight: { enabled: false, intensity: 40, color: 'warm', azimuth: 240, elevation: 8, type: 'spot', modifier: 'beauty' },
+    subject: 'david',
+    backdrop: { id: 'paper', color: '#ece5d8' },
+    surface: { id: 'marble', color: '#34373c' },
+    hasRotated: true,
+    analysis: { mode: 'tones3', threshold: 63, squint: 35, mirrored: false },
+  };
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: v7Seed }, async ({ page }) => {
+    const rawBefore = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const domBefore = await compositionDom(page);
+    check(domBefore.app.silhouette === 'false' && domBefore.overlay.hidden === true, '23.7: снимок v7 загружается без силуэта и направляющих', { silhouette: domBefore.app.silhouette });
+    check(rawBefore !== null && JSON.parse(rawBefore).version === 7, '23.7: до первого действия сырой снимок v7 в localStorage не переписан');
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    const beforeAction = await readStateAfterSave(page, 260);
+    check(beforeAction.version === 7, '23.7: открытие панели и вкладки не перезаписывает снимок v7');
+    await compositionChooseGuide(page, 'golden');
+    const migrated = await readStateAfterSave(page, 320);
+    check(
+      migrated.version === 8 && migrated.composition.guide === 'golden' && migrated.composition.frame === 'free' && migrated.composition.silhouette === false,
+      '23.7: первое действие сохраняет снимок как v8 с выбранными направляющими и дефолтной композицией',
+      { version: migrated.version, composition: migrated.composition },
+    );
+    check(
+      migrated.yaw === v7Seed.yaw && migrated.pitch === v7Seed.pitch && Math.abs(migrated.zoom - v7Seed.zoom) < 0.0001 &&
+        Math.abs(migrated.panX - v7Seed.panX) < 0.0001 && Math.abs(migrated.panY - v7Seed.panY) < 0.0001 &&
+        migrated.azimuth === 100 && migrated.elevation === 20 && migrated.subject === 'david' &&
+        migrated.backdrop?.id === 'paper' && migrated.surface?.id === 'marble' &&
+        migrated.analysis.mode === 'tones3' && migrated.analysis.threshold === 63 && migrated.analysis.squint === 35 &&
+        JSON.stringify(migrated.thirdLight) === JSON.stringify(v7Seed.thirdLight) &&
+        JSON.stringify(migrated.primaryLight) === JSON.stringify(v7Seed.primaryLight) &&
+        migrated.hasRotated === true,
+      '23.7: миграция v7→v8 сохраняет все прежние поля (поза, три лампы, модель, фон, поверхность, анализ, hasRotated)',
+      { migrated },
+    );
+  });
+
+  // Синхронизация между вкладками: storage-событие обновляет композицию без шага истории.
+  {
+    const context = await browser.newContext({ viewport: PORTRAIT, deviceScaleFactor: DPR, hasTouch: false, acceptDownloads: true });
+    const errors = [];
+    const watch = (page, name) => {
+      page.on('console', (msg) => msg.type() === 'error' && errors.push(`${name}: ${msg.text()}`));
+      page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
+    };
+    try {
+      const pageA = await context.newPage();
+      const pageB = await context.newPage();
+      watch(pageA, 'A');
+      watch(pageB, 'B');
+      await pageA.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await waitReady(pageA);
+      await pageB.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await waitReady(pageB);
+      await compositionOpen(pageA);
+      await compositionTab(pageA, 'composition');
+      await compositionChooseGuide(pageA, 'golden');
+      await pageB.waitForFunction(() => document.querySelector('#composition-overlay:not([hidden]) .composition-guide-golden, #composition-overlay .composition-guides-golden'), null, { timeout: 5000 }).catch(() => {});
+      await pageB.waitForTimeout(420);
+      const bAfter = await compositionDom(pageB);
+      check(
+        bAfter.overlay.hidden === false && bAfter.overlay.guideCount === 4 && bAfter.overlay.guides.some((line) => Math.abs(line.x1 - bAfter.overlay.viewBox.width * (1 - (Math.sqrt(5) - 1) / 2)) < 0.1),
+        '23.7: storage-событие из вкладки A доходит до B: золотые направляющие появились без перезагрузки и без открытой панели B',
+        { overlay: { hidden: bAfter.overlay.hidden, guides: bAfter.overlay.guideCount } },
+      );
+      check(
+        (await pageB.locator('#undo').isDisabled()) === true,
+        '23.7: принятая из другой вкладки композиция не создаёт шаг истории в B',
+      );
+      await compositionChooseFrame(pageA, '2:3');
+      await pageA.waitForTimeout(360);
+      const bFramed = await compositionDom(pageB);
+      check(bFramed.overlay.frame !== null && Math.abs(bFramed.overlay.frame.width / bFramed.overlay.frame.height - 1572 / 2358) < 0.01, '23.7: рамка 2:3 из A приходит в B через storage', { frame: bFramed.overlay.frame });
+      // Отмена в A возвращает рамку — B обновляется.
+      await pageA.keyboard.press('Control+z');
+      await pageA.waitForTimeout(420);
+      const bUndone = await compositionDom(pageB);
+      check(bUndone.overlay.frame === null && bUndone.overlay.guideCount === 4, '23.7: отмена в A доходит до B (рамка снята, направляющие остались)', { frame: bUndone.overlay.frame, guides: bUndone.overlay.guideCount });
+      check(errors.length === 0, '23.7: синхронизация вкладок без ошибок консоли', { errors });
+    } finally {
+      await context.close();
+    }
+  }
+
+  /* --- 23.8 Доступность: вкладки, клавиатура, фокус, Escape --- */
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await compositionOpen(page);
+    const toneFocused = await compositionDom(page);
+    check(
+      toneFocused.tabs.buttons[0].ariaSelected === 'true' && toneFocused.tabs.buttons[1].ariaSelected === 'false' &&
+        toneFocused.tabs.buttons[0].tabIndex === 0 && toneFocused.tabs.buttons[1].tabIndex === -1 && toneFocused.tabs.compositionHidden === true,
+      '23.8: по умолчанию активна вкладка «Тон» (roving tabindex, aria-selected), «Композиция» скрыта',
+      { tabs: toneFocused.tabs.buttons.map((b) => ({ id: b.id, sel: b.ariaSelected, tabIndex: b.tabIndex })), compositionHidden: toneFocused.tabs.compositionHidden },
+    );
+    await page.locator('#analysis-tab-tone').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(260);
+    let info = await compositionDom(page);
+    check(
+      info.activeElement === 'analysis-tab-composition' && info.tabs.buttons[1].ariaSelected === 'true' && info.tabs.buttons[0].ariaSelected === 'false' &&
+        info.tabs.buttons[1].tabIndex === 0 && info.tabs.buttons[0].tabIndex === -1 && info.tabs.compositionHidden === false && info.tabs.toneHidden === true,
+      '23.8: стрелка вправо переключает на вкладку «Композиция», фокус и aria-selected следуют за вкладкой',
+      { active: info.activeElement, tabs: info.tabs },
+    );
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForTimeout(240);
+    info = await compositionDom(page);
+    check(info.activeElement === 'analysis-tab-tone' && info.tabs.compositionHidden === true, '23.8: стрелка влево возвращает на «Тон»');
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(200);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(240);
+    info = await compositionDom(page);
+    check(info.tabs.compositionHidden === false, '23.8: Space на активной вкладке не ломает переключение; вкладка «Композиция» открывается с клавиатуры');
+
+    // Фокус на чипе «Трети», Enter — выбор без шага истории; Escape закрывает панель и возвращает фокус.
+    await page.locator('[data-composition-guide="thirds"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    info = await compositionDom(page);
+    check(info.panelData.compositionGuide === 'thirds' && info.overlay.guideCount === 4, '23.8: Enter на чипе «Трети» включает направляющие', { guide: info.panelData.compositionGuide });
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(320);
+    info = await compositionDom(page);
+    check(info.panelData.compositionGuide === 'none' && info.overlay.hidden === true, '23.8: Ctrl+Z отменяет выбор направляющих с клавиатуры', { guide: info.panelData.compositionGuide });
+    await compositionToggle(page, 'sighting');
+    await page.locator('#composition-sighting').focus();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    info = await compositionDom(page);
+    check(
+      info.panel.hidden === true && info.activeElement === 'analysis-trigger' && info.overlay.hidden === true && info.overlay.childCount === 0 && info.tools.sighting.ariaPressed === 'false' && info.readout.text === 'Выберите инструмент',
+      '23.8: Escape при активном «Визире» закрывает панель, снимает инструмент/оверлей/readout и возвращает фокус на «Анализ»',
+      { active: info.activeElement, overlayHidden: info.overlay.hidden, tool: info.tools.sighting.ariaPressed, readout: info.readout.text },
+    );
+    // Повторное открытие: вкладка остаётся «Композиция», инструменты сняты.
+    await compositionOpen(page);
+    info = await compositionDom(page);
+    check(
+      info.panelData.analysisTab === 'composition' && info.tabs.compositionHidden === false && info.tools.sighting.ariaPressed === 'false' && info.tools.picker.ariaPressed === 'false',
+      '23.8: повторное открытие панели сохраняет вкладку «Композиция», но инструменты сняты',
+      { tab: info.panelData.analysisTab, tools: { sighting: info.tools.sighting.ariaPressed, picker: info.tools.picker.ariaPressed } },
+    );
+    // Подсказка readout озвучивается: role=status и aria-live=polite (атрибуты проверены в матрице).
+    await compositionToggle(page, 'silhouette');
+    await page.waitForTimeout(320);
+    const liveText = await page.locator('#sr-status').textContent();
+    check(liveText === 'Силуэт включён.', '23.8: дискретное действие композиции озвучивается в общем live-регионе', { liveText });
+    await compositionToggle(page, 'silhouette');
+  });
+
+  /* --- 23.9 D-03: тональный анализ не захватывает выбранный фон; D-08: fallback без half-float --- */
+  const paperSeed = { ...DEFAULT_STATE, hasRotated: true, backdrop: { id: 'paper', color: '#ece5d8' } };
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: paperSeed }, async ({ page }) => {
+    const base = await sceneShot(page);
+    const baseStats = await analysisStats(base);
+    const baseFull = await fullShot(page, 'stage23-d03-paper-original.png');
+    await compositionOpen(page);
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="tones2"]')?.click());
+    await page.waitForTimeout(460);
+    const toneShot = await sceneShot(page, 'stage23-d03-paper-tones2.png');
+    const toneStats = await analysisStats(toneShot);
+    const toneFull = await fullShot(page, 'stage23-d03-paper-tones2-full.png');
+    const toneBg = await pixelAt(toneFull, 30, 150, PORTRAIT.width, PORTRAIT.height);
+    const baseBg = await pixelAt(baseFull, 30, 150, PORTRAIT.width, PORTRAIT.height);
+    const nonBinary = toneStats.hist.reduce((sum, count, level) => sum + (level === 0 || level === 255 ? 0 : count), 0);
+    check(
+      toneStats.interior > 100000 && Math.abs(toneStats.interior - baseStats.interior) / baseStats.interior < 0.05,
+      '23.9: D-03 — «Бумага» + «2 тона»: analysis-мишень содержит только модель, фон не квантуется вместе с ней',
+      { baseInterior: baseStats.interior, toneInterior: toneStats.interior },
+    );
+    check(
+      nonBinary === 0 && toneStats.semi <= baseStats.semi + 200,
+      '23.9: D-03 — все непрозрачные пиксели модели в «2 тонах» ровно 0 или 255; полупрозрачный фон исчез',
+      { nonBinary, toneSemi: toneStats.semi, baseSemi: baseStats.semi },
+    );
+    check(
+      toneBg.rgba[0] < 200 && toneBg.rgba[0] > 80 && Math.abs(toneBg.rgba[0] - baseBg.rgba[0]) <= 2 && Math.abs(toneBg.rgba[1] - baseBg.rgba[1]) <= 2 && Math.abs(toneBg.rgba[2] - baseBg.rgba[2]) <= 2,
+      '23.9: D-03 — выбранный фон «Бумага» остаётся спокойным нейтральным градиентом, а не чёрно-белыми полями',
+      { toneBg: toneBg.rgba, baseBg: baseBg.rgba },
+    );
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="original"]')?.click());
+    await page.waitForTimeout(420);
+    const originalAgain = await sceneShot(page);
+    const diff = await diffShots(base, originalAgain);
+    check(diff.diffPixels === 0 && diff.maxDiff === 0, '23.9: D-03 — возврат к «Оригиналу» даёт попиксельно прежний фон и кадр (0 отличий)', diff);
+  });
+
+  // D-08: подмена getExtension → null для half-float/float не ломает сцену и «Оригинал».
+  const d08Init = () => {
+    const originalGetExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function patched(name) {
+      if (name === 'EXT_color_buffer_half_float' || name === 'EXT_color_buffer_float') return null;
+      return originalGetExtension.call(this, name);
+    };
+    const originalGetParameter = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function patched(pname) {
+      if (pname === 0x8d57) return 0;
+      return originalGetParameter.call(this, pname);
+    };
+  };
+  await withSession({ viewport: PORTRAIT, desktop: true, init: d08Init, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const base = await sceneShot(page);
+    const baseStats = await analysisStats(base);
+    check(baseStats.interior > 100000 && baseStats.sd > 15, '23.9: D-08 — без half-float/float и MSAA обычная сцена рисуется корректно (не чёрный кадр)', { interior: baseStats.interior, sd: baseStats.sd });
+    await compositionOpen(page);
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="tones2"]')?.click());
+    await page.waitForTimeout(460);
+    const tone = await analysisStats(await sceneShot(page));
+    const nonBinary = tone.hist.reduce((sum, count, level) => sum + (level === 0 || level === 255 ? 0 : count), 0);
+    check(
+      tone.interior > 100000 && nonBinary === 0 && tone.hist[0] > 1000 && tone.hist[255] > 1000,
+      '23.9: D-08 — на 8-битном fallback без MSAA «2 тона» работает: модель нарисована, пиксели только 0/255',
+      { interior: tone.interior, binary: tone.hist[0] + tone.hist[255], nonBinary },
+    );
+    await page.evaluate(() => document.querySelector('[data-analysis-mode="original"]')?.click());
+    await page.waitForTimeout(420);
+    const diff = await diffShots(base, await sceneShot(page));
+    check(diff.diffPixels === 0 && diff.maxDiff === 0, '23.9: D-08 — после fallback-анализа «Оригинал» возвращает исходный кадр (0 отличий)', diff);
+  });
+
+  /* --- Итог раздела --- */
+  const artifacts = fs
+    .readdirSync(OUT)
+    .filter((file) => file.startsWith('stage23-') && file.endsWith('.png'))
+    .sort();
+  record(section, 'artifacts', artifacts);
+  check(
+    artifacts.includes('stage23-view-320x568.png') &&
+      artifacts.includes('stage23-view-390x844.png') &&
+      artifacts.includes('stage23-view-430x932.png') &&
+      artifacts.includes('stage23-view-844x390.png') &&
+      artifacts.includes('stage23-view-768x1024.png') &&
+      artifacts.includes('stage23-view-820x1180.png') &&
+      artifacts.includes('stage23-view-1024x1366.png') &&
+      artifacts.includes('stage23-view-1440x900.png') &&
+      artifacts.includes('stage23-view-1920x1080.png') &&
+      artifacts.includes('stage23-silhouette-on.png') &&
+      artifacts.includes('stage23-sighting-measure.png') &&
+      artifacts.includes('stage23-picker-model.png'),
+    '23: артефакты stage23-*.png созданы для всех размеров и ключевых инструментов',
+    { count: artifacts.length, artifacts },
+  );
+  log(section, `готово: снимков stage23-*.png — ${artifacts.length}`);
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   log('START', `LAN URL: ${BASE_URL}; Edge: ${EDGE}`);
@@ -13625,6 +15163,7 @@ async function main() {
     ['20. Синхронизация вкладок (ишак 6)', sectionTabSync],
     ['21. Загрузка модели: «Для рисования» и «В Фото» ждут (ишак 3)', sectionModelLoadingGate],
     ['22. Режим «Анализ»: 7 отображений, граница, прищур, зеркало (этап 22)', sectionAnalysis],
+    ['23. Композиция и визирование (этап 23)', sectionComposition],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')

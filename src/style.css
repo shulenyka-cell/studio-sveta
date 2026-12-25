@@ -3377,8 +3377,12 @@ input {
   top: calc(var(--top-bar-bottom, 64px) + 10px);
   right: calc(env(safe-area-inset-right, 0px) + 14px);
   width: var(--panel-side-width, 332px);
-  max-height: calc(
-    100% - var(--top-bar-bottom, 64px) - 22px - env(safe-area-inset-bottom, 0px)
+  /* D-01: предел высоты считает main.ts по нижней границе силуэта (и по
+     доступной высоте в боковой раскладке); длинное содержимое прокручивается
+     внутри панели, а не растёт поверх модели. */
+  max-height: var(
+    --analysis-panel-max,
+    calc(100% - var(--top-bar-bottom, 64px) - 22px - env(safe-area-inset-bottom, 0px))
   );
   padding: 14px 18px 16px;
 }
@@ -3390,7 +3394,7 @@ input {
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   width: auto;
   max-width: 768px;
-  max-height: var(--panel-bottom-height, 292px);
+  max-height: var(--analysis-panel-max, var(--panel-bottom-height, 292px));
   margin-inline: auto;
   padding: 10px 18px;
 }
@@ -3482,11 +3486,13 @@ input {
   left: calc(8px + env(safe-area-inset-left, 0px));
   right: calc(8px + env(safe-area-inset-right, 0px));
   max-width: 560px;
-  /* На телефоне панель анализа не обязана помещаться в полосу панели света:
-     в режиме «2 тона» видны два ползунка. Разрешаем ей расти вверх до
-     верхних кнопок, чтобы все элементы были видны без внутренней прокрутки. */
-  max-height: calc(
-    100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px)
+  /* D-01: панель растёт только до нижней границы силуэта (--analysis-panel-max
+     считает refreshLayout), а не до верхних кнопок: модель всегда видна целиком.
+     Всё, что не помещается (например, два ползунка «2 тонов» на 320×568),
+     прокручивается внутри панели. */
+  max-height: var(
+    --analysis-panel-max,
+    calc(100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px))
   );
   padding: 10px 12px;
   border-radius: 22px;
@@ -3496,8 +3502,9 @@ input {
   top: calc(var(--top-bar-bottom, 64px) + 8px);
   right: calc(env(safe-area-inset-right, 0px) + 8px);
   width: var(--panel-side-width, 300px);
-  max-height: calc(
-    100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px)
+  max-height: var(
+    --analysis-panel-max,
+    calc(100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px))
   );
   padding: 10px 12px;
   border-radius: 22px;
@@ -3594,20 +3601,13 @@ input {
   display: none;
 }
 
-/* Планшет с текстом 200% в нижней раскладке: два ползунка в две колонки и
-   разрешение панели быть чуть выше зарезервированной полосы, чтобы в режиме
-   «2 тона» ничего не обрезалось. */
+/* Планшет с текстом 200% в нижней раскладке: два ползунка в две колонки,
+   чтобы содержимое помещалось в предел --analysis-panel-max с меньшей прокруткой. */
 .app[data-text-scale="large"]:not([data-phone="true"])[data-layout="bottom"] .analysis-sliders {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
   gap: 6px 10px;
   align-items: start;
-}
-
-.app[data-text-scale="large"]:not([data-phone="true"])[data-layout="bottom"] .analysis-panel {
-  max-height: calc(
-    100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px)
-  );
 }
 
 .app[data-text-scale="large"]:not([data-phone="true"])[data-layout="bottom"] .analysis-slider .height-ends {
@@ -3804,4 +3804,432 @@ input {
   .light-trigger {
   gap: 6px;
   padding: 9px 11px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Этап 23. Композиция и визирование                                   */
+/* ------------------------------------------------------------------ */
+
+/* D-02: если подсказка первого запуска не помещается внизу под силуэтом,
+   main.ts ставит её компактной строкой под верхними кнопками и резервирует
+   под неё место в кадре (computeTopReserve). */
+.app[data-hint-placement="top"] .hint,
+.app[data-hint-placement="top"][data-narrow="true"] .hint,
+.app[data-hint-placement="top"][data-text-scale="large"] .hint,
+.app[data-hint-placement="top"][data-phone="true"] .hint {
+  top: calc(var(--top-bar-bottom, 64px) + 8px);
+  bottom: auto;
+}
+
+/* Режим силуэта (F-05): светлое нейтральное поле вместо серой студии.
+   Тёмную матовую модель рисует renderer.ts (overrideMaterial). */
+.app[data-silhouette="true"] {
+  background: #dadad6;
+}
+
+.app[data-silhouette="true"] .loading {
+  color: #2b3036;
+  text-shadow: none;
+}
+
+/* Вкладки «Тон / Композиция» внутри панели «Анализ». */
+.analysis-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  margin: 0 0 8px;
+  padding: 3px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.analysis-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 0.8125rem;
+}
+
+.analysis-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.analysis-tabpanel[hidden] {
+  display: none !important;
+}
+
+/* Вкладка «Композиция»: одна колонка на телефоне и в боковой панели,
+   две колонки на широкой нижней панели (план этапа, раздел 9B). */
+.analysis-composition {
+  min-width: 0;
+}
+
+.composition-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composition-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composition-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.composition-caption {
+  margin: 0;
+  color: #dfe7ef;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.012em;
+}
+
+.composition-qualifier {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.analysis-composition .composition-chips {
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 4px;
+  padding: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
+}
+
+.analysis-composition .composition-chip {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  font-size: 0.8125rem;
+}
+
+.composition-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.composition-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.analysis-composition .composition-tool {
+  flex: 1 1 84px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 6px;
+  gap: 5px;
+  border-radius: 12px;
+  font-size: 0.8125rem;
+}
+
+.composition-tool[aria-pressed="true"] .analysis-action-icon {
+  stroke: var(--accent);
+}
+
+.composition-readout {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2);
+  color: #eaf6ff;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.composition-readout[data-kind="idle"] {
+  color: #c3ccd6;
+  font-weight: 500;
+}
+
+.composition-readout[data-kind="picker"]::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  border-radius: 50%;
+  background: var(--sample-color, transparent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+.composition-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
+.composition-actions {
+  display: flex;
+  min-width: 0;
+}
+
+.analysis-composition .composition-reset {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 0.8125rem;
+}
+
+/* Широкая нижняя панель: две колонки, как в плане (9B). */
+.app[data-layout="bottom"]:not([data-narrow="true"]):not([data-phone="true"]) .composition-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  column-gap: 20px;
+  align-items: start;
+}
+
+.app[data-layout="bottom"]:not([data-narrow="true"]):not([data-phone="true"]) .composition-col {
+  gap: 6px;
+}
+
+/* Узкая нижняя панель и телефоны: компактнее вертикальные промежутки. */
+.app[data-layout="bottom"][data-narrow="true"] .composition-columns,
+.app[data-layout="bottom"][data-narrow="true"] .composition-col {
+  gap: 6px;
+}
+
+.app[data-layout="bottom"][data-phone="true"] .analysis-tabs {
+  margin-bottom: 6px;
+}
+
+.app[data-layout="bottom"][data-phone="true"] .composition-columns,
+.app[data-layout="bottom"][data-phone="true"] .composition-col {
+  gap: 6px;
+}
+
+.app[data-layout="bottom"][data-phone="true"] .composition-section {
+  gap: 4px;
+}
+
+/* 200% текст: подписи и чипы не обрезаются, инструменты переносятся на
+   две строки, панель прокручивается внутри --analysis-panel-max. */
+.app[data-text-scale="large"] .composition-caption {
+  font-size: 0.8125rem;
+}
+
+.app[data-text-scale="large"] .analysis-tabs {
+  flex-wrap: wrap;
+}
+
+.app[data-text-scale="large"] .analysis-tab {
+  flex: 1 1 auto;
+  min-width: max-content;
+  padding-inline: 10px;
+}
+
+.app[data-text-scale="large"] .analysis-composition .composition-tool {
+  flex: 1 1 auto;
+  min-width: max-content;
+  gap: 4px;
+  padding: 8px 8px;
+}
+
+.app[data-text-scale="large"] .analysis-composition .composition-chip {
+  padding-inline: 10px;
+}
+
+.app[data-text-scale="large"] .composition-readout,
+.app[data-text-scale="large"] .analysis-composition .composition-reset {
+  font-size: 0.8125rem;
+}
+
+/* Короткий альбомный телефон с крупным текстом: панель узкая (≈284 px),
+   поэтому инструменты становятся компактными, а readout переносится по
+   словам — ничего не выходит за панель. */
+.app[data-phone="true"][data-layout="side"] .analysis-composition .composition-tool {
+  flex: 1 1 72px;
+  padding-inline: 4px;
+  gap: 3px;
+}
+
+.app[data-phone="true"][data-layout="side"] .analysis-composition .analysis-action-icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* При тексте 200% даже широкая нижняя панель переходит в одну колонку:
+   двухколоночная сетка на 382 px оставляла бы подписям слишком мало места. */
+.app[data-text-scale="large"][data-layout="bottom"]:not([data-phone="true"]) .composition-columns,
+.app[data-text-scale="large"][data-layout="bottom"][data-phone="true"] .composition-columns {
+  display: flex;
+  flex-direction: column;
+}
+
+/* --- SVG-оверлей над холстом и под элементами управления --- */
+
+.composition-overlay {
+  position: absolute;
+  z-index: 2;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.composition-overlay.is-capturing {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.composition-overlay .composition-overlay-hit {
+  pointer-events: all;
+}
+
+.composition-overlay .composition-guide-underlay,
+.composition-overlay .composition-frame-underlay,
+.composition-overlay .composition-sighting-underlay,
+.composition-overlay .composition-sighting-arc-underlay,
+.composition-overlay .composition-sample-ring-back {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-guide-underlay {
+  stroke: rgba(8, 12, 17, 0.55);
+  stroke-width: 3.6px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-guide {
+  fill: none;
+  stroke: rgba(244, 250, 255, 0.86);
+  stroke-width: 1.15px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-guide.is-emphasis {
+  stroke: #8fd8fb;
+  stroke-width: 1.35px;
+}
+
+.composition-overlay .composition-guide-underlay.is-emphasis {
+  stroke: rgba(8, 12, 17, 0.6);
+  stroke-width: 3.8px;
+}
+
+.composition-overlay .composition-frame-mask {
+  fill: rgba(8, 11, 15, 0.24);
+}
+
+.composition-overlay .composition-frame-underlay {
+  stroke: rgba(8, 12, 17, 0.6);
+  stroke-width: 4.2px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-frame {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.94);
+  stroke-width: 1.4px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-sighting-underlay {
+  stroke: rgba(7, 11, 16, 0.72);
+  stroke-width: 5px;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-sighting-line {
+  fill: none;
+  stroke: #f8fcff;
+  stroke-width: 2px;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-sighting.is-draft .composition-sighting-line {
+  stroke-dasharray: 7 5;
+}
+
+.composition-overlay .composition-sighting-arc-underlay {
+  stroke: rgba(7, 11, 16, 0.68);
+  stroke-width: 4px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-sighting-arc {
+  fill: none;
+  stroke: #9fe0ff;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-sighting-anchor {
+  fill: #0f151c;
+  stroke: #f8fcff;
+  stroke-width: 1.6px;
+}
+
+.composition-overlay .composition-sighting-point {
+  fill: var(--accent);
+  stroke: #0b1016;
+  stroke-width: 1px;
+}
+
+.composition-overlay .composition-sample-ring-back {
+  stroke: rgba(7, 11, 16, 0.78);
+  stroke-width: 5px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-sample-ring {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+
+.composition-overlay .composition-sample-dot {
+  stroke: #0b1016;
+  stroke-width: 1.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .analysis-tab,
+  .composition-chip,
+  .composition-tool {
+    transition: none;
+  }
 }

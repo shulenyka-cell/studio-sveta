@@ -81,7 +81,7 @@
             type="button"
             aria-controls="analysis-panel"
             aria-expanded="false"
-            aria-label="Анализ — светотень и тональные отношения"
+            aria-label="Анализ — светотень, композиция и визирование"
           >
             <svg class="button-icon analysis-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
               <circle cx="12" cy="12" r="8.4" />
@@ -140,6 +140,16 @@
           </button>
         </div>
       </div>
+
+      <!-- Оверлей композиции (этап 23): статичный SVG поверх холста и под
+           кнопками/панелями. Вне активного инструмента не ловит указатель. -->
+      <svg
+        id="composition-overlay"
+        class="composition-overlay"
+        aria-hidden="true"
+        focusable="false"
+        hidden
+      ></svg>
 
       <p id="toast" class="toast" aria-hidden="true" hidden>Изменение отменено</p>
       <p id="save-notice" class="save-notice" aria-hidden="true" hidden></p>
@@ -890,7 +900,38 @@
           <button id="analysis-done" class="light-done" type="button">Готово</button>
         </header>
 
-        <div class="analysis-body">
+        <div id="analysis-tablist" class="analysis-tabs" role="tablist" aria-label="Разделы анализа">
+          <button
+            id="analysis-tab-tone"
+            class="scene-tab analysis-tab is-active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="analysis-tabpanel-tone"
+            data-analysis-tab="tone"
+          >
+            Тон
+          </button>
+          <button
+            id="analysis-tab-composition"
+            class="scene-tab analysis-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="analysis-tabpanel-composition"
+            tabindex="-1"
+            data-analysis-tab="composition"
+          >
+            Композиция
+          </button>
+        </div>
+
+        <div
+          id="analysis-tabpanel-tone"
+          class="analysis-tabpanel analysis-body"
+          role="tabpanel"
+          aria-labelledby="analysis-tab-tone"
+        >
           <section class="analysis-modes-wrap" aria-label="Режим отображения">
             <div id="analysis-modes" class="analysis-modes" role="group" aria-label="Режим отображения">
               <button class="scene-tab analysis-mode" type="button" data-analysis-mode="original" aria-pressed="true">
@@ -984,6 +1025,87 @@
                 </svg>
                 <span>Сбросить</span>
               </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          id="analysis-tabpanel-composition"
+          class="analysis-tabpanel analysis-composition"
+          role="tabpanel"
+          aria-labelledby="analysis-tab-composition"
+          hidden
+        >
+          <div class="composition-columns">
+            <div class="composition-col">
+          <div class="composition-section">
+            <p id="composition-guides-caption" class="composition-caption">Направляющие</p>
+            <div class="analysis-modes composition-chips" role="group" aria-labelledby="composition-guides-caption">
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-guide="none" aria-pressed="true" aria-label="Без направляющих">Нет</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-guide="thirds" aria-pressed="false" aria-label="Направляющие: правило третей">Трети</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-guide="golden" aria-pressed="false" aria-label="Направляющие: золотое сечение">Золото</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-guide="diagonals" aria-pressed="false" aria-label="Направляющие: диагонали и золотые диагонали">Диагонали</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-guide="grid" aria-pressed="false" aria-label="Направляющие: модульная сетка шесть на четыре">Сетка</button>
+            </div>
+          </div>
+
+          <div class="composition-section">
+            <p id="composition-tools-caption" class="composition-caption">Инструменты</p>
+            <div class="composition-tools" role="group" aria-labelledby="composition-tools-caption">
+              <button id="composition-sighting" class="analysis-action composition-tool" type="button" aria-pressed="false">
+                <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M4 19.5 20 4.5" />
+                  <circle cx="4" cy="19.5" r="2.1" />
+                  <circle cx="20" cy="4.5" r="2.1" />
+                </svg>
+                <span>Визир</span>
+              </button>
+              <button id="composition-picker" class="analysis-action composition-tool" type="button" aria-pressed="false">
+                <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M15.5 4.5l4 4M6.5 9.5l8 8M14 3l7 7-8.2 8.2-2 4.3-1.8-1.8-4.5 1 1-4.5-1.8-1.8 4.3-2L14 3Z" />
+                </svg>
+                <span>Пипетка</span>
+              </button>
+              <button id="composition-silhouette" class="analysis-action composition-tool" type="button" aria-pressed="false">
+                <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M12 3.5c4 0 7.2 3.6 7.2 8.1 0 4.4-3.2 8.9-7.2 8.9s-7.2-4.5-7.2-8.9c0-4.5 3.2-8.1 7.2-8.1Z" />
+                  <path d="M9.2 10.6h.01M14.8 10.6h.01M9.5 15.2c1.6.9 3.4.9 5 0" />
+                </svg>
+                <span>Силуэт</span>
+              </button>
+            </div>
+          </div>
+            </div>
+
+            <div class="composition-col">
+          <p id="composition-readout" class="composition-readout" role="status" aria-live="polite" aria-atomic="true" data-kind="idle">Выберите инструмент</p>
+
+          <div class="composition-section">
+            <p id="composition-frames-caption" class="composition-caption">
+              Формат снимка <span class="composition-qualifier">— рамка-ориентир</span>
+            </p>
+            <div class="analysis-modes composition-chips composition-frames" role="group" aria-labelledby="composition-frames-caption">
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-frame="free" aria-pressed="true" aria-label="Свободная рамка без формата">Свободно</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-frame="1:1" aria-pressed="false" aria-label="Рамка-ориентир формата 1:1 (квадрат)">1:1</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-frame="4:5" aria-pressed="false" aria-label="Рамка-ориентир формата 4:5 (портрет)">4:5</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-frame="2:3" aria-pressed="false" aria-label="Рамка-ориентир формата 2:3 (портрет)">2:3</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-frame="3:4" aria-pressed="false" aria-label="Рамка-ориентир формата 3:4 (портрет)">3:4</button>
+              <button class="scene-tab analysis-mode composition-chip" type="button" data-composition-frame="16:9" aria-pressed="false" aria-label="Рамка-ориентир формата 16:9 (альбом)">16:9</button>
+            </div>
+            <p class="composition-note">
+              Рамка показывает пропорции будущего снимка. Чистый PNG «В Фото» кадрируется отдельно и без направляющих.
+            </p>
+          </div>
+
+          <div class="composition-actions">
+            <button id="composition-reset" class="analysis-action composition-reset" type="button">
+              <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M4.5 5.5v5h5" />
+                <path d="M5.2 10.2a7.6 7.6 0 1 1 1.4 6.4" />
+              </svg>
+              <span>Сбросить композицию</span>
+            </button>
+          </div>
             </div>
           </div>
         </div>

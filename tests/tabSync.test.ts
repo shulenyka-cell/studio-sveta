@@ -62,7 +62,7 @@ describe('remoteSceneFromStorageEvent: битые и неполные снимк
     ['JSON-число', '42'],
     ['JSON-строка', '"studio-sveta"'],
     ['пустой объект', '{}'],
-    ['неизвестная версия 8', JSON.stringify({ ...createDefaultState(), version: 8 })],
+    ['неизвестная версия 9', JSON.stringify({ ...createDefaultState(), version: 9 })],
     ['неизвестная версия 0', JSON.stringify({ ...createDefaultState(), version: 0 })],
     ['версия строкой', JSON.stringify({ ...createDefaultState(), version: '6' })],
   ])('возвращает null для снимка «%s»', (_name, serialized) => {
@@ -83,6 +83,9 @@ describe('remoteSceneFromStorageEvent: битые и неполные снимк
     const { analysis: _analysis, ...withoutAnalysis } = full;
     void _analysis;
     expect(remoteSceneFromStorageEvent(storageEvent(JSON.stringify(withoutAnalysis)))).toBeNull();
+    const { composition: _composition, ...withoutComposition } = full;
+    void _composition;
+    expect(remoteSceneFromStorageEvent(storageEvent(JSON.stringify(withoutComposition)))).toBeNull();
     expect(remoteSceneFromStorageEvent(storageEvent(JSON.stringify(full)))).toEqual(full);
   });
 
@@ -175,8 +178,9 @@ describe('remoteSceneFromStorageEvent: старые снимки мигриру�
     };
     const incoming = remoteSceneFromStorageEvent(storageEvent(JSON.stringify(legacy)));
     expect(incoming).toEqual({
-      version: 7,
+      version: 8,
       analysis: { mode: 'original', threshold: 50, squint: 0, mirrored: false },
+      composition: { guide: 'none', frame: 'free', silhouette: false },
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -214,8 +218,9 @@ describe('remoteSceneFromStorageEvent: старые снимки мигриру�
     const incoming = remoteSceneFromStorageEvent(storageEvent(serialized));
     expect(incoming).toEqual(parseSceneState(serialized));
     expect(incoming).toMatchObject({
-      version: 7,
+      version: 8,
       analysis: { mode: 'original', threshold: 50, squint: 0, mirrored: false },
+      composition: { guide: 'none', frame: 'free', silhouette: false },
       yaw: 48,
       pitch: 5,
       subject: 'apple',
@@ -257,8 +262,9 @@ describe('remoteSceneFromStorageEvent: старые снимки мигриру�
     const incoming = remoteSceneFromStorageEvent(storageEvent(serialized));
     expect(incoming).toEqual(parseSceneState(serialized));
     expect(incoming).toMatchObject({
-      version: 7,
+      version: 8,
       analysis: { mode: 'original', threshold: 50, squint: 0, mirrored: false },
+      composition: { guide: 'none', frame: 'free', silhouette: false },
       yaw: 350,
       subject: 'apple',
       thirdLight: null,

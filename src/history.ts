@@ -18,6 +18,7 @@
  */
 
 import { analysisSettingsEqual } from './analysis';
+import { compositionSettingsEqual } from './composition';
 import { lightSettingsEqual, type LampState, type SceneState } from './state';
 
 /** Сколько шагов отмены хранится в памяти. Старые шаги вытесняются первыми. */
@@ -43,6 +44,7 @@ function cloneSceneValues(state: SceneValues): SceneValues {
     backdrop: state.backdrop ? { ...state.backdrop } : null,
     surface: state.surface ? { ...state.surface } : null,
     analysis: { ...state.analysis },
+    composition: { ...state.composition },
   };
 }
 
@@ -77,6 +79,7 @@ export function valuesEqual(a: SceneValues, b: SceneValues): boolean {
     !choicesEqual(a.backdrop, b.backdrop) ||
     !choicesEqual(a.surface, b.surface) ||
     !analysisSettingsEqual(a.analysis, b.analysis) ||
+    !compositionSettingsEqual(a.composition, b.composition) ||
     !lightSettingsEqual(a.primaryLight, b.primaryLight) ||
     !lampsEqual(a.secondLight, b.secondLight) ||
     !lampsEqual(a.thirdLight, b.thirdLight)
@@ -98,13 +101,15 @@ export function copySceneState(state: SceneState): SceneState {
 
 /** Применяет снимок значений к текущему состоянию, сохраняя hasRotated. */
 export function withSceneValues(current: SceneState, values: SceneValues): SceneState {
-  // analysis ставится после hasRotated, чтобы порядок ключей совпадал с
-  // состоянием из createDefaultState и JSON-снимки сравнивались байт в байт.
-  const { analysis, ...rest } = cloneSceneValues(values);
+  // analysis и composition ставятся после hasRotated, чтобы порядок ключей
+  // совпадал с состоянием из createDefaultState и JSON-снимки сравнивались
+  // байт в байт (v8: …hasRotated, analysis, composition).
+  const { analysis, composition, ...rest } = cloneSceneValues(values);
   return {
     ...rest,
     hasRotated: current.hasRotated,
     analysis,
+    composition,
   };
 }
 

@@ -46,6 +46,7 @@ import {
   type StateStorage,
 } from '../src/state';
 import { DEFAULT_ANALYSIS } from '../src/analysis';
+import { DEFAULT_COMPOSITION } from '../src/composition';
 import {
   LIGHT_TYPE_IDS,
   LIGHT_TYPE_LABELS,
@@ -86,8 +87,7 @@ describe('исходное состояние сцены', () => {
   it('задаёт голову в три четверти, масштаб 1, одну белую лампу (солнце через софтбокс) и верхний боковой свет', () => {
     const state = createDefaultState();
     expect(state).toEqual({
-      version: 7,
-      analysis: DEFAULT_ANALYSIS,
+      version: 8,
       yaw: 26,
       pitch: -3,
       zoom: 1,
@@ -103,6 +103,8 @@ describe('исходное состояние сцены', () => {
       surface: null,
       hasRotated: false,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
+      composition: DEFAULT_COMPOSITION,
     });
     expect(state.yaw).toBe(DEFAULTS.yaw);
     expect(state.primaryLight).toEqual(PRIMARY_LIGHT_DEFAULTS);
@@ -165,7 +167,8 @@ describe('validateState: границы и типы', () => {
     ['массив', []],
     ['строка', 'state'],
     ['пустой объект', {}],
-    ['другая версия', { ...createDefaultState(), version: 8 }],
+    ['другая версия', { ...createDefaultState(), version: 9 }],
+    ['прежняя версия 7 без миграции', { ...createDefaultState(), version: 7 }],
     ['прежняя версия 6 без миграции', { ...createDefaultState(), version: 6 }],
     ['прежняя версия 5', { ...createDefaultState(), version: 5 }],
     ['прежняя версия 4', { ...createDefaultState(), version: 4 }],
@@ -312,7 +315,7 @@ describe('разбор и загрузка сохранения', () => {
     expect(parsed).not.toBeNull();
     expect(parsed?.yaw).toBe(10);
     expect(parsed?.hasRotated).toBe(true);
-    expect(parsed?.version).toBe(7);
+    expect(parsed?.version).toBe(8);
   });
 
   it('старый снимок версии 1 переводится в версию 6 без потери света и ракурса', () => {
@@ -327,8 +330,9 @@ describe('разбор и загрузка сохранения', () => {
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toEqual({
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -363,8 +367,9 @@ describe('разбор и загрузка сохранения', () => {
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toEqual({
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -410,8 +415,9 @@ describe('разбор и загрузка сохранения', () => {
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).not.toBeNull();
     expect(migrated).toEqual({
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -456,8 +462,9 @@ describe('разбор и загрузка сохранения', () => {
     };
     const migrated = parseSceneState(JSON.stringify(legacy));
     expect(migrated).toMatchObject({
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       subject: 'head_structure',
       backdrop: null,
       surface: null,
@@ -511,8 +518,9 @@ describe('разбор и загрузка сохранения', () => {
     storage.data.set(STORAGE_KEY, raw);
     const loaded = loadSceneState(storage);
     expect(loaded).toEqual({
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       yaw: 48,
       pitch: 5,
       zoom: 1.37,
@@ -547,7 +555,7 @@ describe('разбор и загрузка сохранения', () => {
     // Первое сохранение (после любого действия) пишет уже версию 6.
     expect(saveSceneState(storage, loaded)).toBe(true);
     const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
-    expect(rewritten.version).toBe(7);
+    expect(rewritten.version).toBe(8);
     expect(rewritten.thirdLight).toBeNull();
     expect(rewritten.primaryLight).toMatchObject({ type: 'sun', modifier: 'none' });
     expect(rewritten.secondLight).toMatchObject({ type: 'sun', modifier: 'none' });
@@ -642,7 +650,7 @@ describe('разбор и загрузка сохранения', () => {
       modifier: 'softbox',
     });
     expect(loaded?.subject).toBe('head_structure');
-    expect(loaded?.version).toBe(7);
+    expect(loaded?.version).toBe(8);
     // Удалённый пункт не становится новым допустимым типом: только алиас при чтении.
     expect(parseSceneState(JSON.stringify({ ...legacy, primaryLight: { ...legacy.primaryLight, type: 'laser' } }))).toBeNull();
     // Сохранённый снимок уже пишет только актуальный sun.
@@ -709,6 +717,7 @@ describe('разбор и загрузка сохранения', () => {
     expect(Object.keys(raw).sort()).toEqual(
       [
         'analysis',
+        'composition',
         'azimuth',
         'backdrop',
         'elevation',
@@ -1382,9 +1391,9 @@ describe('три независимые лампы: положение, вклю
 });
 
 describe('версия формата сохранения', () => {
-  it('текущая версия — седьмая (лампы, RGB, типы и насадки, фон, поверхность и анализ), прежние снимки переводятся при чтении', () => {
-    expect(STATE_VERSION).toBe(7);
-    expect(createDefaultState().version).toBe(7);
+  it('текущая версия — восьмая (лампы, RGB, типы и насадки, фон, поверхность, анализ и композиция), прежние снимки переводятся при чтении', () => {
+    expect(STATE_VERSION).toBe(8);
+    expect(createDefaultState().version).toBe(8);
   });
 });
 
@@ -1511,8 +1520,9 @@ describe('выбор учебной модели (этап 6)', () => {
     };
     const expected = {
       ...saved,
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       primaryLight: { ...saved.primaryLight, type: 'sun', modifier: 'none' },
       secondLight: { ...saved.secondLight, type: 'sun', modifier: 'none' },
       thirdLight: null,
@@ -1563,7 +1573,7 @@ describe('выбор учебной модели (этап 6)', () => {
       expect(saveSceneState(storage, loaded)).toBe(true);
       const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
       expect(rewritten.subject).toBe(canonical);
-      expect(rewritten.version).toBe(7);
+      expect(rewritten.version).toBe(8);
       expect(loadSceneState(storage)).toEqual(loaded);
     }
     // До первого действия сырые байты старого снимка в localStorage не переписываются.
@@ -1595,8 +1605,9 @@ describe('выбор учебной модели (этап 6)', () => {
     };
     const expected = {
       ...snapshot,
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       primaryLight: { ...snapshot.primaryLight, type: 'sun', modifier: 'none' },
       secondLight: { ...snapshot.secondLight, type: 'sun', modifier: 'none' },
       thirdLight: null,
@@ -1623,7 +1634,7 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(saveSceneState(storage, loaded)).toBe(true);
     const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
     expect(rewritten.subject).toBe('female_anatomy');
-    expect(rewritten.version).toBe(7);
+    expect(rewritten.version).toBe(8);
     expect(loadSceneState(storage)).toEqual(expected);
   });
 
@@ -1644,8 +1655,9 @@ describe('выбор учебной модели (этап 6)', () => {
     };
     const expected = {
       ...snapshot,
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       primaryLight: { ...snapshot.primaryLight, type: 'sun', modifier: 'none' },
       secondLight: { ...snapshot.secondLight, type: 'sun', modifier: 'none' },
       thirdLight: null,
@@ -1672,7 +1684,7 @@ describe('выбор учебной модели (этап 6)', () => {
     expect(saveSceneState(storage, loaded)).toBe(true);
     const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
     expect(rewritten.subject).toBe('male_anatomy');
-    expect(rewritten.version).toBe(7);
+    expect(rewritten.version).toBe(8);
     expect(loadSceneState(storage)).toEqual(expected);
   });
   it('битые и неизвестные subject по-прежнему отклоняются целиком, даже если остальные поля валидны', () => {
@@ -1741,8 +1753,9 @@ describe('миграция двух несовместимых снимков в
   it('снимок ветки света (есть thirdLight, нет фона/поверхности) получает пустые фон и поверхность, hex и тип/насадки сохраняются', () => {
     const expected = {
       ...lightsV5,
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       primaryLight: { ...lightsV5.primaryLight, color: '#aa00ff' },
       subject: 'female_anatomy',
       backdrop: null,
@@ -1760,7 +1773,7 @@ describe('миграция двух несовместимых снимков в
     expect(storage.writes).toBe(0);
     expect(saveSceneState(storage, loaded)).toBe(true);
     const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
-    expect(rewritten.version).toBe(7);
+    expect(rewritten.version).toBe(8);
     expect(rewritten.subject).toBe('female_anatomy');
     expect(rewritten.backdrop).toBeNull();
     expect(rewritten.surface).toBeNull();
@@ -1770,8 +1783,9 @@ describe('миграция двух несовместимых снимков в
   it('снимок ветки фона (есть backdrop и surface, нет thirdLight) получает type=window, modifier=none, thirdLight=null; фон, цвета и surface сохраняются', () => {
     const expected = {
       ...backdropV5,
-      version: 7,
+      version: 8,
       analysis: DEFAULT_ANALYSIS,
+      composition: DEFAULT_COMPOSITION,
       primaryLight: { ...backdropV5.primaryLight, type: 'sun', modifier: 'none' },
       secondLight: { ...backdropV5.secondLight, type: 'sun', modifier: 'none' },
       thirdLight: null,
@@ -1801,7 +1815,7 @@ describe('миграция двух несовместимых снимков в
     expect(storage.writes).toBe(0);
     expect(saveSceneState(storage, loaded)).toBe(true);
     const rewritten = JSON.parse(storage.data.get(STORAGE_KEY) as string);
-    expect(rewritten.version).toBe(7);
+    expect(rewritten.version).toBe(8);
     expect(rewritten.subject).toBe('male_anatomy');
     expect(rewritten.thirdLight).toBeNull();
     expect(rewritten.backdrop).toEqual({ id: 'curtain', color: '#b77355' });
@@ -1850,7 +1864,7 @@ describe('версия 7: режим «Анализ» в снимке сцены
     expect(validateState(raw)).toBeNull();
     const parsed = parseSceneState(JSON.stringify(raw));
     expect(parsed).toEqual(createDefaultState());
-    expect(parsed?.version).toBe(7);
+    expect(parsed?.version).toBe(8);
     expect(parsed?.analysis).toEqual(DEFAULT_ANALYSIS);
     expect(parsed?.analysis).not.toBe(DEFAULT_ANALYSIS);
     // Все прежние поля v6 сохраняются как были.
@@ -1890,7 +1904,7 @@ describe('версия 7: режим «Анализ» в снимке сцены
     };
     for (const raw of [v4, v5]) {
       const migrated = parseSceneState(JSON.stringify(raw));
-      expect(migrated?.version).toBe(7);
+      expect(migrated?.version).toBe(8);
       expect(migrated?.analysis).toEqual(DEFAULT_ANALYSIS);
     }
   });

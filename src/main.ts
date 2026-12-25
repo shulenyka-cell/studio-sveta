@@ -50,6 +50,25 @@ import {
 import { SceneHistory, sceneValuesEqual } from './history';
 import { LightPanel, type LightOperationKind } from './light';
 import { AnalysisPanel, type AnalysisOperationKind } from './analysisPanel';
+import {
+  COMPOSITION_READOUT_IDLE,
+  COMPOSITION_READOUT_PICKER,
+  COMPOSITION_READOUT_SIGHTING,
+  CompositionPanel,
+  drawCompositionOverlay,
+  type CompositionTool,
+} from './compositionPanel';
+import {
+  formatColorSample,
+  formatSegmentMeasure,
+  freeStageRect,
+  measureSegment,
+  sampleStageBackground,
+  type Point,
+  type Rect,
+  type RgbColor,
+  type SegmentMeasure,
+} from './composition';
 import { nextAzimuth } from './lightAnimation';
 import { LIGHT_TYPE_LABELS, MODIFIER_LABELS } from './lightTypes';
 import {
@@ -164,6 +183,7 @@ const saveFallbackClose = byId<HTMLButtonElement>('save-fallback-close');
 const photoFormat = byId<HTMLDialogElement>('photo-format');
 const photoFormatClose = byId<HTMLButtonElement>('photo-format-cancel');
 const photoRatioButtons = Array.from(photoFormat.querySelectorAll<HTMLButtonElement>('[data-ratio]'));
+const compositionOverlay = byId<SVGSVGElement>('composition-overlay');
 
 let normalCanvasLabel = canvas.getAttribute('aria-label') ?? '';
 
@@ -188,6 +208,7 @@ let scene: StudioScene | null = null;
 let lightPanel: LightPanel | null = null;
 let scenePanel: ScenePanel | null = null;
 let analysisPanel: AnalysisPanel | null = null;
+let compositionPanel: CompositionPanel | null = null;
 let gestures: SceneGesturesHandle | null = null;
 /** Какая лампа выбрана для настройки. Только интерфейс: не история и не localStorage. */
 let activeLamp: LampSlot = 'primary';
@@ -235,6 +256,22 @@ let closedAfterFiles = false;
 /** Центр градиента фона, тот же, что записан в CSS-переменные сцены. */
 let sceneCenterXPercent = 50;
 let sceneCenterYPercent = 38;
+
+/* --- Композиция и визирование: временное UI-состояние (не в истории) --- */
+/** Активный инструмент: «Визир», «Пипетка» или null. Вкладка и замеры в сцену не пишутся. */
+let activeCompositionTool: CompositionTool = null;
+/** Последний завершённый замер визира: точки в CSS px свободной области и результат. */
+let sightingResult: { a: Point; b: Point; measure: SegmentMeasure } | null = null;
+/** Текущий черновик линии под пальцем/мышью. */
+let sightingDraft: { pointerId: number; a: Point; b: Point } | null = null;
+/** Последняя проба пипетки: позиция в SVG (CSS px) и HEX для маркера/readout. */
+let pickerSample: { x: number; y: number; hex: string } | null = null;
+/** Указатель, захваченный оверлеем (только основной; второй палец игнорируется). */
+let compositionPointer: { pointerId: number } | null = null;
+/** Прямоугольник свободной области, по которому сейчас построен оверлей. */
+let compositionOverlayRect: Rect | null = null;
+let compositionOverlayKey = '';
+let compositionOverlayFrame: number | null = null;
 
 /** Измеренная нижняя граница верхних кнопок (CSS px), не зависит от открытой панели. */
 let measuredControlsBottom = 0;
@@ -288,6 +325,7 @@ window.addEventListener('storage', (event) => {
   syncSubjectUi();
   if (hadSurface !== (state.surface !== null)) refreshLayout();
   updateHint();
+  syncCompositionView();
 });
 
 /* ------------------------------------------------------------------ */
@@ -447,7 +485,10 @@ function focusPhotoSave(): void {
 function showPhotoFormat(): void {
   if (photoFormat.open) return;
   hideSaveNotice();
+  // Этап 23: выбранная рамка-ориентир предфокусирует тот же формат в «В Фото».
+  // Автоэкспорт не запускается, lastPhotoRatio и геометрия PNG не меняются.
   const initial =
+    (state.composition.frame !== 'free' ? findPhotoRatio(state.composition.frame)?.id : undefined) ??
     findPhotoRatio(lastPhotoRatio)?.id ??
     pickDefaultPhotoRatio(window.innerWidth || 1, window.innerHeight || 1);
   const button = photoRatioButtons.find((item) => item.dataset.ratio === initial) ?? photoRatioButtons[0];
@@ -489,7 +530,14 @@ function savePhotoWithRatio(ratio: PhotoRatio): void {
     // бюста, поэтому голова целиком в кадре и не искажается. Фон — тот же
     // серый эллиптический градиент с центром в середине снимка.
     const sceneCanvas = scene.renderPhoto(ratio.width, ratio.height);
-    const exportCanvas = composeExportCanvas(sceneCanvas, 50, 50);
+    // В режиме силуэта PNG получает то же светлое нейтральное поле, что и экран;
+    // для всех остальных режимов фон и пиксели снимка не меняются.
+    const exportCanvas = composeExportCanvas(
+      sceneCanvas,
+      50,
+      50,
+      state.composition.silhouette ? 'silhouette' : 'stage',
+    );
     // Большие временные холсты сразу отпускаем: на iPad память важна.
     sceneCanvas.width = 0;
     sceneCanvas.height = 0;
@@ -620,6 +668,7 @@ function renderUi(): void {
 
   app.dataset.mode = alive && drawingMode.active ? 'drawing' : 'normal';
   app.dataset.canUndo = history.canUndo ? 'true' : 'false';
+  syncCompositionView();
 }
 
 function showFatal(kind: SceneErrorKind): void {
@@ -627,6 +676,11 @@ function showFatal(kind: SceneErrorKind): void {
   // накопленный шаг истории (если он есть), затем гасим всё остальное.
   stopLightAnimation();
   scenePanel?.endAllPickers();
+  // Этап 23: фатальная ошибка снимает инструменты композиции, линию/пробу и оверлей.
+  compositionPanel?.deactivateTools();
+  cancelCompositionPointer();
+  activeCompositionTool = null;
+  clearCompositionTransients();
   fatalShown = true;
   ready = false;
   subjectLoading = false;
@@ -779,6 +833,310 @@ function undoLast(): void {
   updateUndoHistoryUi();
   updateHint();
   showUndoFeedback();
+  syncCompositionView();
+}
+
+/* ------------------------------------------------------------------ */
+/* Композиция и визирование (этап 23): оверлей и инструменты            */
+/* ------------------------------------------------------------------ */
+
+function setCompositionPrompt(tool: CompositionTool): void {
+  if (!compositionPanel) return;
+  if (tool === 'sighting') {
+    compositionPanel.setReadout(COMPOSITION_READOUT_SIGHTING, { kind: 'sighting-prompt' });
+  } else if (tool === 'picker') {
+    compositionPanel.setReadout(COMPOSITION_READOUT_PICKER, { kind: 'picker-prompt' });
+  } else {
+    compositionPanel.setReadout(COMPOSITION_READOUT_IDLE, { kind: 'idle' });
+  }
+}
+
+/** Снимает временные результаты визира/пипетки и возвращает readout в исходное состояние. */
+function clearCompositionTransients(): void {
+  sightingResult = null;
+  sightingDraft = null;
+  pickerSample = null;
+  if (compositionPanel) compositionPanel.setReadout(COMPOSITION_READOUT_IDLE, { kind: 'idle' });
+}
+
+/** Отпускает захват указателя и отменяет незавершённую линию (не трогая готовый замер). */
+function cancelCompositionPointer(): void {
+  const pointer = compositionPointer;
+  compositionPointer = null;
+  sightingDraft = null;
+  if (!pointer) return;
+  try {
+    if (compositionOverlay.hasPointerCapture(pointer.pointerId)) {
+      compositionOverlay.releasePointerCapture(pointer.pointerId);
+    }
+  } catch {
+    // Захват уже потерян браузером — очистки состояния достаточно.
+  }
+}
+
+/**
+ * Реакция на переключение инструмента в панели. Включение нового инструмента
+ * очищает прошлый замер/пробу и показывает короткую подсказку; выключение
+ * оставляет последний результат на экране, но снимает захват указателя.
+ */
+function handleCompositionToolChange(tool: CompositionTool): void {
+  const previous = activeCompositionTool;
+  activeCompositionTool = tool;
+  if (tool !== previous && tool !== null) {
+    cancelCompositionPointer();
+    sightingResult = null;
+    pickerSample = null;
+    setCompositionPrompt(tool);
+  }
+  if (tool === null) cancelCompositionPointer();
+  app.dataset.compositionTool = tool ?? 'none';
+  if (compositionOverlayFrame !== null) {
+    cancelAnimationFrame(compositionOverlayFrame);
+    compositionOverlayFrame = null;
+  }
+  renderCompositionOverlayNow();
+}
+
+/** «Сбросить композицию»: снять инструменты, линию и пробу (настройки сбрасывает панель). */
+function handleCompositionResetTools(): void {
+  cancelCompositionPointer();
+  clearCompositionTransients();
+  activeCompositionTool = null;
+  app.dataset.compositionTool = 'none';
+  renderCompositionOverlayNow();
+}
+
+/**
+ * Проба пипетки: сначала честный пиксель готового WebGL-кадра (renderNow +
+ * readPixels 1×1), а для прозрачных пикселей вне модели — цвет CSS-фона по
+ * тем же stop-ам EXPORT_BACKGROUND. Состояние сцены и история не меняются.
+ */
+function sampleCompositionAt(point: Point, clientX: number, clientY: number): void {
+  if (!scene || !compositionPanel) return;
+  const canvasRect = canvas.getBoundingClientRect();
+  let rgb: RgbColor | null = scene.sampleScreenColor(
+    clientX - canvasRect.left,
+    clientY - canvasRect.top,
+  );
+  let source: 'scene' | 'stage' = 'scene';
+  if (rgb === null) {
+    source = 'stage';
+    const appRect = app.getBoundingClientRect();
+    rgb = sampleStageBackground(
+      clientX - appRect.left,
+      clientY - appRect.top,
+      app.clientWidth || window.innerWidth || 1,
+      app.clientHeight || window.innerHeight || 1,
+      sceneCenterXPercent,
+      sceneCenterYPercent,
+    );
+  }
+  const sample = formatColorSample(rgb);
+  if (!sample) return;
+  pickerSample = { x: point.x, y: point.y, hex: sample.hex };
+  compositionPanel.setReadout(sample.text, {
+    kind: 'picker',
+    hex: sample.hex,
+    lightness: sample.lightnessPct,
+    rgb: `${sample.r, sample.g, sample.b}`,
+    color: sample.hex,
+    source,
+  });
+}
+
+/** Текущий статус readout для завершённого/предыдущего замера визира. */
+function showSightingResult(measure: SegmentMeasure): void {
+  if (!compositionPanel) return;
+  compositionPanel.setReadout(formatSegmentMeasure(measure), {
+    kind: 'sighting',
+    angle: Math.round(measure.angleFromVerticalDeg),
+    lengthPct: Math.round(measure.lengthPctOfFrameHeight),
+    lengthPx: Math.round(measure.lengthPx * 10) / 10,
+    ratio: Number.isFinite(measure.widthToHeight)
+      ? Math.round(measure.widthToHeight * 1000) / 1000
+      : 'Infinity',
+  });
+}
+
+/**
+ * Полная перерисовка SVG-оверлея (без WebGL). Скрыт до готовности, в
+ * «Для рисования» и при фатальной ошибке; вне активного инструмента не
+ * перехватывает указатель. Направляющие и рамка остаются видны и после
+ * закрытия панели, пока художник их не сбросит.
+ */
+function renderCompositionOverlayNow(): void {
+  if (compositionOverlayFrame !== null) {
+    cancelAnimationFrame(compositionOverlayFrame);
+    compositionOverlayFrame = null;
+  }
+  const alive = ready && !fatalShown && !drawingMode.active;
+  const rect = compositionOverlayRect;
+  const hasContent =
+    state.composition.guide !== 'none' ||
+    state.composition.frame !== 'free' ||
+    activeCompositionTool !== null ||
+    sightingResult !== null ||
+    sightingDraft !== null ||
+    pickerSample !== null;
+  if (!alive || !rect || !hasContent || !(rect.width >= 1) || !(rect.height >= 1)) {
+    compositionOverlay.setAttribute('hidden', '');
+    compositionOverlay.classList.remove('is-capturing');
+    if (compositionOverlay.childNodes.length > 0) compositionOverlay.replaceChildren();
+    return;
+  }
+  compositionOverlay.removeAttribute('hidden');
+  compositionOverlay.classList.toggle('is-capturing', activeCompositionTool !== null);
+  const width = Math.max(1, rect.width);
+  const height = Math.max(1, rect.height);
+  compositionOverlay.style.left = `${rect.x}px`;
+  compositionOverlay.style.top = `${rect.y}px`;
+  compositionOverlay.style.width = `${width}px`;
+  compositionOverlay.style.height = `${height}px`;
+  const sighting = sightingDraft
+    ? {
+        a: sightingDraft.a,
+        b: sightingDraft.b,
+        measure: measureSegment(sightingDraft.a, sightingDraft.b, height),
+        draft: true,
+      }
+    : sightingResult
+      ? { a: sightingResult.a, b: sightingResult.b, measure: sightingResult.measure, draft: false }
+      : null;
+  drawCompositionOverlay(compositionOverlay, {
+    width,
+    height,
+    guide: state.composition.guide,
+    frame: state.composition.frame,
+    sighting,
+    sample: pickerSample,
+    interactive: activeCompositionTool !== null,
+  });
+}
+
+/** Откладывает перерисовку оверлея до следующего кадра (не чаще rAF при движении пальца). */
+function scheduleCompositionOverlay(): void {
+  if (compositionOverlayFrame !== null) return;
+  compositionOverlayFrame = requestAnimationFrame(() => {
+    compositionOverlayFrame = null;
+    renderCompositionOverlayNow();
+  });
+}
+
+/** Синхронизирует силуэт на фоне, панель и SVG-слой с текущим состоянием сцены. */
+function syncCompositionView(): void {
+  const alive = ready && !fatalShown && !drawingMode.active;
+  app.dataset.silhouette = alive && state.composition.silhouette ? 'true' : 'false';
+  app.dataset.compositionTool = activeCompositionTool ?? 'none';
+  compositionPanel?.sync(state);
+  renderCompositionOverlayNow();
+}
+
+/**
+ * Пересчитывает прямоугольник оверлея по свободной области кадра. При смене
+ * геометрии (поворот экрана, resize) старые пиксельные замеры и черновик
+ * сбрасываются, сохранённые настройки композиции не трогаются.
+ */
+function refreshCompositionOverlayGeometry(width: number, height: number): void {
+  const next = freeStageRect(width, height, reserveTop);
+  const key = `${next.x},${next.y},${next.width},${next.height}`;
+  if (compositionOverlayKey !== '' && key !== compositionOverlayKey) {
+    cancelCompositionPointer();
+    sightingResult = null;
+    pickerSample = null;
+    if (compositionPanel) setCompositionPrompt(activeCompositionTool);
+  }
+  compositionOverlayKey = key;
+  compositionOverlayRect = next;
+  renderCompositionOverlayNow();
+}
+
+/** Координаты указателя в пикселях SVG (от левого верхнего угла свободной области). */
+function overlayPoint(event: PointerEvent): Point | null {
+  const rect = compositionOverlayRect;
+  if (!rect) return null;
+  const bounds = compositionOverlay.getBoundingClientRect();
+  return {
+    x: Math.min(rect.width, Math.max(0, event.clientX - bounds.left)),
+    y: Math.min(rect.height, Math.max(0, event.clientY - bounds.top)),
+  };
+}
+
+function onCompositionPointerDown(event: PointerEvent): void {
+  if (!ready || fatalShown || drawingMode.active || activeCompositionTool === null) return;
+  // Только основной указатель: второй палец не начинает второй замер и не
+  // мешает первому; мышь — только левая кнопка.
+  if (!event.isPrimary) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  if (compositionPointer !== null) return;
+  if (!compositionOverlayRect || compositionOverlay.hasAttribute('hidden')) return;
+  const point = overlayPoint(event);
+  if (!point) return;
+  event.preventDefault();
+  event.stopPropagation();
+  compositionPointer = { pointerId: event.pointerId };
+  try {
+    compositionOverlay.setPointerCapture(event.pointerId);
+  } catch {
+    // Safari без захвата: события продолжат приходить на оверлей, пока палец в нём.
+  }
+  if (activeCompositionTool === 'sighting') {
+    sightingDraft = { pointerId: event.pointerId, a: point, b: point };
+    compositionPanel?.setReadout('Ведите линию до второй точки', { kind: 'sighting-draft' });
+    renderCompositionOverlayNow();
+  } else if (activeCompositionTool === 'picker') {
+    sampleCompositionAt(point, event.clientX, event.clientY);
+    renderCompositionOverlayNow();
+  }
+}
+
+function onCompositionPointerMove(event: PointerEvent): void {
+  if (!compositionPointer || compositionPointer.pointerId !== event.pointerId) return;
+  if (activeCompositionTool !== 'sighting' || !sightingDraft || sightingDraft.pointerId !== event.pointerId) {
+    return;
+  }
+  event.preventDefault();
+  const point = overlayPoint(event);
+  if (!point) return;
+  sightingDraft.b = point;
+  scheduleCompositionOverlay();
+}
+
+function finishCompositionPointer(event: PointerEvent, commit: boolean): void {
+  if (!compositionPointer || compositionPointer.pointerId !== event.pointerId) return;
+  const pointerId = compositionPointer.pointerId;
+  compositionPointer = null;
+  const draft = sightingDraft;
+  sightingDraft = null;
+  if (activeCompositionTool === 'sighting' && draft && draft.pointerId === pointerId) {
+    if (commit && compositionOverlayRect) {
+      const point = overlayPoint(event) ?? draft.b;
+      draft.b = point;
+      const measure = measureSegment(draft.a, draft.b, compositionOverlayRect.height);
+      if (measure) {
+        sightingResult = { a: draft.a, b: { ...draft.b }, measure };
+        showSightingResult(measure);
+      } else if (sightingResult) {
+        // Короткое касание вместо линии не стирает предыдущий полноценный замер.
+        showSightingResult(sightingResult.measure);
+      } else {
+        compositionPanel?.setReadout('Линия не проведена: отметьте две точки', {
+          kind: 'sighting-notice',
+        });
+      }
+    } else {
+      // Отмена жеста (pointercancel/lostpointercapture): прежний результат не теряем.
+      if (sightingResult) showSightingResult(sightingResult.measure);
+      else setCompositionPrompt('sighting');
+    }
+  }
+  try {
+    if (compositionOverlay.hasPointerCapture(pointerId)) {
+      compositionOverlay.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Захват уже снят — ничего страшного.
+  }
+  renderCompositionOverlayNow();
 }
 
 /* ------------------------------------------------------------------ */
@@ -791,19 +1149,36 @@ function undoLast(): void {
  * Тогда голова чуть опускается и уменьшается, но остаётся над панелью. В
  * обычных размерах возвращается 0 — кадр этапа 1 не меняется.
  */
-function computeTopReserve(width: number, height: number, controlsBottom: number): number {
+function silhouetteTopBound(): number {
+  return SILHOUETTE_TOP + (state.surface !== null ? MAX_ENV_LIFT : 0);
+}
+
+function computeTopReserve(
+  width: number,
+  height: number,
+  controlsBottom: number,
+  hintHeight = 0,
+): number {
   if (!(controlsBottom > 0)) return 0;
   const layout = layoutInfo(width, height);
   const base = computeFrame(width, height, 1, 0);
   // На активной поверхности наклон поднимает модель (supportLift) — в тесных
   // раскладках с крупным текстом закладываем максимальный подъём, чтобы
   // кнопки не коснулись макушки. Без поверхности формула прежняя.
-  const silhouetteTop = SILHOUETTE_TOP + (state.surface !== null ? MAX_ENV_LIFT : 0);
+  const silhouetteTop = silhouetteTopBound();
   const headTop = base.centerY - silhouetteTop * base.pxPerUnit;
-  const desired = controlsBottom + 12;
+  // D-02: если подсказка первого запуска стоит сверху под кнопками, модель
+  // начинается ниже неё (top кнопки + 8px зазора + высота подсказки + 12px).
+  // Резерв постоянен для данной раскладки, поэтому исчезновение подсказки
+  // после первого поворота не двигает и не масштабирует модель.
+  const desired = controlsBottom + 12 + (hintHeight > 0 ? hintHeight + 8 : 0);
   if (headTop >= desired) return 0;
   let reserve = Math.max(0, desired - headTop);
-  const maxReserve = Math.max(0, height - layout.reserveBottom - 140);
+  // Когда сверху резервируется место под подсказку, модели разрешено стать
+  // компактнее (до 80 px высоты кадра), чтобы подсказка гарантированно
+  // поместилась над силуэтом даже на коротком альбомном телефоне 568×320@200%.
+  const minModelSpace = hintHeight > 0 ? 80 : 140;
+  const maxReserve = Math.max(0, height - layout.reserveBottom - minModelSpace);
   for (let i = 0; i < 14; i += 1) {
     const frame = computeFrame(width, height, 1, reserve);
     const top = frame.centerY - silhouetteTop * frame.pxPerUnit;
@@ -858,23 +1233,78 @@ function refreshLayout(): void {
 
   // Во время «Для рисования» кадр неприкосновенен: не пересчитываем отступ,
   // даже если пришло событие resize. Актуальный расчёт произойдёт при выходе.
+  // D-02: подсказка первого запуска либо помещается внизу под силуэтом, либо
+  // переносится компактной строкой под верхние кнопки, а её высота входит в
+  // верхний резерв кадра (модель гарантированно не пересекается с подсказкой).
+  let hintHeightForReserve = 0;
+  if (!drawingMode.active && !hint.hidden) {
+    app.dataset.hintPlacement = 'bottom';
+    app.dataset.hintCompact = 'false';
+    const fullHintText = 'Проведи пальцем, чтобы повернуть модель';
+    if (hint.textContent !== fullHintText) hint.textContent = fullHintText;
+    const fullHintHeight = hint.offsetHeight;
+    if (fullHintHeight > 0) {
+      const frameWithoutHint = computeFrame(
+        width,
+        height,
+        1,
+        computeTopReserve(width, height, measuredControlsBottom, 0),
+      );
+      const pxPerUnit = frameWithoutHint.pxPerUnit > 0 ? frameWithoutHint.pxPerUnit : 0;
+      const silhouetteBottom = frameWithoutHint.centerY - SILHOUETTE_BOTTOM * pxPerUnit;
+      const gap = 8;
+      const hintTop = hint.offsetTop;
+      const hintBottom = hintTop + fullHintHeight;
+      const fitsBelow =
+        hintTop >= silhouetteBottom + gap &&
+        hintTop >= measuredControlsBottom + gap &&
+        hintBottom <= height - 1;
+      if (!fitsBelow) {
+        app.dataset.hintPlacement = 'top';
+        // Сколько места останется модели, если подсказка встанет сверху под кнопками.
+        const roomForModel = height - layout.reserveBottom - 80;
+        if (measuredControlsBottom + 20 + fullHintHeight <= roomForModel) {
+          hintHeightForReserve = fullHintHeight;
+        } else {
+          // D-02: короткий альбомный экран с крупным текстом (например,
+          // 568×320@200%) — компактная однострочная подсказка под кнопками.
+          // Полная фраза остаётся в HTML и возвращается на всех обычных размерах.
+          app.dataset.hintCompact = 'true';
+          hint.textContent = 'Поверните';
+          hintHeightForReserve = hint.offsetHeight;
+        }
+      }
+    }
+  } else if (!drawingMode.active) {
+    app.dataset.hintPlacement = 'bottom';
+    app.dataset.hintCompact = 'false';
+  }
+
   if (!drawingMode.active) {
-    reserveTop = computeTopReserve(width, height, measuredControlsBottom);
+    reserveTop = computeTopReserve(width, height, measuredControlsBottom, hintHeightForReserve);
   }
   scene?.setTopReserve(reserveTop);
   app.style.setProperty('--reserve-top', `${reserveTop}px`);
 
-  // Верхняя граница высоты панели «Сцена» в нижней раскладке: панель не должна
-  // наезжать на модель (её нижняя точка — самая низкая опора моделей). Высота
-  // пересчитывается при смене reserveTop/раскладки; длинный контент вкладок
-  // прокручивается внутри панели.
+  // Верхняя граница высоты панелей «Сцена» и «Анализ» в нижней раскладке:
+  // панель не должна наезжать на модель (её нижняя точка — самая низкая опора
+  // моделей). Высота пересчитывается при смене reserveTop/раскладки; длинный
+  // контент вкладок прокручивается внутри панели. Для боковой раскладки
+  // «Анализ» ограничен доступной высотой под верхними кнопками.
+  let analysisPanelMax = 0;
   if (layout.mode === 'bottom') {
     const baseFrame = computeFrame(width, height, 1, reserveTop);
     const silhouetteBottom =
       height / 2 - (SILHOUETTE_BOTTOM - baseFrame.cameraY) * baseFrame.pxPerUnit;
-    const panelMax = Math.max(160, Math.floor(height - 12 - silhouetteBottom - 4));
-    app.style.setProperty('--scene-panel-max', `${panelMax}px`);
+    const available = Math.floor(height - 12 - silhouetteBottom - 4);
+    app.style.setProperty('--scene-panel-max', `${Math.max(160, available)}px`);
+    // D-01: без нижнего порога выше доступного места — панель анализа не
+    // перекрывает модель ни на одном размере; если места мало, она прокручивается.
+    analysisPanelMax = Math.max(96, available);
+  } else {
+    analysisPanelMax = Math.max(140, Math.floor(height - measuredControlsBottom - 22));
   }
+  app.style.setProperty('--analysis-panel-max', `${analysisPanelMax}px`);
 
   // Светлое пятно фона следует за центром свободной области, где стоит голова.
   // Всё это не зависит от открытой панели: при её появлении фон не меняется.
@@ -883,6 +1313,8 @@ function refreshLayout(): void {
   const usableHeight = Math.max(1, height - layout.reserveBottom - reserveTop);
   sceneCenterYPercent = Number((((reserveTop + usableHeight / 2) / height) * 100).toFixed(3));
   app.style.setProperty('--scene-y', `${sceneCenterYPercent}%`);
+
+  refreshCompositionOverlayGeometry(width, height);
 }
 
 /* ------------------------------------------------------------------ */
@@ -999,6 +1431,7 @@ function onPanelChange(next: SceneState, source: 'panel' | 'animation' = 'panel'
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
   analysisPanel?.sync(state);
+  syncCompositionView();
   syncSubjectUi();
   if (envPresenceChanged) refreshLayout();
   scheduleSave();
@@ -1169,6 +1602,7 @@ function openPanelKind(kind: PanelKind): void {
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
   analysisPanel?.sync(state);
+  compositionPanel?.sync(state);
   syncSubjectUi();
   // Передаём фокус самой панели (не сцене): кадр и свет при этом не меняются.
   panelElementFor(kind).focus({ preventScroll: true });
@@ -1179,6 +1613,12 @@ function closePanel(returnFocus = true): void {
   // «Готово»/Escape закрывают панель — анимация не должна идти без неё.
   if (lightAnimation) stopLightAnimation();
   scenePanel?.endAllPickers();
+  // Этап 23: закрытие панели снимает активный инструмент, линию/пробу и
+  // readout; сохранённые направляющие, рамка и силуэт остаются.
+  compositionPanel?.deactivateTools();
+  cancelCompositionPointer();
+  activeCompositionTool = null;
+  clearCompositionTransients();
   const closed = openedPanel;
   panelOpen = false;
   renderUi();
@@ -1204,6 +1644,13 @@ function chooseSubject(id: SubjectId): void {
 function enterDrawingMode(): void {
   if (!ready || fatalShown || subjectLoading || drawingMode.active) return;
   scenePanel?.endAllPickers();
+  // Этап 23: «Для рисования» — чистый кадр. Активный инструмент, линия и
+  // проба снимаются; оверлей скрыт в renderUi, силуэт временно выключается
+  // через scene.setStudyAidsVisible(false) и возвращается после выхода.
+  compositionPanel?.deactivateTools();
+  cancelCompositionPointer();
+  activeCompositionTool = null;
+  clearCompositionTransients();
   // Бег лампы — часть обычного режима: вход в «Для рисования» останавливает
   // его (накопленный шаг истории фиксируется), а сами учебные маркеры
   // источников скрываются, чтобы кадр для рисования остался без aids.
@@ -1385,6 +1832,38 @@ function boot(): void {
     onClose: () => closePanel(),
   });
   analysisPanel.sync(state);
+
+  compositionPanel = new CompositionPanel(analysisPanelElement, state, {
+    getState: () => state,
+    onChange: (next) => onPanelChange(next),
+    onAnnounce: announce,
+    onToolChange: handleCompositionToolChange,
+    onResetTools: handleCompositionResetTools,
+    onTabChange: () => {
+      // Вкладка — только UI: шага истории нет. Оверлей и aria-состояния
+      // синхронизируются; активный инструмент панель уже сняла сама.
+      syncCompositionView();
+    },
+  });
+  compositionPanel.sync(state);
+
+  // Захват указателя для «Визира» и «Пипетки» живёт только на SVG-оверлее:
+  // при выключенном инструменте слой с pointer-events:none пропускает жесты
+  // к холсту, а при включённом — события не доходят до attachSceneGestures.
+  compositionOverlay.addEventListener('pointerdown', onCompositionPointerDown);
+  compositionOverlay.addEventListener('pointermove', onCompositionPointerMove);
+  compositionOverlay.addEventListener('pointerup', (event) => finishCompositionPointer(event, true));
+  compositionOverlay.addEventListener('pointercancel', (event) => finishCompositionPointer(event, false));
+  compositionOverlay.addEventListener('lostpointercapture', (event) =>
+    finishCompositionPointer(event, false),
+  );
+  compositionOverlay.addEventListener(
+    'wheel',
+    (event) => {
+      if (activeCompositionTool !== null) event.preventDefault();
+    },
+    { passive: false },
+  );
 
   gestures = attachSceneGestures(canvas, {
     onRotate,

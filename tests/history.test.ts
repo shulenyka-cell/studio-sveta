@@ -132,7 +132,7 @@ describe('чистые помощники истории', () => {
     );
     const values = sceneValues(state);
     expect(values).toEqual({
-      version: 7,
+      version: 8,
       yaw: 12,
       pitch: 4,
       zoom: 1.3,
@@ -163,12 +163,14 @@ describe('чистые помощники истории', () => {
       backdrop: null,
       surface: null,
       analysis: { mode: 'tones5', threshold: 63, squint: 35, mirrored: true },
+      composition: { guide: 'none', frame: 'free', silhouette: false },
     });
     expect('hasRotated' in values).toBe(false);
     expect(Object.keys(values).sort()).toEqual([
       'analysis',
       'azimuth',
       'backdrop',
+      'composition',
       'elevation',
       'panX',
       'panY',
@@ -241,7 +243,7 @@ describe('чистые помощники истории', () => {
     );
     const next = withSceneValues(current, sceneValues(wanted));
     expect(next).toEqual({ ...wanted, hasRotated: true });
-    expect(next.version).toBe(7);
+    expect(next.version).toBe(8);
     expect(next.hasRotated).toBe(true);
     expect(current.yaw).toBe(26); // исходный объект не изменён
     expect(current.primaryLight.color).toBe('white');

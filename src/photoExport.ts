@@ -22,6 +22,16 @@ export const EXPORT_BACKGROUND = {
   ],
 } as const;
 
+/**
+ * Фон снимка в режиме силуэта: светлое нейтральное поле (совпадает с CSS
+ * `#app[data-silhouette="true"]`). Модель рисуется матовым тёмным силуэтом
+ * без светотени, поэтому серый градиент студии здесь не используется.
+ */
+export const SILHOUETTE_BACKGROUND_COLOR = '#dadad6';
+
+/** Вариант фона готового PNG: обычный серый градиент студии или светлое поле силуэта. */
+export type ExportBackground = 'stage' | 'silhouette';
+
 export const PNG_MIME_TYPE = 'image/png';
 
 /**
@@ -141,11 +151,12 @@ export function composeExportCanvas(
   sceneCanvas: HTMLCanvasElement,
   centerXPercent: number,
   centerYPercent: number,
+  background: ExportBackground = 'stage',
 ): HTMLCanvasElement {
   const width = sceneCanvas.width;
   const height = sceneCanvas.height;
   if (!(width > 0) || !(height > 0)) throw new Error('Холст сцены ещё не готов');
-  if (!Number.isFinite(centerXPercent) || !Number.isFinite(centerYPercent)) {
+  if (background !== 'silhouette' && (!Number.isFinite(centerXPercent) || !Number.isFinite(centerYPercent))) {
     throw new Error('Не удалось определить центр фона');
   }
 
@@ -154,7 +165,12 @@ export function composeExportCanvas(
   out.height = height;
   const context = out.getContext('2d');
   if (!context) throw new Error('Браузер не дал подготовить картинку');
-  paintSceneBackground(context, width, height, centerXPercent, centerYPercent);
+  if (background === 'silhouette') {
+    context.fillStyle = SILHOUETTE_BACKGROUND_COLOR;
+    context.fillRect(0, 0, width, height);
+  } else {
+    paintSceneBackground(context, width, height, centerXPercent, centerYPercent);
+  }
   // Холст WebGL рисуем без изменений поверх фона — это ровно тот кадр,
   // который видит художник под прозрачным интерфейсом.
   context.drawImage(sceneCanvas, 0, 0, width, height);

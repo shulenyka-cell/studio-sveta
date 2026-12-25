@@ -1,7 +1,9 @@
 /**
  * Состояние сцены «Студии света» и его безопасное сохранение в localStorage.
  *
- * Версия 7 добавляет настройки режима «Анализ» (`analysis`: режим, граница
+ * Версия 8 (этап 23) добавляет настройки композиции (`composition`:
+ * направляющие, рамка формата, режим силуэта) после `analysis`. Версия 7
+ * добавила настройки режима «Анализ» (`analysis`: режим, граница
  * света и тени, прищур, зеркало). Версия 6 объединила обе линии развития и
  * содержит:
  * — три независимых источника света: у каждой лампы есть включение, яркость,
@@ -64,9 +66,19 @@ import {
   type AnalysisModeId,
   type AnalysisSettings,
 } from './analysis';
+import {
+  DEFAULT_COMPOSITION,
+  compositionSettingsEqual,
+  isFrameFormat,
+  isGuideId,
+  readCompositionSettings,
+  type CompositionSettings,
+  type FrameFormat,
+  type GuideId,
+} from './composition';
 
 export const STORAGE_KEY = 'studio-sveta.scene.v1';
-export const STATE_VERSION = 7;
+export const STATE_VERSION = 8;
 
 export const LIMITS = {
   /** Наклон головы вокруг собственной оси X, градусы. */
@@ -225,6 +237,8 @@ export interface SceneState {
   hasRotated: boolean;
   /** Режим «Анализ»: отображение, граница двух тонов, прищур и зеркало. */
   analysis: AnalysisSettings;
+  /** Композиция (этап 23): направляющие, рамка-ориентир формата и силуэт. */
+  composition: CompositionSettings;
 }
 
 /** Выбор фона или поверхности: идентификатор записи каталога и цвет `#rrggbb`. */
@@ -322,6 +336,7 @@ export function createDefaultState(): SceneState {
     surface: null,
     hasRotated: false,
     analysis: { ...DEFAULT_ANALYSIS },
+    composition: { ...DEFAULT_COMPOSITION },
   };
 }
 
@@ -400,6 +415,7 @@ function migrateVersion1(raw: Record<string, unknown>): SceneState | null {
     surface: null,
     hasRotated: raw.hasRotated,
     analysis: { ...DEFAULT_ANALYSIS },
+    composition: { ...DEFAULT_COMPOSITION },
   };
 }
 
@@ -429,6 +445,7 @@ function upcastLegacyState(
     backdrop: null,
     surface: null,
     analysis: { ...DEFAULT_ANALYSIS },
+    composition: { ...DEFAULT_COMPOSITION },
   };
   if (version !== 4) upcast.subject = DEFAULT_SUBJECT;
   return validateState(upcast);
@@ -468,6 +485,7 @@ function upcastLightsV5(raw: Record<string, unknown>): SceneState | null {
     backdrop: null,
     surface: null,
     analysis: { ...DEFAULT_ANALYSIS },
+    composition: { ...DEFAULT_COMPOSITION },
   });
 }
 
@@ -489,6 +507,7 @@ function upcastBackdropV5(raw: Record<string, unknown>): SceneState | null {
     secondLight: isRecord(second) ? { ...second, type: 'sun', modifier: 'none' } : second,
     thirdLight: null,
     analysis: { ...DEFAULT_ANALYSIS },
+    composition: { ...DEFAULT_COMPOSITION },
   });
 }
 
@@ -514,7 +533,23 @@ function migrateVersion5(raw: Record<string, unknown>): SceneState | null {
  */
 function migrateVersion6(raw: Record<string, unknown>): SceneState | null {
   if (raw.version !== 6) return null;
-  return validateState({ ...raw, version: STATE_VERSION, analysis: { ...DEFAULT_ANALYSIS } });
+  return validateState({
+    ...raw,
+    version: STATE_VERSION,
+    analysis: { ...DEFAULT_ANALYSIS },
+    composition: { ...DEFAULT_COMPOSITION },
+  });
+}
+
+/**
+ * Снимок версии 7 (анализ, три лампы, фон/поверхность, модель, поза) →
+ * версия 8: все поля v7 проверяются прежними строгими правилами, композиция
+ * дописывается исходной («Нет», «Свободно», без силуэта). Любое отсутствующее
+ * или битое поле v7 отклоняет снимок целиком (null).
+ */
+function migrateVersion7(raw: Record<string, unknown>): SceneState | null {
+  if (raw.version !== 7) return null;
+  return validateState({ ...raw, version: STATE_VERSION, composition: { ...DEFAULT_COMPOSITION } });
 }
 
 /** Читает выбор фона/поверхности из снимка версии 6: только null или {id, color}. */
@@ -588,6 +623,9 @@ export function validateState(raw: unknown): SceneState | null {
   // или диапазон означает «снимка нет», а не тихую подмену на оригинал.
   const analysis = readAnalysisSettings(value.analysis);
   if (analysis === null) return null;
+  // Настройки композиции обязательны в v8: отсутствие или битое поле — невалидный снимок.
+  const composition = readCompositionSettings(value.composition);
+  if (composition === null) return null;
   const zoomed = value.zoom > 1;
   return {
     version: STATE_VERSION,
@@ -606,6 +644,7 @@ export function validateState(raw: unknown): SceneState | null {
     surface,
     hasRotated: value.hasRotated,
     analysis,
+    composition,
   };
 }
 
@@ -622,6 +661,7 @@ export function parseSceneState(serialized: string | null): SceneState | null {
     if (version === 4) return migrateVersion4(parsed as Record<string, unknown>);
     if (version === 5) return migrateVersion5(parsed as Record<string, unknown>);
     if (version === 6) return migrateVersion6(parsed as Record<string, unknown>);
+    if (version === 7) return migrateVersion7(parsed as Record<string, unknown>);
     return validateState(parsed);
   } catch {
     return null;
@@ -903,4 +943,32 @@ export function withAnalysisMirror(state: SceneState, mirrored: boolean): SceneS
 export function withAnalysisReset(state: SceneState): SceneState {
   if (analysisSettingsEqual(state.analysis, DEFAULT_ANALYSIS)) return state;
   return { ...state, analysis: { ...DEFAULT_ANALYSIS } };
+}
+
+/* ------------------------------------------------------------------ */
+/* Композиция (этап 23): направляющие, рамка формата, силуэт           */
+/* ------------------------------------------------------------------ */
+
+/** Меняет направляющие; неизвестный id и повтор возвращают тот же объект состояния. */
+export function withCompositionGuide(state: SceneState, guide: GuideId): SceneState {
+  if (!isGuideId(guide) || guide === state.composition.guide) return state;
+  return { ...state, composition: { ...state.composition, guide } };
+}
+
+/** Меняет рамку-ориентир формата; 'free' снимает рамку, неизвестный формат игнорируется. */
+export function withCompositionFrame(state: SceneState, frame: FrameFormat): SceneState {
+  if (!isFrameFormat(frame) || frame === state.composition.frame) return state;
+  return { ...state, composition: { ...state.composition, frame } };
+}
+
+/** Включает или выключает силуэт; не-булево значение и повтор ничего не меняют. */
+export function withCompositionSilhouette(state: SceneState, silhouette: boolean): SceneState {
+  if (typeof silhouette !== 'boolean' || silhouette === state.composition.silhouette) return state;
+  return { ...state, composition: { ...state.composition, silhouette } };
+}
+
+/** «Сбросить композицию»: «Нет», «Свободно», без силуэта; в исходном состоянии — тот же объект. */
+export function withCompositionReset(state: SceneState): SceneState {
+  if (compositionSettingsEqual(state.composition, DEFAULT_COMPOSITION)) return state;
+  return { ...state, composition: { ...DEFAULT_COMPOSITION } };
 }

@@ -46,7 +46,13 @@ import { clampViewPan, computeFrame, computePhotoFrame } from './framing';
 import { LAMP_MARKER_SIZE, lampMarkers, type LampMarkerKind } from './lampVisuals';
 import { LIGHT_RADIUS, degToRad, lightPosition } from './lightMath';
 import { resolveLampOptics } from './lightTypes';
-import { prefersTouchQuality, qualityFor, type SceneQuality } from './quality';
+import {
+  fitAnalysisTargetSize,
+  prefersTouchQuality,
+  qualityFor,
+  resolveAnalysisTargetProfile,
+  type SceneQuality,
+} from './quality';
 import {
   createDefaultState,
   getLamp,
@@ -63,6 +69,12 @@ import {
   squintToSigma,
   type AnalysisSettings,
 } from './analysis';
+import {
+  DEFAULT_COMPOSITION,
+  normalizeRgb,
+  type CompositionSettings,
+  type RgbColor,
+} from './composition';
 
 /** Базовая высота головы в условных единицах сцены; от неё считается общий кадр. */
 export const MODEL_HEIGHT = 8;
@@ -398,6 +410,19 @@ export class StudioScene {
   /** Настройки режима «Анализ» (копия state.analysis) и признак активной пост-цепочки. */
   private analysis: AnalysisSettings = { ...DEFAULT_ANALYSIS };
   private analysisActive = false;
+  /** Композиция (этап 23): силуэт — единственный новый проход рендера. */
+  private composition: CompositionSettings = { ...DEFAULT_COMPOSITION };
+  /**
+   * Матовый тёмный материал силуэта. Рисуется через scene.overrideMaterial
+   * поверх одной только модели: окружение, фон и маркеры на время скрыты.
+   */
+  private readonly silhouetteMaterial = new THREE.MeshBasicMaterial({
+    color: 0x23272c,
+    toneMapped: false,
+    fog: false,
+  });
+  /** Пиксель для gl.readPixels 1×1 (не создаёт мишеней и буферов на каждый замер). */
+  private readonly sampledPixel = new Uint8Array(4);
   /** Мишень сцены в линейном HDR (полный буфер холста) и две мишени размытия. */
   private readonly analysisSceneTarget: THREE.WebGLRenderTarget;
   private readonly analysisBlurA: THREE.WebGLRenderTarget;
@@ -470,26 +495,44 @@ export class StudioScene {
     // VSM и без предупреждений о PCFSoftShadowMap в three r187.
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
-    // Режим «Анализ»: сцена идёт в линейную half-float мишень, затем blur- и
-    // финальный проходы. Полноэкранный проход не использует tone mapping three
-    // (его формулы перенесены в ANALYSIS_FINAL_FRAGMENT).
+    // D-08: half-float и MSAA мишеней включаются только после проверки
+    // возможностей GPU. Без EXT_color_buffer_half_float/float — 8-битные
+    // мишени без MSAA, иначе «Анализ» на старом устройстве дал бы чёрный кадр.
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    let halfFloatSupported = false;
+    let maxSamples = 0;
+    try {
+      halfFloatSupported =
+        gl.getExtension('EXT_color_buffer_half_float') !== null ||
+        gl.getExtension('EXT_color_buffer_float') !== null;
+      maxSamples = Number(gl.getParameter(gl.MAX_SAMPLES));
+    } catch {
+      halfFloatSupported = false;
+      maxSamples = 0;
+    }
+    const targetProfile = resolveAnalysisTargetProfile(halfFloatSupported, maxSamples, this.quality);
+    const analysisType = targetProfile.halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+
+    // Режим «Анализ»: сцена идёт в линейную мишень (half-float или 8-битный
+    // fallback), затем blur- и финальный проходы. Полноэкранный проход не
+    // использует tone mapping three (его формулы перенесены в ANALYSIS_FINAL_FRAGMENT).
     this.analysisSceneTarget = new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType,
+      type: analysisType,
       format: THREE.RGBAFormat,
       depthBuffer: true,
       stencilBuffer: false,
-      // На настольном профиле сохраняем MSAA сцены; на сенсорном он выключен.
-      samples: this.quality.antialias ? 4 : 0,
+      // MSAA только при подтверждённом MAX_SAMPLES ≥ 4 и включённом профиле качества.
+      samples: targetProfile.samples,
     });
     this.analysisBlurA = new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType,
+      type: analysisType,
       format: THREE.RGBAFormat,
       depthBuffer: false,
       stencilBuffer: false,
       samples: 0,
     });
     this.analysisBlurB = new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType,
+      type: analysisType,
       format: THREE.RGBAFormat,
       depthBuffer: false,
       stencilBuffer: false,
@@ -508,7 +551,7 @@ export class StudioScene {
     this.analysisBlurB.texture.name = 'AnalysisBlurV';
     for (let level = 0; level < ANALYSIS_DOWNSAMPLE_LEVELS; level += 1) {
       const target = new THREE.WebGLRenderTarget(1, 1, {
-        type: THREE.HalfFloatType,
+        type: analysisType,
         format: THREE.RGBAFormat,
         depthBuffer: false,
         stencilBuffer: false,
@@ -742,6 +785,7 @@ export class StudioScene {
   apply(state: SceneState): void {
     this.state = state;
     this.setAnalysis(state.analysis);
+    this.setComposition(state.composition);
     this.ensureSubject(state.subject);
     this.applyLightAndPose();
     this.applyEnvironment();
@@ -767,9 +811,29 @@ export class StudioScene {
     this.requestRender();
   }
 
-  /** Маркеры ламп — учебный aid: видны только вне анализа и вне «Для рисования». */
+  /**
+   * Применяет настройки композиции. Направляющие и рамка — статичный
+   * SVG-слой (его ведёт main.ts), рендерер получает только режим силуэта.
+   * При смене силуэта кадр перерисовывается: включение рисует матовый силуэт,
+   * выключение возвращает прежний PBR/анализ-кадр.
+   */
+  setComposition(settings: CompositionSettings): void {
+    const next: CompositionSettings = { ...settings };
+    const wasSilhouette = this.composition.silhouette;
+    this.composition = next;
+    this.syncLampMarkersVisibility();
+    if (wasSilhouette !== next.silhouette) this.requestRender();
+  }
+
+  /** Активен ли сейчас проход силуэта (с учётом «Для рисования»). */
+  private silhouetteActive(): boolean {
+    return this.composition.silhouette && this.studyAidsVisible;
+  }
+
+  /** Маркеры ламп — учебный aid: видны только вне анализа, силуэта и «Для рисования». */
   private syncLampMarkersVisibility(): void {
-    this.lampMarkersGroup.visible = this.studyAidsVisible && !this.analysisActive;
+    this.lampMarkersGroup.visible =
+      this.studyAidsVisible && !this.analysisActive && !this.composition.silhouette;
   }
 
   /**
@@ -1416,6 +1480,10 @@ export class StudioScene {
    * необходимости два прохода «прищура» и финальный шейдер в холст.
    */
   private renderSceneToCanvas(camera: THREE.Camera): void {
+    if (this.silhouetteActive()) {
+      this.renderSilhouetteToCanvas(camera);
+      return;
+    }
     if (!this.analysisActive) {
       this.restoreSceneDithering();
       this.renderer.setRenderTarget(null);
@@ -1425,10 +1493,38 @@ export class StudioScene {
     this.renderAnalysisToCanvas(camera);
   }
 
+  /**
+   * Режим силуэта (F-05): модель рисуется одним матовым тёмным материалом
+   * через scene.overrideMaterial, без света и бликов. Окружение, фон,
+   * поверхность и маркеры на проход скрываются и безусловно возвращаются в
+   * finally — даже если рендер бросит исключение. Новых мишеней не создаётся;
+   * фон на экране и в PNG даёт светлое нейтральное поле (CSS / composeExportCanvas).
+   */
+  private renderSilhouetteToCanvas(camera: THREE.Camera): void {
+    const environmentWasVisible = this.envGroup.visible;
+    const markersWereVisible = this.lampMarkersGroup.visible;
+    const previousOverride = this.scene.overrideMaterial;
+    try {
+      this.envGroup.visible = false;
+      this.lampMarkersGroup.visible = false;
+      this.scene.overrideMaterial = this.silhouetteMaterial;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, camera);
+    } finally {
+      this.scene.overrideMaterial = previousOverride;
+      this.envGroup.visible = environmentWasVisible;
+      this.lampMarkersGroup.visible = markersWereVisible;
+    }
+  }
+
   private renderAnalysisToCanvas(camera: THREE.Camera): void {
     const size = this.renderer.getDrawingBufferSize(this.analysisDrawingSize);
-    const width = Math.max(1, Math.round(size.x));
-    const height = Math.max(1, Math.round(size.y));
+    // D-08: пиксельный бюджет мишени. На очень больших буферах сцена анализа
+    // рендерится в уменьшенную мишень и растягивается финальным проходом;
+    // при обычных размерах (включая PNG 2360×2360) размеры не меняются.
+    const target = fitAnalysisTargetSize(size.x, size.y);
+    const width = target.width;
+    const height = target.height;
     const settings = this.analysis;
 
     // Шум материалов должен попасть в кадр ПОСЛЕ тонирования и sRGB, как в
@@ -1438,8 +1534,20 @@ export class StudioScene {
     if (this.analysisSceneTarget.width !== width || this.analysisSceneTarget.height !== height) {
       this.analysisSceneTarget.setSize(width, height);
     }
-    this.renderer.setRenderTarget(this.analysisSceneTarget);
-    this.renderer.render(this.scene, camera);
+    // D-03: в тональных режимах (Ч/Б и 2/3/5/7/9 тонов) выбранные фон и
+    // поверхность не должны квантоваться вместе с моделью — кадр анализа
+    // содержит только модель, а спокойный фон даёт CSS-градиент страницы.
+    // «Оригинал» (в том числе с прищуром/зеркалом) по-прежнему видит окружение,
+    // поэтому возврат к «Оригиналу» не меняет фон ни на пиксель.
+    const hideEnvironment = settings.mode !== 'original';
+    const environmentWasVisible = this.envGroup.visible;
+    try {
+      if (hideEnvironment) this.envGroup.visible = false;
+      this.renderer.setRenderTarget(this.analysisSceneTarget);
+      this.renderer.render(this.scene, camera);
+    } finally {
+      this.envGroup.visible = environmentWasVisible;
+    }
 
     let source: THREE.Texture = this.analysisSceneTarget.texture;
     if (settings.squint > 0) {
@@ -1535,6 +1643,42 @@ export class StudioScene {
     if (this.disposed || !this.activeSubject) return false;
     this.renderSceneToCanvas(this.camera);
     return true;
+  }
+
+  /**
+   * Пипетка (F-04): читает цвет готового кадра в точке холста (CSS-пиксели
+   * от левого верхнего угла холста). Холст создан с preserveDrawingBuffer:
+   * false, поэтому renderNow() и gl.readPixels выполняются синхронно в одной
+   * задаче: после отрисовки буфер ещё цел, а новых мишеней не появляется.
+   * Координата переводится в drawing buffer (DPR) и переворачивается по Y.
+   * Возвращает распремультиплицированный sRGB 0–255 или null, если пиксель
+   * прозрачный (alpha < 0.5) — тогда main.ts берёт цвет CSS-фона через
+   * sampleStageBackground. В тональном режиме возвращается уже квантованный
+   * цвет (то, что художник видит на экране).
+   */
+  sampleScreenColor(cssX: number, cssY: number): RgbColor | null {
+    if (this.disposed || !this.activeSubject) return null;
+    if (!Number.isFinite(cssX) || !Number.isFinite(cssY)) return null;
+    const cssWidth = this.width;
+    const cssHeight = this.height;
+    if (!(cssWidth > 0) || !(cssHeight > 0)) return null;
+    if (cssX < 0 || cssY < 0 || cssX >= cssWidth || cssY >= cssHeight) return null;
+    if (!this.renderNow()) return null;
+    const size = this.renderer.getDrawingBufferSize(this.analysisDrawingSize);
+    const bufferWidth = Math.max(1, Math.round(size.x));
+    const bufferHeight = Math.max(1, Math.round(size.y));
+    const px = Math.min(bufferWidth - 1, Math.max(0, Math.floor((cssX * bufferWidth) / cssWidth)));
+    const pyTop = Math.min(bufferHeight - 1, Math.max(0, Math.floor((cssY * bufferHeight) / cssHeight)));
+    const gl = this.renderer.getContext();
+    this.sampledPixel.fill(0);
+    gl.readPixels(px, bufferHeight - 1 - pyTop, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.sampledPixel);
+    const alpha = this.sampledPixel[3] / 255;
+    if (!(alpha >= 0.5)) return null;
+    return normalizeRgb(
+      this.sampledPixel[0] / alpha,
+      this.sampledPixel[1] / alpha,
+      this.sampledPixel[2] / alpha,
+    );
   }
 
   /**
@@ -1668,6 +1812,7 @@ export class StudioScene {
     this.analysisFinalMaterial.dispose();
     this.analysisPostScene.remove(this.analysisPostMesh);
     this.suppressedDithering.clear();
+    this.silhouetteMaterial.dispose();
     this.renderer.dispose();
   }
 }
