@@ -49,6 +49,7 @@ import {
 } from './drawingMode';
 import { SceneHistory, sceneValuesEqual } from './history';
 import { LightPanel, type LightOperationKind } from './light';
+import { AnalysisPanel, type AnalysisOperationKind } from './analysisPanel';
 import { nextAzimuth } from './lightAnimation';
 import { LIGHT_TYPE_LABELS, MODIFIER_LABELS } from './lightTypes';
 import {
@@ -120,9 +121,9 @@ const DRAWING_MODE_CANVAS_LABEL =
 
 const LIVE_UNDO = 'Изменение отменено';
 
-type OperationSource = LightOperationKind | 'canvas' | 'animation' | 'picker';
-/** Какая панель открыта сейчас: «Свет» или «Модель». Одновременно только одна. */
-type PanelKind = 'light' | 'model';
+type OperationSource = LightOperationKind | AnalysisOperationKind | 'canvas' | 'animation' | 'picker';
+/** Какая панель открыта сейчас: «Свет», «Модель» или «Анализ». Одновременно только одна. */
+type PanelKind = 'light' | 'model' | 'analysis';
 
 function byId<T extends Element>(id: string): T {
   const element = document.getElementById(id);
@@ -137,6 +138,7 @@ const hint = byId<HTMLElement>('hint');
 const topControls = byId<HTMLElement>('top-controls');
 const trigger = byId<HTMLButtonElement>('light-trigger');
 const modelTrigger = byId<HTMLButtonElement>('model-trigger');
+const analysisTrigger = byId<HTMLButtonElement>('analysis-trigger');
 const undoButton = byId<HTMLButtonElement>('undo');
 const drawingStart = byId<HTMLButtonElement>('drawing-start');
 const photoSave = byId<HTMLButtonElement>('photo-save');
@@ -147,6 +149,7 @@ const saveNotice = byId<HTMLElement>('save-notice');
 const liveStatus = byId<HTMLElement>('sr-status');
 const panel = byId<HTMLElement>('light-panel');
 const modelPanel = byId<HTMLElement>('model-panel');
+const analysisPanelElement = byId<HTMLElement>('analysis-panel');
 const modelDone = byId<HTMLButtonElement>('model-done');
 const modelCards = Array.from(modelPanel.querySelectorAll<HTMLButtonElement>('[data-subject]'));
 const modelThumbs = Array.from(modelPanel.querySelectorAll<HTMLImageElement>('img[data-thumb]'));
@@ -164,6 +167,15 @@ const photoRatioButtons = Array.from(photoFormat.querySelectorAll<HTMLButtonElem
 
 let normalCanvasLabel = canvas.getAttribute('aria-label') ?? '';
 
+/** Панель и кнопка-открыватель для каждого вида панели. */
+function panelElementFor(kind: PanelKind): HTMLElement {
+  return kind === 'model' ? modelPanel : kind === 'analysis' ? analysisPanelElement : panel;
+}
+
+function panelTriggerFor(kind: PanelKind): HTMLButtonElement {
+  return kind === 'model' ? modelTrigger : kind === 'analysis' ? analysisTrigger : trigger;
+}
+
 // Миниатюры моделей лежат в public/ui/models; путь учитывает base сборки.
 for (const image of modelThumbs) {
   const relative = image.dataset.thumb;
@@ -175,6 +187,7 @@ let state: SceneState = loadSceneState(storage);
 let scene: StudioScene | null = null;
 let lightPanel: LightPanel | null = null;
 let scenePanel: ScenePanel | null = null;
+let analysisPanel: AnalysisPanel | null = null;
 let gestures: SceneGesturesHandle | null = null;
 /** Какая лампа выбрана для настройки. Только интерфейс: не история и не localStorage. */
 let activeLamp: LampSlot = 'primary';
@@ -271,6 +284,7 @@ window.addEventListener('storage', (event) => {
   scene?.apply(state);
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
+  analysisPanel?.sync(state);
   syncSubjectUi();
   if (hadSurface !== (state.surface !== null)) refreshLayout();
   updateHint();
@@ -579,12 +593,19 @@ function renderUi(): void {
   trigger.setAttribute('aria-expanded', panelOpen && showTop && openedPanel === 'light' ? 'true' : 'false');
   modelTrigger.hidden = !showTrigger;
   modelTrigger.setAttribute('aria-expanded', panelOpen && showTop && openedPanel === 'model' ? 'true' : 'false');
+  analysisTrigger.hidden = !showTrigger;
+  analysisTrigger.setAttribute(
+    'aria-expanded',
+    panelOpen && showTop && openedPanel === 'analysis' ? 'true' : 'false',
+  );
 
   const showPanel = alive && ui.panel;
   const showLightPanel = showPanel && panelOpen && openedPanel === 'light';
   const showModelPanel = showPanel && panelOpen && openedPanel === 'model';
+  const showAnalysisPanel = showPanel && panelOpen && openedPanel === 'analysis';
   panel.hidden = !showLightPanel;
   modelPanel.hidden = !showModelPanel;
+  analysisPanelElement.hidden = !showAnalysisPanel;
   app.dataset.panel = showPanel && panelOpen ? 'open' : 'closed';
   app.dataset.panelKind = showPanel && panelOpen ? openedPanel : 'none';
 
@@ -747,6 +768,7 @@ function undoLast(): void {
   scene?.apply(state);
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
+  analysisPanel?.sync(state);
   syncSubjectUi();
   if (hadSurface !== (state.surface !== null)) refreshLayout();
   if (saveTimer !== null) {
@@ -976,6 +998,7 @@ function onPanelChange(next: SceneState, source: 'panel' | 'animation' = 'panel'
   scene?.apply(state);
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
+  analysisPanel?.sync(state);
   syncSubjectUi();
   if (envPresenceChanged) refreshLayout();
   scheduleSave();
@@ -1138,16 +1161,17 @@ function openPanel(kind: PanelKind): void {
   openPanelKind(kind);
 }
 
-/** Открывает одну из панелей («Свет» или «Модель»); второй панели в этот момент нет. */
+/** Открывает одну из панелей («Свет», «Модель» или «Анализ»); второй панели в этот момент нет. */
 function openPanelKind(kind: PanelKind): void {
   panelOpen = true;
   openedPanel = kind;
   renderUi();
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
+  analysisPanel?.sync(state);
   syncSubjectUi();
   // Передаём фокус самой панели (не сцене): кадр и свет при этом не меняются.
-  (kind === 'model' ? modelPanel : panel).focus({ preventScroll: true });
+  panelElementFor(kind).focus({ preventScroll: true });
 }
 
 function closePanel(returnFocus = true): void {
@@ -1160,7 +1184,7 @@ function closePanel(returnFocus = true): void {
   renderUi();
   if (ready && !fatalShown && !drawingMode.active) refreshLayout();
   if (returnFocus && ready && !fatalShown && !drawingMode.active) {
-    (closed === 'model' ? modelTrigger : trigger).focus({ preventScroll: true });
+    panelTriggerFor(closed).focus({ preventScroll: true });
   }
 }
 
@@ -1215,15 +1239,18 @@ function exitDrawingMode(): void {
   renderUi();
   lightPanel?.sync(state, activeLamp);
   scenePanel?.sync(state);
+  analysisPanel?.sync(state);
   refreshLayout();
-  if (panelOpen) (openedPanel === 'model' ? modelPanel : panel).focus({ preventScroll: true });
+  if (panelOpen) panelElementFor(openedPanel).focus({ preventScroll: true });
   else if (ready && !fatalShown) drawingStart.focus({ preventScroll: true });
   announce(
     !panelOpen
       ? 'Управление снова доступно.'
       : openedPanel === 'model'
         ? 'Управление снова доступно. Панель модели открыта.'
-        : 'Управление снова доступно. Панель света открыта.',
+        : openedPanel === 'analysis'
+          ? 'Управление снова доступно. Панель анализа открыта.'
+          : 'Управление снова доступно. Панель света открыта.',
   );
 }
 
@@ -1233,6 +1260,7 @@ function exitDrawingMode(): void {
 
 trigger.addEventListener('click', () => openPanel('light'));
 modelTrigger.addEventListener('click', () => openPanel('model'));
+analysisTrigger.addEventListener('click', () => openPanel('analysis'));
 modelDone.addEventListener('click', () => closePanel());
 undoButton.addEventListener('click', undoLast);
 for (const card of modelCards) {
@@ -1347,6 +1375,16 @@ function boot(): void {
   });
   scenePanel.sync(state);
   syncSubjectUi();
+
+  analysisPanel = new AnalysisPanel(analysisPanelElement, state, {
+    getState: () => state,
+    onChange: onPanelChange,
+    onAnnounce: announce,
+    onOperationStart: (kind) => beginContinuous(kind),
+    onOperationEnd: (kind) => endContinuous(kind),
+    onClose: () => closePanel(),
+  });
+  analysisPanel.sync(state);
 
   gestures = attachSceneGestures(canvas, {
     onRotate,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_ANALYSIS } from '../src/analysis';
 import {
   HISTORY_LIMIT,
   SceneHistory,
@@ -13,6 +14,11 @@ import {
   validateState,
   withAddedSecondLight,
   withAddedThirdLight,
+  withAnalysisMirror,
+  withAnalysisMode,
+  withAnalysisReset,
+  withAnalysisSquint,
+  withAnalysisThreshold,
   withAzimuth,
   withBackdrop,
   withBackdropColor,
@@ -120,9 +126,13 @@ describe('чистые помощники истории', () => {
     state = withLightType(state, 'third', 'bulb');
     state = withLightModifier(state, 'third', 'beauty');
     state = withLightIntensity(withLightColor(state, 'primary', 'warm'), 'primary', 120);
+    state = withAnalysisMirror(
+      withAnalysisSquint(withAnalysisThreshold(withAnalysisMode(state, 'tones5'), 63), 35),
+      true,
+    );
     const values = sceneValues(state);
     expect(values).toEqual({
-      version: 6,
+      version: 7,
       yaw: 12,
       pitch: 4,
       zoom: 1.3,
@@ -152,9 +162,11 @@ describe('чистые помощники истории', () => {
       subject: 'head_structure',
       backdrop: null,
       surface: null,
+      analysis: { mode: 'tones5', threshold: 63, squint: 35, mirrored: true },
     });
     expect('hasRotated' in values).toBe(false);
     expect(Object.keys(values).sort()).toEqual([
+      'analysis',
       'azimuth',
       'backdrop',
       'elevation',
@@ -229,7 +241,7 @@ describe('чистые помощники истории', () => {
     );
     const next = withSceneValues(current, sceneValues(wanted));
     expect(next).toEqual({ ...wanted, hasRotated: true });
-    expect(next.version).toBe(6);
+    expect(next.version).toBe(7);
     expect(next.hasRotated).toBe(true);
     expect(current.yaw).toBe(26); // исходный объект не изменён
     expect(current.primaryLight.color).toBe('white');
@@ -588,6 +600,64 @@ describe('SceneHistory: отмена', () => {
       id: 'curtain',
       color: '#e2d8c4',
     });
+  });
+
+  it('настройки анализа входят в снимок истории, сравниваются по значению и глубоко копируются', () => {
+    const a = withAnalysisMirror(
+      withAnalysisSquint(withAnalysisThreshold(withAnalysisMode(createDefaultState(), 'tones7'), 40), 25),
+      true,
+    );
+    const b = copySceneState(a);
+    expect(b).toEqual(a);
+    expect(b.analysis).not.toBe(a.analysis);
+    expect(sceneValuesEqual(a, b)).toBe(true);
+    b.analysis.threshold = 99;
+    b.analysis.mode = 'bw';
+    expect(a.analysis.threshold).toBe(40);
+    expect(a.analysis.mode).toBe('tones7');
+    const variants: SceneState[] = [
+      withAnalysisMode(a, 'tones9'),
+      withAnalysisThreshold(a, 41),
+      withAnalysisSquint(a, 26),
+      withAnalysisMirror(a, false),
+    ];
+    for (const variant of variants) expect(sceneValuesEqual(a, variant)).toBe(false);
+    expect('hasRotated' in sceneValues(a)).toBe(false);
+  });
+
+  it('изменение только анализа — ровно один шаг отмены; undo возвращает прежние режим, порог, прищур и зеркало', () => {
+    const history = new SceneHistory();
+    const start = createDefaultState();
+    const tones = withAnalysisMode(start, 'tones2');
+    const threshold = withAnalysisThreshold(tones, 72);
+    const squinted = withAnalysisSquint(threshold, 45);
+    const mirrored = withAnalysisMirror(squinted, true);
+    for (const [before, after] of [
+      [start, tones],
+      [tones, threshold],
+      [threshold, squinted],
+      [squinted, mirrored],
+    ] as const) {
+      expect(history.commit(before, after)).toBe(true);
+    }
+    expect(history.size).toBe(4);
+    let current = history.undo(mirrored)!;
+    expect(current.analysis).toEqual({ mode: 'tones2', threshold: 72, squint: 45, mirrored: false });
+    current = history.undo(current)!;
+    expect(current.analysis).toEqual({ mode: 'tones2', threshold: 72, squint: 0, mirrored: false });
+    current = history.undo(current)!;
+    expect(current.analysis).toEqual({ mode: 'tones2', threshold: 50, squint: 0, mirrored: false });
+    current = history.undo(current)!;
+    expect(current.analysis).toEqual({ mode: 'original', threshold: 50, squint: 0, mirrored: false });
+    expect(history.canUndo).toBe(false);
+    // Повторный выбор того же режима и «Сброс» без изменений не создают шаг.
+    expect(history.commit(start, withAnalysisMode(start, 'original'))).toBe(false);
+    expect(history.commit(start, withAnalysisReset(start))).toBe(false);
+    // Сброс с изменённых настроек — один шаг, возвращающий исходное изображение.
+    const reset = withAnalysisReset(mirrored);
+    expect(reset.analysis).toEqual(DEFAULT_ANALYSIS);
+    expect(history.commit(mirrored, reset)).toBe(true);
+    expect(history.undo(reset)!.analysis).toEqual(mirrored.analysis);
   });
 
   it('hasRotated не откатывается: подсказка первого поворота не возвращается после отмены', () => {

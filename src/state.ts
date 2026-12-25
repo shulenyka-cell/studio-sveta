@@ -1,7 +1,9 @@
 /**
  * Состояние сцены «Студии света» и его безопасное сохранение в localStorage.
  *
- * Версия 6 объединяет обе линии развития и содержит:
+ * Версия 7 добавляет настройки режима «Анализ» (`analysis`: режим, граница
+ * света и тени, прищур, зеркало). Версия 6 объединила обе линии развития и
+ * содержит:
  * — три независимых источника света: у каждой лампы есть включение, яркость,
  *   цвет (три пресета или произвольный `#rrggbb`), тип источника
  *   (`sun | bulb | spot`) и насадка (`none | octabox | softbox | beauty`);
@@ -55,9 +57,16 @@ import {
   type BackdropId,
   type SurfaceId,
 } from './environment';
+import {
+  DEFAULT_ANALYSIS,
+  analysisSettingsEqual,
+  readAnalysisSettings,
+  type AnalysisModeId,
+  type AnalysisSettings,
+} from './analysis';
 
 export const STORAGE_KEY = 'studio-sveta.scene.v1';
-export const STATE_VERSION = 6;
+export const STATE_VERSION = 7;
 
 export const LIMITS = {
   /** Наклон головы вокруг собственной оси X, градусы. */
@@ -214,6 +223,8 @@ export interface SceneState {
   surface: EnvironmentChoice<SurfaceId> | null;
   /** Был ли уже первый поворот головы (после него подсказка не возвращается). */
   hasRotated: boolean;
+  /** Режим «Анализ»: отображение, граница двух тонов, прищур и зеркало. */
+  analysis: AnalysisSettings;
 }
 
 /** Выбор фона или поверхности: идентификатор записи каталога и цвет `#rrggbb`. */
@@ -310,6 +321,7 @@ export function createDefaultState(): SceneState {
     backdrop: null,
     surface: null,
     hasRotated: false,
+    analysis: { ...DEFAULT_ANALYSIS },
   };
 }
 
@@ -387,6 +399,7 @@ function migrateVersion1(raw: Record<string, unknown>): SceneState | null {
     backdrop: null,
     surface: null,
     hasRotated: raw.hasRotated,
+    analysis: { ...DEFAULT_ANALYSIS },
   };
 }
 
@@ -415,6 +428,7 @@ function upcastLegacyState(
     thirdLight: null,
     backdrop: null,
     surface: null,
+    analysis: { ...DEFAULT_ANALYSIS },
   };
   if (version !== 4) upcast.subject = DEFAULT_SUBJECT;
   return validateState(upcast);
@@ -448,7 +462,13 @@ function migrateVersion4(raw: Record<string, unknown>): SceneState | null {
  */
 function upcastLightsV5(raw: Record<string, unknown>): SceneState | null {
   if (raw.version !== 5) return null;
-  return validateState({ ...raw, version: STATE_VERSION, backdrop: null, surface: null });
+  return validateState({
+    ...raw,
+    version: STATE_VERSION,
+    backdrop: null,
+    surface: null,
+    analysis: { ...DEFAULT_ANALYSIS },
+  });
 }
 
 /**
@@ -468,6 +488,7 @@ function upcastBackdropV5(raw: Record<string, unknown>): SceneState | null {
     primaryLight: isRecord(primary) ? { ...primary, type: 'sun', modifier: 'none' } : primary,
     secondLight: isRecord(second) ? { ...second, type: 'sun', modifier: 'none' } : second,
     thirdLight: null,
+    analysis: { ...DEFAULT_ANALYSIS },
   });
 }
 
@@ -486,6 +507,16 @@ function migrateVersion5(raw: Record<string, unknown>): SceneState | null {
   return null;
 }
 
+/**
+ * Снимок версии 6 (три лампы, модель, фон и поверхность) → версия 7:
+ * анализ не был доступен, поэтому дописываются его исходные настройки
+ * («Оригинал», граница 50, прищур 0, без зеркала).
+ */
+function migrateVersion6(raw: Record<string, unknown>): SceneState | null {
+  if (raw.version !== 6) return null;
+  return validateState({ ...raw, version: STATE_VERSION, analysis: { ...DEFAULT_ANALYSIS } });
+}
+
 /** Читает выбор фона/поверхности из снимка версии 6: только null или {id, color}. */
 function readEnvironmentChoice<Id extends string>(
   raw: unknown,
@@ -502,7 +533,7 @@ function readEnvironmentChoice<Id extends string>(
 }
 
 /**
- * Строгая проверка снимка текущей версии 6. Любое несоответствие (версия,
+ * Строгая проверка снимка текущей версии 7. Любое несоответствие (версия,
  * отсутствие обязательного ключа `thirdLight`, тип, NaN, бесконечность, выход
  * за диапазон, неизвестный id фона или поверхности, битый цвет) означает
  * «снимка нет» — вызывающий код возьмёт значения по умолчанию. Углы поворота и
@@ -553,6 +584,10 @@ export function validateState(raw: unknown): SceneState | null {
   if (backdrop === undefined) return null;
   const surface = readEnvironmentChoice(value.surface, isSurfaceId);
   if (surface === undefined) return null;
+  // Настройки анализа обязательны и проверяются все четыре поля: битый режим
+  // или диапазон означает «снимка нет», а не тихую подмену на оригинал.
+  const analysis = readAnalysisSettings(value.analysis);
+  if (analysis === null) return null;
   const zoomed = value.zoom > 1;
   return {
     version: STATE_VERSION,
@@ -570,6 +605,7 @@ export function validateState(raw: unknown): SceneState | null {
     backdrop,
     surface,
     hasRotated: value.hasRotated,
+    analysis,
   };
 }
 
@@ -585,6 +621,7 @@ export function parseSceneState(serialized: string | null): SceneState | null {
     if (version === 3) return migrateVersion3(parsed as Record<string, unknown>);
     if (version === 4) return migrateVersion4(parsed as Record<string, unknown>);
     if (version === 5) return migrateVersion5(parsed as Record<string, unknown>);
+    if (version === 6) return migrateVersion6(parsed as Record<string, unknown>);
     return validateState(parsed);
   } catch {
     return null;
@@ -823,4 +860,47 @@ export function withSurfaceColor(state: SceneState, color: string): SceneState {
   const normalized = normalizeHexColor(color);
   if (normalized === null || normalized === state.surface.color) return state;
   return { ...state, surface: { ...state.surface, color: normalized } };
+}
+
+/* ------------------------------------------------------------------ */
+/* Режим «Анализ»                                                      */
+/* ------------------------------------------------------------------ */
+
+/** Меняет режим отображения; неизвестный идентификатор и повтор игнорируются. */
+export function withAnalysisMode(state: SceneState, mode: AnalysisModeId): SceneState {
+  if (mode === state.analysis.mode) return state;
+  const next = readAnalysisSettings({ ...state.analysis, mode });
+  if (!next) return state;
+  return { ...state, analysis: next };
+}
+
+/** Меняет границу света и тени (0–100); выход за диапазон зажимается, NaN игнорируется. */
+export function withAnalysisThreshold(state: SceneState, threshold: number): SceneState {
+  if (!Number.isFinite(threshold)) return state;
+  const value = Math.min(100, Math.max(0, threshold));
+  if (value === state.analysis.threshold) return state;
+  return { ...state, analysis: { ...state.analysis, threshold: value } };
+}
+
+/** Меняет степень прищура (0–100); выход за диапазон зажимается, NaN игнорируется. */
+export function withAnalysisSquint(state: SceneState, squint: number): SceneState {
+  if (!Number.isFinite(squint)) return state;
+  const value = Math.min(100, Math.max(0, squint));
+  if (value === state.analysis.squint) return state;
+  return { ...state, analysis: { ...state.analysis, squint: value } };
+}
+
+/** Включает или выключает горизонтальное зеркало; не-булево значение игнорируется. */
+export function withAnalysisMirror(state: SceneState, mirrored: boolean): SceneState {
+  if (typeof mirrored !== 'boolean' || mirrored === state.analysis.mirrored) return state;
+  return { ...state, analysis: { ...state.analysis, mirrored } };
+}
+
+/**
+ * «Сбросить» возвращает исходное изображение: оригинал, граница 50,
+ * прищур 0, без зеркала. Если сбрасывать нечего, возвращается тот же объект.
+ */
+export function withAnalysisReset(state: SceneState): SceneState {
+  if (analysisSettingsEqual(state.analysis, DEFAULT_ANALYSIS)) return state;
+  return { ...state, analysis: { ...DEFAULT_ANALYSIS } };
 }

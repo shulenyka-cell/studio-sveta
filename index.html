@@ -74,6 +74,21 @@
             </svg>
             <span class="button-label">Для рисования</span>
           </button>
+
+          <button
+            id="analysis-trigger"
+            class="pill-button analysis-trigger"
+            type="button"
+            aria-controls="analysis-panel"
+            aria-expanded="false"
+            aria-label="Анализ — светотень и тональные отношения"
+          >
+            <svg class="button-icon analysis-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="8.4" />
+              <path class="analysis-icon-half" d="M12 3.6a8.4 8.4 0 0 1 0 16.8Z" />
+            </svg>
+            <span class="button-label">Анализ</span>
+          </button>
         </div>
 
         <div class="top-right">
@@ -853,6 +868,122 @@
                 </select>
               </label>
               <p id="light-character" class="light-character" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <aside
+        id="analysis-panel"
+        class="analysis-panel"
+        role="dialog"
+        aria-labelledby="analysis-title"
+        aria-modal="false"
+        tabindex="-1"
+        hidden
+      >
+        <header class="light-head analysis-head">
+          <div class="light-heading analysis-heading">
+            <span class="model-heading-mark" aria-hidden="true"></span>
+            <h2 id="analysis-title" class="light-title">Анализ</h2>
+          </div>
+          <button id="analysis-done" class="light-done" type="button">Готово</button>
+        </header>
+
+        <div class="analysis-body">
+          <section class="analysis-modes-wrap" aria-label="Режим отображения">
+            <div id="analysis-modes" class="analysis-modes" role="group" aria-label="Режим отображения">
+              <button class="scene-tab analysis-mode" type="button" data-analysis-mode="original" aria-pressed="true">
+                Оригинал
+              </button>
+              <button class="scene-tab analysis-mode" type="button" data-analysis-mode="bw" aria-pressed="false">
+                Ч/Б
+              </button>
+              <button class="scene-tab analysis-mode" type="button" data-analysis-mode="tones2" aria-pressed="false">
+                2 тона
+              </button>
+              <button class="scene-tab analysis-mode" type="button" data-analysis-mode="tones3" aria-pressed="false">
+                3 тона
+              </button>
+              <button class="scene-tab analysis-mode" type="button" data-analysis-mode="tones5" aria-pressed="false">
+                5 тонов
+              </button>
+              <button class="scene-tab analysis-mode" type="button" data-analysis-mode="tones7" aria-pressed="false">
+                7 тонов
+              </button>
+              <button class="scene-tab analysis-mode" type="button" data-analysis-mode="tones9" aria-pressed="false">
+                9 тонов
+              </button>
+            </div>
+          </section>
+
+          <div class="analysis-controls">
+            <div class="analysis-sliders">
+              <div class="height-col analysis-slider" data-analysis-control="threshold" hidden>
+                <div class="slider-head">
+                  <label class="height-label" for="analysis-threshold">Граница <span class="analysis-label-qualifier">света и тени</span></label>
+                  <output id="analysis-threshold-value" class="brightness-value" for="analysis-threshold">50%</output>
+                </div>
+                <input
+                  id="analysis-threshold"
+                  class="height-range analysis-range"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="50"
+                  aria-label="Граница света и тени"
+                  aria-valuetext="50%"
+                  autocomplete="off"
+                />
+                <div class="height-ends" aria-hidden="true">
+                  <span>Тень</span>
+                  <span>Свет</span>
+                </div>
+              </div>
+
+              <div class="height-col analysis-slider">
+                <div class="slider-head">
+                  <label class="height-label" for="analysis-squint">Прищур</label>
+                  <output id="analysis-squint-value" class="brightness-value" for="analysis-squint">0%</output>
+                </div>
+                <input
+                  id="analysis-squint"
+                  class="height-range analysis-range"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="0"
+                  aria-valuetext="0%"
+                  aria-describedby="analysis-squint-note"
+                  autocomplete="off"
+                />
+                <div class="height-ends" aria-hidden="true">
+                  <span>Ясно</span>
+                  <span>Сильно</span>
+                </div>
+              </div>
+            </div>
+            <p id="analysis-squint-note" class="sr-only">
+              Прищур размывает мелкие детали и помогает увидеть большие тональные массы.
+            </p>
+
+            <div class="analysis-actions" role="group" aria-label="Отражение и сброс">
+              <button id="analysis-mirror" class="analysis-action analysis-mirror" type="button" aria-pressed="false">
+                <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M12 3.5v17" stroke-dasharray="2.4 3" />
+                  <path d="M9.2 6.2 4 12l5.2 5.8V6.2ZM14.8 6.2 20 12l-5.2 5.8V6.2Z" />
+                </svg>
+                <span>Зеркало</span>
+              </button>
+              <button id="analysis-reset" class="analysis-action analysis-reset" type="button">
+                <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M4.5 5.5v5h5" />
+                  <path d="M5.2 10.2a7.6 7.6 0 1 1 1.4 6.4" />
+                </svg>
+                <span>Сбросить</span>
+              </button>
             </div>
           </div>
         </div>

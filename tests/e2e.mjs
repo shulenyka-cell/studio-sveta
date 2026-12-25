@@ -97,6 +97,21 @@
  * (меню «Поделиться» и запасные «Файлы») отдаёт PNG 2360×2360 с Давидом, а отмена
  * выбора черепа во время загрузки скрывает «Загружаем модель…», разблокирует
  * кнопки и оставляет Давида.
+ *
+ * Этап 22 (25.12.2026, раздел 22): режим «Анализ» — седьмая кнопка верхней
+ * строки (шестая в порядке Tab после «Для рисования»), панель с 7 режимами,
+ * границей света и тени (только «2 тона»), прищуром, зеркалом и сбросом.
+ * Пиксельные проверки PNG-кадров (desktop-профиль 820×1180, DPR 2): «Ч/Б» —
+ * R=G=B; «2 тона» — ровно 0/255 и включительная граница 50% (сверка с Ч/Б);
+ * N тонов — палитра k·255/(N−1) и все N ступеней на тёмном фоне; прищур —
+ * падение разброса яркости при сохранении альфы; зеркало — совпадение с
+ * перевёрнутым исходным; оригинал/сброс — 0 отличий пиксельно; история
+ * (один шаг на перетаскивание), сохранение/reload, миграция v6→v7,
+ * синхронизация вкладок, «В Фото» с активным анализом, iPad-касания и
+ * визуальная матрица 11 размеров × 4 режима (44 снимка stage22-analysis-*.png).
+ * Для точных пиксельных проверок у withSession появился desktop-профиль
+ * (без hasTouch/isMobile); анализатор дополнен analysisStats,
+ * analysisMirrorDiff, analysisBoundary, photoToneStats.
  */
 
 import { chromium } from 'playwright-core';
@@ -206,8 +221,10 @@ const PHONE_TINY_SIDE = { width: 568, height: 320 };
 const SOFT_CHECKS = process.env.E2E_SOFT === '1';
 const failedChecks = [];
 
+const DEFAULT_ANALYSIS = { mode: 'original', threshold: 50, squint: 0, mirrored: false };
+
 const DEFAULT_STATE = {
-  version: 6,
+  version: 7,
   yaw: 26,
   pitch: -3,
   zoom: 1,
@@ -222,6 +239,7 @@ const DEFAULT_STATE = {
   backdrop: null,
   surface: null,
   hasRotated: false,
+  analysis: DEFAULT_ANALYSIS,
 };
 
 /** Вторая лампа по умолчанию (как SECOND_LIGHT_DEFAULTS в src/state.ts). */
@@ -297,12 +315,12 @@ const SCENE_ONLY_CSS =
   // transition:none нужен, чтобы подсказка с transition по opacity скрылась мгновенно (без
   // полупрозрачного хвоста в кадре). animation при этом не трогаем: сброс animation перезапустил
   // бы panel-in после снятия стиля, и панель на мгновение стала бы невидимой для проверок.
-  ' .top-controls,.drawing-layer,.light-panel,.model-panel,.hint,.loading,.fatal,.toast,.save-notice,.save-fallback,.photo-format,.sr-only{opacity:0 !important;pointer-events:none !important;transition:none !important}' +
+  ' .top-controls,.drawing-layer,.light-panel,.model-panel,.analysis-panel,.hint,.loading,.fatal,.toast,.save-notice,.save-fallback,.photo-format,.sr-only{opacity:0 !important;pointer-events:none !important;transition:none !important}' +
   ' .save-fallback::backdrop,.photo-format::backdrop{display:none !important}';
 
 /** Тот же экран, но без кнопок, панелей, подсказок и сообщений: чистый фон + сцена. */
 const CLEAN_PAGE_CSS =
-  '.top-controls,.drawing-layer,.light-panel,.model-panel,.hint,.loading,.fatal,.toast,.save-notice,.save-fallback,.photo-format,.sr-only{opacity:0 !important;pointer-events:none !important;transition:none !important}' +
+  '.top-controls,.drawing-layer,.light-panel,.model-panel,.analysis-panel,.hint,.loading,.fatal,.toast,.save-notice,.save-fallback,.photo-format,.sr-only{opacity:0 !important;pointer-events:none !important;transition:none !important}' +
   ' .save-fallback::backdrop,.photo-format::backdrop{display:none !important}';
 
 const metrics = {
@@ -1058,6 +1076,166 @@ async function createAnalyzer() {
           profile: luma.map((v) => +v.toFixed(2)),
         };
       },
+
+      /**
+       * Режим «Анализ»: статистика прозрачного кадра сцены по непрозрачным
+       * пикселям (alpha === 255). hist — гистограмма округлённой яркости
+       * 0…255; chromaMax/colored — разброс RGB-каналов (0 у Ч/Б); sd — разброс
+       * яркости (падает при «прищуре»); semi — число полупрозрачных пикселей.
+       */
+      async analysisStats(b64) {
+        const img = await decode(b64);
+        const { width, height, data } = img;
+        const hist = new Array(256).fill(0);
+        let interior = 0;
+        let semi = 0;
+        let sum = 0;
+        let sum2 = 0;
+        let chromaMax = 0;
+        let colored = 0;
+        for (let p = 0; p < data.length; p += 4) {
+          const a = data[p + 3];
+          if (a !== 255) {
+            if (a > 0) semi += 1;
+            continue;
+          }
+          const r = data[p];
+          const g = data[p + 1];
+          const blue = data[p + 2];
+          const luma = 0.2126 * r + 0.7152 * g + 0.0722 * blue;
+          interior += 1;
+          sum += luma;
+          sum2 += luma * luma;
+          hist[Math.round(luma)] += 1;
+          const chroma = Math.max(Math.abs(r - g), Math.abs(g - blue), Math.abs(r - blue));
+          if (chroma > 0) colored += 1;
+          if (chroma > chromaMax) chromaMax = chroma;
+        }
+        const mean = interior ? sum / interior : 0;
+        return {
+          width,
+          height,
+          interior,
+          semi,
+          mean: +mean.toFixed(2),
+          sd: +Math.sqrt(Math.max(0, sum2 / interior - mean * mean)).toFixed(2),
+          chromaMax,
+          colored,
+          hist,
+        };
+      },
+
+      /**
+       * Сравнение двух кадров сцены, где B горизонтально отражён. interior —
+       * пиксели, непрозрачные в обоих кадрах; maxChannel/meanChannel/over8/
+       * over16 — разница RGB (у зеркала остаются дизеринг ±1–2 и редкие
+       * MSAA-края); changedFraction — доля изменившихся пикселей.
+       */
+      async analysisMirrorDiff(a64, b64) {
+        const A = await decode(a64);
+        const B = await decode(b64);
+        if (A.width !== B.width || A.height !== B.height) throw new Error('Размеры кадров различны');
+        const { width, height, data: da } = A;
+        const db = B.data;
+        let interior = 0;
+        let changed = 0;
+        let maxChannel = 0;
+        let sumChannel = 0;
+        let over8 = 0;
+        let over16 = 0;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const p = (y * width + x) * 4;
+            const q = (y * width + (width - 1 - x)) * 4;
+            if (da[p + 3] !== 255 || db[q + 3] !== 255) continue;
+            interior += 1;
+            let channel = 0;
+            for (let c = 0; c < 3; c += 1) channel = Math.max(channel, Math.abs(da[p + c] - db[q + c]));
+            sumChannel += channel;
+            if (channel > 0) changed += 1;
+            if (channel > maxChannel) maxChannel = channel;
+            if (channel > 8) over8 += 1;
+            if (channel > 16) over16 += 1;
+          }
+        }
+        return {
+          interior,
+          changed,
+          changedFraction: interior ? +(changed / interior).toFixed(4) : 0,
+          maxChannel,
+          meanChannel: interior ? +(sumChannel / interior).toFixed(3) : 0,
+          over8,
+          over16,
+        };
+      },
+
+      /**
+       * Граница «2 тонов» на 50%: для каждого непрозрачного пикселя белый
+       * ожидается там, где округлённая яркость кадра «Ч/Б» ≥ 128 (0.50196 ≥
+       * 0.5 границы 50%), чёрный — где ≤ 127. mismatch — число расхождений.
+       */
+      async analysisBoundary(bw64, tone64) {
+        const A = await decode(bw64);
+        const B = await decode(tone64);
+        if (A.width !== B.width || A.height !== B.height) throw new Error('Размеры кадров различны');
+        const { width, height, data: da } = A;
+        const db = B.data;
+        let mismatch = 0;
+        let bw127 = 0;
+        let bw128 = 0;
+        let white = 0;
+        let black = 0;
+        let interior = 0;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const p = (y * width + x) * 4;
+            if (da[p + 3] !== 255 || db[p + 3] !== 255) continue;
+            interior += 1;
+            const bwByte = Math.round(0.2126 * da[p] + 0.7152 * da[p + 1] + 0.0722 * da[p + 2]);
+            const toneLuma = 0.2126 * db[p] + 0.7152 * db[p + 1] + 0.0722 * db[p + 2];
+            if (bwByte === 127) bw127 += 1;
+            if (bwByte === 128) bw128 += 1;
+            if (toneLuma > 127.5) white += 1;
+            else black += 1;
+            if ((bwByte >= 128) !== toneLuma > 127.5) mismatch += 1;
+          }
+        }
+        return { interior, mismatch, bw127, bw128, white, black };
+      },
+
+      /**
+       * Снимок «В Фото» непрозрачен. Фон студии — холодный градиент (каналы
+       * различаются на 1–5), поэтому «серые» пиксели (hi === lo) — это модель
+       * после анализа: в «2 тонах» они только 0 или 255; mid — серые средние.
+       */
+      async photoToneStats(b64) {
+        const img = await decode(b64);
+        const { width, height, data } = img;
+        let nonOpaque = 0;
+        let pureBlack = 0;
+        let pureWhite = 0;
+        let mid = 0;
+        let colored = 0;
+        for (let p = 0; p < data.length; p += 4) {
+          if (data[p + 3] !== 255) {
+            nonOpaque += 1;
+            continue;
+          }
+          const r = data[p];
+          const g = data[p + 1];
+          const blue = data[p + 2];
+          const hi = Math.max(r, g, blue);
+          const lo = Math.min(r, g, blue);
+          if (hi !== lo) {
+            colored += 1;
+            continue;
+          }
+          if (hi <= 2) pureBlack += 1;
+          else if (lo >= 253) pureWhite += 1;
+          else mid += 1;
+        }
+        return { width, height, pixels: width * height, nonOpaque, pureBlack, pureWhite, mid, colored };
+      },
     };
   });
 }
@@ -1134,6 +1312,28 @@ async function sphereProfile(buffer, cssW, cssH, azDeg, elDeg) {
   );
 }
 
+async function analysisStats(buffer) {
+  return analyzer.evaluate((a) => window.__e2e.analysisStats(a), b64(buffer));
+}
+
+async function analysisMirrorDiff(a, b) {
+  return analyzer.evaluate(
+    ({ a: aa, b: bb }) => window.__e2e.analysisMirrorDiff(aa, bb),
+    { a: b64(a), b: b64(b) },
+  );
+}
+
+async function analysisBoundary(bwShot, toneShot) {
+  return analyzer.evaluate(
+    ({ a: aa, b: bb }) => window.__e2e.analysisBoundary(aa, bb),
+    { a: b64(bwShot), b: b64(toneShot) },
+  );
+}
+
+async function photoToneStats(buffer) {
+  return analyzer.evaluate((a) => window.__e2e.photoToneStats(a), b64(buffer));
+}
+
 /** Снимок страницы с фоном и сценой, но без какого-либо интерфейса. */
 async function cleanPageShot(page, name) {
   const handle = await page.addStyleTag({ content: CLEAN_PAGE_CSS });
@@ -1153,12 +1353,15 @@ async function cleanPageShot(page, name) {
 /* Браузер: сессии, снимки, состояние, жесты                           */
 /* ------------------------------------------------------------------ */
 
-async function withSession({ viewport, seed, breakStorage = false }, fn) {
+async function withSession({ viewport, seed, breakStorage = false, desktop = false }, fn) {
   const context = await browser.newContext({
     viewport,
     deviceScaleFactor: DPR,
-    hasTouch: true,
-    isMobile: true,
+    // desktop=true — профиль компьютера (точный пиксель 2× и MSAA): нужен для
+    // пиксельных проверок «Анализа», где сенсорное масштабирование 1.5→2
+    // размывает границы тонов. По умолчанию — сенсорный профиль, как раньше.
+    hasTouch: !desktop,
+    isMobile: !desktop,
     acceptDownloads: true,
   });
   const errors = [];
@@ -1204,6 +1407,22 @@ async function withSession({ viewport, seed, breakStorage = false }, fn) {
   try {
     await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
     await waitReady(page);
+    if (typeof seed === 'object' && seed !== null && seed.hasRotated === true) {
+      // Загруженный снимок уже с поворотом: подсказка первого запуска при
+      // загрузке уходит в is-hidden переходом 0.22 с. Под нагруженным
+      // SwiftShader переход может завершиться позже settle-паузы, поэтому
+      // ждём фактическую opacity < 0.05, а не только время.
+      await page
+        .waitForFunction(
+          () => {
+            const hint = document.getElementById('hint');
+            return hint !== null && Number(getComputedStyle(hint).opacity) < 0.05;
+          },
+          null,
+          { timeout: 4000 },
+        )
+        .catch(() => {});
+    }
     if (seed === undefined && !breakStorage) {
       // Первый запуск без сохранения: подсказка стартует со скрытого состояния (is-hidden)
       // и проявляется CSS-переходом 0.22 с после data-ready. На медленном SwiftShader-кадре
@@ -1327,6 +1546,17 @@ async function domInfo(page) {
     const app = q('#app');
     const trigger = q('#light-trigger');
     const modelTrigger = q('#model-trigger');
+    const analysisTrigger = q('#analysis-trigger');
+    const analysisPanel = q('#analysis-panel');
+    const analysisModes = [...document.querySelectorAll('#analysis-panel [data-analysis-mode]')];
+    const analysisThreshold = q('#analysis-threshold');
+    const analysisThresholdWrap = q('#analysis-panel [data-analysis-control="threshold"]');
+    const analysisThresholdValue = q('#analysis-threshold-value');
+    const analysisSquint = q('#analysis-squint');
+    const analysisSquintValue = q('#analysis-squint-value');
+    const analysisMirror = q('#analysis-mirror');
+    const analysisReset = q('#analysis-reset');
+    const analysisDone = q('#analysis-done');
     const modelPanel = q('#model-panel');
     const modelCards = [...document.querySelectorAll('#model-panel [data-subject]')];
     const hint = q('#hint');
@@ -1390,6 +1620,11 @@ async function domInfo(page) {
       '#undo .button-label',
       '#drawing-start',
       '#drawing-start .button-label',
+      '#analysis-trigger .button-label',
+      '#analysis-done',
+      '.analysis-mode',
+      '.analysis-slider .height-label',
+      '.analysis-action',
       '#photo-save',
       '#photo-save .button-label',
       '#model-trigger',
@@ -1453,7 +1688,7 @@ async function domInfo(page) {
         // Панель «Модель» с 14 карточками (этап 7) прокручивается по вертикали: карточки ниже
         // сгиба штатно доступны прокруткой, а не находятся «вне окна». Их доступность после
         // scrollIntoView проверяет раздел 15 (как и для текста 200%).
-        if (element.closest('#model-panel')) return false;
+        if (element.closest('#model-panel, #analysis-panel')) return false;
         const r = element.getBoundingClientRect();
         return r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5;
       })
@@ -1484,6 +1719,7 @@ async function domInfo(page) {
         }),
         undo: rect('#undo'),
         drawingStart: rect('#drawing-start'),
+        analysisTrigger: rect('#analysis-trigger'),
         topRight: rect('.top-right'),
         drawingReturn: rect('#drawing-return'),
         topControls: rect('#top-controls'),
@@ -1533,9 +1769,37 @@ async function domInfo(page) {
         lightTitle: rect('#light-title'),
         heightLabel: rect('.height-label'),
         orbitCaption: rect('.orbit-caption'),
+        analysisPanel: rect('#analysis-panel'),
+        analysisDone: rect('#analysis-done'),
+        analysisThreshold: rect('#analysis-threshold'),
+        analysisThresholdWrap: rect('#analysis-panel [data-analysis-control="threshold"]'),
+        analysisSquint: rect('#analysis-squint'),
+        analysisMirror: rect('#analysis-mirror'),
+        analysisReset: rect('#analysis-reset'),
+        analysisModes: analysisModes.map((button) => {
+          const r = button.getBoundingClientRect();
+          return {
+            mode: button.dataset.analysisMode,
+            x: +r.x.toFixed(2),
+            y: +r.y.toFixed(2),
+            width: +r.width.toFixed(2),
+            height: +r.height.toFixed(2),
+            top: +r.top.toFixed(2),
+            left: +r.left.toFixed(2),
+            right: +r.right.toFixed(2),
+            bottom: +r.bottom.toFixed(2),
+          };
+        }),
       },
       visible: {
         trigger: visible('#light-trigger'),
+        analysisTrigger: visible('#analysis-trigger'),
+        analysisPanel: visible('#analysis-panel'),
+        analysisDone: visible('#analysis-done'),
+        analysisThreshold: visible('#analysis-threshold'),
+        analysisSquint: visible('#analysis-squint'),
+        analysisMirror: visible('#analysis-mirror'),
+        analysisReset: visible('#analysis-reset'),
         photoSave: visible('#photo-save'),
         modelTrigger: visible('#model-trigger'),
         modelPanel: visible('#model-panel'),
@@ -1567,6 +1831,8 @@ async function domInfo(page) {
       },
       hidden: {
         trigger: trigger.hidden,
+        analysisTrigger: analysisTrigger.hidden,
+        analysisPanel: analysisPanel.hidden,
         photoSave: photoSave.hidden,
         modelTrigger: modelTrigger.hidden,
         modelPanel: modelPanel.hidden,
@@ -1748,6 +2014,37 @@ async function domInfo(page) {
         returnBg: returnStyle.backgroundColor,
         returnColor: returnStyle.color,
         returnIconStroke: returnIcon ? getComputedStyle(returnIcon).stroke : null,
+        analysisExpanded: analysisTrigger.getAttribute('aria-expanded'),
+        analysisControls: analysisTrigger.getAttribute('aria-controls'),
+        analysisTriggerText: analysisTrigger.innerText.trim().replace(/\s+/g, ' '),
+        analysisTriggerAriaLabel: analysisTrigger.getAttribute('aria-label'),
+        analysisTriggerLabelInside: labelInside(analysisTrigger, q('#analysis-trigger .button-label')),
+        analysisTriggerHasIcon: !!q('#analysis-trigger svg'),
+        analysisTitleText: q('#analysis-title').textContent.trim(),
+        analysisDoneText: analysisDone.textContent.trim(),
+        analysisPanelRole: analysisPanel.getAttribute('role'),
+        analysisPanelLabelledby: analysisPanel.getAttribute('aria-labelledby'),
+        analysisMode: analysisPanel.dataset.analysisMode,
+        analysisModePressed: analysisModes.map((button) => `${button.dataset.analysisMode}:${button.getAttribute('aria-pressed')}`).join('|'),
+        analysisModeLabels: analysisModes.map((button) => button.innerText.trim().replace(/\s+/g, ' ')),
+        analysisModesRole: q('#analysis-modes').getAttribute('role'),
+        analysisModesLabel: q('#analysis-modes').getAttribute('aria-label'),
+        thresholdLabel: q('label[for="analysis-threshold"]').textContent.trim(),
+        thresholdValue: analysisThreshold.value,
+        thresholdText: analysisThreshold.getAttribute('aria-valuetext'),
+        thresholdOutput: analysisThresholdValue.textContent.trim(),
+        thresholdFill: analysisThreshold.style.getPropertyValue('--fill'),
+        thresholdHidden: analysisThresholdWrap.hidden,
+        squintLabel: q('label[for="analysis-squint"]').textContent.trim(),
+        squintValue: analysisSquint.value,
+        squintText: analysisSquint.getAttribute('aria-valuetext'),
+        squintOutput: analysisSquintValue.textContent.trim(),
+        squintFill: analysisSquint.style.getPropertyValue('--fill'),
+        squintDescribedby: analysisSquint.getAttribute('aria-describedby'),
+        mirrorPressed: analysisMirror.getAttribute('aria-pressed'),
+        resetDataset: analysisPanel.dataset.analysisReset,
+        analysisMirrorText: analysisMirror.innerText.trim().replace(/\s+/g, ' '),
+        analysisResetText: analysisReset.innerText.trim().replace(/\s+/g, ' '),
         undoFontSize: undoStyle.fontSize,
         drawingFontSize: drawingStartStyle.fontSize,
         triggerFontSizeComputed: getComputedStyle(trigger).fontSize,
@@ -1786,6 +2083,13 @@ async function domInfo(page) {
         ch: modelPanel.clientHeight,
         w: modelPanel.scrollWidth,
         cw: modelPanel.clientWidth,
+      },
+      analysisScroll: {
+        h: analysisPanel.scrollHeight,
+        ch: analysisPanel.clientHeight,
+        w: analysisPanel.scrollWidth,
+        cw: analysisPanel.clientWidth,
+        top: analysisPanel.scrollTop,
       },
       css: {
         canvasTouchAction: canvasStyle.touchAction,
@@ -2308,7 +2612,7 @@ function overlapsSilhouette(rect, bbox) {
 function controlExclusions(infos, margin = 70) {
   const list = [];
   for (const info of infos) {
-    for (const key of ['undo', 'drawingStart', 'modelTrigger', 'photoSave', 'drawingReturn', 'trigger', 'hint', 'toast', 'saveNotice']) {
+    for (const key of ['undo', 'drawingStart', 'analysisTrigger', 'modelTrigger', 'photoSave', 'drawingReturn', 'trigger', 'analysisPanel', 'hint', 'toast', 'saveNotice']) {
       const r = info.rects[key];
       if (r && r.width > 0 && r.height > 0) {
         list.push([r.left - margin, r.top - margin, r.right + margin, r.bottom + margin]);
@@ -2350,8 +2654,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 75,
-    'в разметке ровно 75 элементов управления: пять верхних кнопок (включая «Сцену»), шапка панели («Готово»), три вкладки, 13 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета, три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет, два списка (тип света без «Естественного света» и насадка), схема, «Вернуться», две кнопки запасного окна, пять форматов снимка и «Отмена»; переключателя «Волосы» нет',
+    info.controlsCount === 88,
+    'в разметке ровно 88 элементов управления: шесть верхних кнопок (включая «Сцену» и «Анализ»), «Готово» панели света, три вкладки, 13 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета, три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет, два списка, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка, «Отмена», а также панель «Анализ»: «Готово», 7 режимов, 2 ползунка, «Зеркало» и «Сбросить»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -2451,16 +2755,34 @@ function checkClosedFresh(info, { rotated = false, canUndo = false } = {}) {
     'иконка «В Фото» использует точечный акцент #38BDF8',
     { stroke: photoIcon },
   );
-  const expectedFocusables = [...(canUndo ? ['undo'] : []), 'drawing-start', 'model-trigger', 'photo-save', 'light-trigger'];
+  const expectedFocusables = [...(canUndo ? ['undo'] : []), 'drawing-start', 'analysis-trigger', 'model-trigger', 'photo-save', 'light-trigger'];
   check(
     JSON.stringify(info.focusables) === JSON.stringify(expectedFocusables),
     `при закрытой панели с клавиатуры доступны ровно кнопки: ${expectedFocusables.join(', ')}`,
     { focusables: info.focusables },
   );
   check(
-    JSON.stringify(info.visibleControls) === JSON.stringify(['undo', 'drawing-start', 'model-trigger', 'photo-save', 'light-trigger']),
-    'на экране ровно пять кнопок управления: «Отменить», «Для рисования», «Сцена», «В Фото», «Свет»',
+    JSON.stringify(info.visibleControls) ===
+      JSON.stringify(['undo', 'drawing-start', 'analysis-trigger', 'model-trigger', 'photo-save', 'light-trigger']),
+    'на экране ровно шесть кнопок управления: «Отменить», «Для рисования», «Анализ», «Сцена», «В Фото», «Свет»',
     { visibleControls: info.visibleControls },
+  );
+  check(
+    info.visible.analysisTrigger === true &&
+      info.hidden.analysisTrigger === false &&
+      info.attrs.analysisTriggerText === 'Анализ' &&
+      typeof info.attrs.analysisTriggerAriaLabel === 'string' &&
+      info.attrs.analysisTriggerAriaLabel.includes('Анализ') &&
+      info.attrs.analysisTriggerHasIcon === true,
+    'кнопка «Анализ» видна, подписана и имеет SVG-иконку',
+    { text: info.attrs.analysisTriggerText, aria: info.attrs.analysisTriggerAriaLabel },
+  );
+  check(
+    info.attrs.analysisExpanded === 'false' &&
+      info.attrs.analysisControls === 'analysis-panel' &&
+      info.attrs.analysisTriggerLabelInside === true,
+    'у «Анализ» есть aria-controls/aria-expanded, подпись целиком внутри кнопки',
+    { expanded: info.attrs.analysisExpanded, controls: info.attrs.analysisControls },
   );
   check(
     info.visible.modelTrigger === true &&
@@ -2489,6 +2811,11 @@ function checkClosedFresh(info, { rotated = false, canUndo = false } = {}) {
   }
   check(
     !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+      !rectsOverlap(info.rects.analysisTrigger, info.rects.undo) &&
+      !rectsOverlap(info.rects.analysisTrigger, info.rects.drawingStart) &&
+      !rectsOverlap(info.rects.analysisTrigger, info.rects.modelTrigger) &&
+      !rectsOverlap(info.rects.analysisTrigger, info.rects.photoSave) &&
+      !rectsOverlap(info.rects.analysisTrigger, info.rects.trigger) &&
       !rectsOverlap(info.rects.undo, t) &&
       !rectsOverlap(info.rects.drawingStart, t) &&
       !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
@@ -2499,7 +2826,7 @@ function checkClosedFresh(info, { rotated = false, canUndo = false } = {}) {
       !rectsOverlap(mt, info.rects.photoSave) &&
       !rectsOverlap(mt, t),
     'верхние кнопки не перекрывают друг друга',
-    { undo: info.rects.undo, drawingStart: info.rects.drawingStart, modelTrigger: mt, photoSave: info.rects.photoSave, trigger: t },
+    { undo: info.rects.undo, drawingStart: info.rects.drawingStart, analysis: info.rects.analysisTrigger, modelTrigger: mt, photoSave: info.rects.photoSave, trigger: t },
   );
   check(
     !rectsOverlap(info.rects.topControls, info.rects.hint),
@@ -2837,6 +3164,7 @@ async function sectionPortraitFresh(shared) {
     check(
       !overlapsSilhouette(info.rects.undo, silhouette) &&
         !overlapsSilhouette(info.rects.drawingStart, silhouette) &&
+        !overlapsSilhouette(info.rects.analysisTrigger, silhouette) &&
         !overlapsSilhouette(info.rects.photoSave, silhouette) &&
         !overlapsSilhouette(info.rects.trigger, silhouette),
       'портрет: «Отменить», «Для рисования» и «Свет» не перекрывают голову',
@@ -2851,7 +3179,7 @@ async function sectionPortraitFresh(shared) {
     );
     const topGap =
       silhouette[1] -
-      Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom);
+      Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.analysisTrigger.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom);
     check(topGap >= 20, 'портрет: между верхними кнопками и макушкой остаётся воздух ≥ 20 px', { topGap: round(topGap) });
 
     serialize(section, {
@@ -2901,6 +3229,7 @@ async function sectionPortraitFresh(shared) {
       [panelRect.left - 130, panelRect.top - 130, panelRect.right + 130, panelRect.bottom + 130],
       [info.rects.trigger.left - 60, info.rects.trigger.top - 60, info.rects.trigger.right + 60, info.rects.trigger.bottom + 60],
       [info.rects.modelTrigger.left - 70, info.rects.modelTrigger.top - 70, info.rects.modelTrigger.right + 70, info.rects.modelTrigger.bottom + 70],
+      [info.rects.analysisTrigger.left - 70, info.rects.analysisTrigger.top - 70, info.rects.analysisTrigger.right + 70, info.rects.analysisTrigger.bottom + 70],
       [info.rects.photoSave.left - 70, info.rects.photoSave.top - 70, info.rects.photoSave.right + 70, info.rects.photoSave.bottom + 70],
       [open.rects.photoSave.left - 70, open.rects.photoSave.top - 70, open.rects.photoSave.right + 70, open.rects.photoSave.bottom + 70],
       [hintRect.left - 60, hintRect.top - 60, hintRect.right + 60, hintRect.bottom + 60],
@@ -3005,6 +3334,7 @@ async function sectionLandscapeFresh(shared) {
     check(
       !overlapsSilhouette(info.rects.undo, bbox) &&
         !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.analysisTrigger, bbox) &&
         !overlapsSilhouette(info.rects.photoSave, bbox) &&
         !overlapsSilhouette(info.rects.trigger, bbox),
       'альбом: «Отменить», «Для рисования» и «Свет» не перекрывают голову',
@@ -3054,6 +3384,7 @@ async function sectionLandscapeFresh(shared) {
       [panelRect.left - 130, panelRect.top - 130, panelRect.right + 130, panelRect.bottom + 130],
       [info.rects.trigger.left - 60, info.rects.trigger.top - 60, info.rects.trigger.right + 60, info.rects.trigger.bottom + 60],
       [info.rects.modelTrigger.left - 70, info.rects.modelTrigger.top - 70, info.rects.modelTrigger.right + 70, info.rects.modelTrigger.bottom + 70],
+      [info.rects.analysisTrigger.left - 70, info.rects.analysisTrigger.top - 70, info.rects.analysisTrigger.right + 70, info.rects.analysisTrigger.bottom + 70],
       [info.rects.photoSave.left - 70, info.rects.photoSave.top - 70, info.rects.photoSave.right + 70, info.rects.photoSave.bottom + 70],
       [open.rects.photoSave.left - 70, open.rects.photoSave.top - 70, open.rects.photoSave.right + 70, open.rects.photoSave.bottom + 70],
       [hint.left - 60, hint.top - 60, hint.right + 60, hint.bottom + 60],
@@ -3108,7 +3439,7 @@ async function sectionGestures(shared) {
     assertState(
       rotatedState,
       {
-        version: 6,
+        version: 7,
         yaw: expectedYaw,
         pitch: expectedPitch,
         zoom: 1,
@@ -3285,7 +3616,7 @@ async function sectionGestures(shared) {
     assertState(
       wheelState,
       {
-        version: 6,
+        version: 7,
         yaw: 26,
         pitch: -3,
         zoom: expectedWheelZoom,
@@ -3345,7 +3676,7 @@ async function sectionGestures(shared) {
 
 function frontState(light) {
   return {
-    version: 6,
+    version: 7,
     yaw: 0,
     pitch: 0,
     zoom: 1,
@@ -3358,6 +3689,9 @@ function frontState(light) {
     backdrop: null,
     surface: null,
     hasRotated: true,
+    // Версия 7 строго требует analysis; без него validateState отверг бы
+    // снимок и раздел 4 проверял бы сцену по умолчанию вместо анфасного света.
+    analysis: { ...DEFAULT_ANALYSIS },
     ...light,
   };
 }
@@ -4099,7 +4433,7 @@ async function sectionStorageRobustness(shared) {
     assertState(
       healed,
       {
-        version: 6,
+        version: 7,
         yaw: 26 + 70 * 0.32,
         pitch: -3,
         zoom: 1,
@@ -4139,7 +4473,7 @@ async function sectionStorageRobustness(shared) {
       assertState(
         healed,
         {
-          version: 6,
+          version: 7,
           yaw: 26 + 40 * 0.32,
           pitch: -3,
           zoom: 1,
@@ -4181,7 +4515,7 @@ async function sectionStorageRobustness(shared) {
       await page.locator('#light-add').tap();
       await page.waitForTimeout(360);
       const migrated = await readState(page);
-      check(migrated.version === 6 && migrated.secondLight !== null && migrated.thirdLight === null, 'после первого действия старый снимок сохраняется уже в версии 6 со второй лампой и thirdLight=null');
+      check(migrated.version === 7 && migrated.secondLight !== null && migrated.thirdLight === null, 'после первого действия старый снимок сохраняется уже в версии 6 со второй лампой и thirdLight=null');
       check(migrated.subject === 'head_structure' && !('hairVisible' in migrated), 'старый снимок версии 1 мигрирует в v6: модель — плоскостная обрубовка, полей волос нет');
       check(migrated.azimuth === 322 && migrated.elevation === 36 && stableJson(migrated.primaryLight) === stableJson(DEFAULT_STATE.primaryLight), 'при переводе старого снимка свет первой лампы не изменился (type=window, modifier=none)');
       serialize(section, { legacyV1: { sceneMatches: true, versionAfterAction: migrated.version, migratedSecond: migrated.secondLight } });
@@ -5034,7 +5368,7 @@ async function sectionDrawingMode(shared) {
     await page.waitForSelector('#app[data-mode="normal"]');
     await page.waitForTimeout(280);
     outInfo = await domInfo(page);
-    check(outInfo.visibleControls.join(',') === 'undo,drawing-start,model-trigger,photo-save,light-trigger', 'Escape возвращает верхние кнопки (без открытия панели)', { controls: outInfo.visibleControls });
+  check(outInfo.visibleControls.join(',') === 'undo,drawing-start,analysis-trigger,model-trigger,photo-save,light-trigger', 'Escape возвращает верхние кнопки (без открытия панели)', { controls: outInfo.visibleControls });
     check(outInfo.activeElement === 'drawing-start', 'после выхода по Escape фокус на «Для рисования»');
     check(outInfo.attrs.undoDisabled === false && outInfo.attrs.undoAriaDisabled === 'false', 'Escape-выход сохранил историю: «Отменить» доступна');
     check(outInfo.attrs.hintOpacity < 0.05, 'подсказка не вернулась (первый поворот уже был)');
@@ -5195,6 +5529,8 @@ async function sectionNarrow(shared) {
     );
     check(
       !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.undo) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.drawingStart) &&
         !rectsOverlap(info.rects.undo, info.rects.trigger) &&
         !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
         !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
@@ -5205,7 +5541,7 @@ async function sectionNarrow(shared) {
     );
     const topGap =
       bbox[1] -
-      Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom);
+      Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.analysisTrigger.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom);
     check(topGap >= 8, '540×900: между верхними кнопками и макушкой остаётся зазор', { topGap: round(topGap), bbox });
     check(info.rects.undo.right <= info.viewport.w - 8 && info.rects.drawingStart.right <= info.viewport.w - 8, '540×900: кнопки помещаются по ширине');
     check(!rectsOverlap(info.rects.hint, info.rects.undo) && !rectsOverlap(info.rects.hint, info.rects.drawingStart), '540×900: подсказка не перекрывает кнопки');
@@ -5229,6 +5565,7 @@ async function sectionNarrow(shared) {
     check(
       !rectsOverlap(open.rects.undo, panelRect) &&
         !rectsOverlap(open.rects.drawingStart, panelRect) &&
+        !rectsOverlap(open.rects.analysisTrigger, panelRect) &&
         !rectsOverlap(open.rects.photoSave, panelRect) &&
         !rectsOverlap(open.rects.trigger, panelRect),
       '540×900: кнопки не перекрывают открытую панель',
@@ -5392,8 +5729,12 @@ async function sectionTextScale(shared) {
     check(info.rects.undo.width > infoDefault.rects.undo.width * 1.25, 'портрет 200%: кнопка «Отменить» выросла вместе с текстом', { before: infoDefault.rects.undo.width, after: info.rects.undo.width });
     check(info.rects.drawingStart.width > infoDefault.rects.drawingStart.width * 1.25, 'портрет 200%: кнопка «Для рисования» выросла вместе с текстом', { before: infoDefault.rects.drawingStart.width, after: info.rects.drawingStart.width });
     check(info.overflowing.length === 0 && info.controlsOutOfViewport.length === 0, 'портрет 200%: подписи не обрезаны, кнопки внутри экрана', { overflowing: info.overflowing });
-    check(info.rects.drawingStart.top === info.rects.undo.top, 'портрет 200%: «Отменить» и «Для рисования» остаются в одной строке слева', { undo: info.rects.undo, drawingStart: info.rects.drawingStart, trigger: info.rects.trigger });
-    for (const [name, r] of [['undo', info.rects.undo], ['drawingStart', info.rects.drawingStart], ['trigger', info.rects.trigger]]) {
+    check(
+      info.rects.drawingStart.top === info.rects.undo.top && info.rects.analysisTrigger.top === info.rects.undo.top,
+      'портрет 200%: «Отменить», «Для рисования» и «Анализ» остаются в одной строке слева',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, analysis: info.rects.analysisTrigger },
+    );
+    for (const [name, r] of [['undo', info.rects.undo], ['drawingStart', info.rects.drawingStart], ['analysisTrigger', info.rects.analysisTrigger], ['trigger', info.rects.trigger]]) {
       check(r.height >= 44 && r.width >= 44, `портрет 200%: кнопка «${name}» остаётся крупной зоной ≥44×44`, r);
       check(r.right <= PORTRAIT.width - 8, `портрет 200%: кнопка «${name}» внутри правого края`, r);
     }
@@ -5401,6 +5742,9 @@ async function sectionTextScale(shared) {
       !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
         !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
         !rectsOverlap(info.rects.undo, info.rects.trigger) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.undo) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.trigger) &&
         !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
         !rectsOverlap(info.rects.photoSave, info.rects.drawingStart) &&
         !rectsOverlap(info.rects.photoSave, info.rects.trigger),
@@ -5431,8 +5775,9 @@ async function sectionTextScale(shared) {
       { diffPixels: cmpFrame.diffPixels, maxDiff: cmpFrame.maxDiff },
     );
     check(
-      !overlapsSilhouette(info.rects.undo, bbox) &&
+        !overlapsSilhouette(info.rects.undo, bbox) &&
         !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.analysisTrigger, bbox) &&
         !overlapsSilhouette(info.rects.photoSave, bbox) &&
         !overlapsSilhouette(info.rects.trigger, bbox),
       'портрет 200%: увеличенные кнопки не перекрывают голову',
@@ -5440,7 +5785,7 @@ async function sectionTextScale(shared) {
     );
     check(
       bbox[1] -
-        Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom) >=
+        Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.analysisTrigger.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom) >=
         12,
       'портрет 200%: между кнопками и макушкой остаётся зазор ≥ 12 px',
       { bbox, photo: info.rects.photoSave },
@@ -5465,6 +5810,7 @@ async function sectionTextScale(shared) {
     check(
       !rectsOverlap(open.rects.undo, p) &&
         !rectsOverlap(open.rects.drawingStart, p) &&
+        !rectsOverlap(open.rects.analysisTrigger, p) &&
         !rectsOverlap(open.rects.photoSave, p),
       'портрет 200%: кнопки не перекрывают открытую панель',
     );
@@ -5517,9 +5863,12 @@ async function sectionTextScale(shared) {
     check(info.overflowing.length === 0 && info.controlsOutOfViewport.length === 0, 'альбом 200%: подписи не обрезаны, кнопки внутри экрана', { overflowing: info.overflowing });
     check(
       info.rects.drawingStart.top === info.rects.undo.top &&
+        info.rects.analysisTrigger.top === info.rects.undo.top &&
         info.rects.photoSave.top === info.rects.trigger.top &&
         !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
         !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.undo) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.drawingStart) &&
         !rectsOverlap(info.rects.photoSave, info.rects.trigger) &&
         !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
         !rectsOverlap(info.rects.photoSave, info.rects.drawingStart),
@@ -5534,6 +5883,7 @@ async function sectionTextScale(shared) {
     check(
       !overlapsSilhouette(info.rects.undo, bbox) &&
         !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.analysisTrigger, bbox) &&
         !overlapsSilhouette(info.rects.photoSave, bbox) &&
         !overlapsSilhouette(info.rects.trigger, bbox),
       'альбом 200%: увеличенные кнопки не перекрывают голову',
@@ -5541,7 +5891,7 @@ async function sectionTextScale(shared) {
     );
     check(
       bbox[1] -
-        Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom) >=
+        Math.max(info.rects.undo.bottom, info.rects.drawingStart.bottom, info.rects.analysisTrigger.bottom, info.rects.photoSave.bottom, info.rects.trigger.bottom) >=
         12,
       'альбом 200%: между кнопками и макушкой остаётся зазор ≥ 12 px',
       { bbox, photo: info.rects.photoSave },
@@ -5561,6 +5911,7 @@ async function sectionTextScale(shared) {
     check(
       !rectsOverlap(open.rects.undo, p) &&
         !rectsOverlap(open.rects.drawingStart, p) &&
+        !rectsOverlap(open.rects.analysisTrigger, p) &&
         !rectsOverlap(open.rects.photoSave, p),
       'альбом 200%: кнопки не перекрывают открытую панель',
     );
@@ -5592,10 +5943,17 @@ async function sectionTextScale(shared) {
     checkShell(info, NARROW, 'bottom');
     checkClosedFresh(info, { rotated: false, canUndo: false });
     check(info.app.textScale === 'large' && info.app.narrow === 'true', 'узкое окно 200%: крупный текст в узкой раскладке распознан');
-    check(info.rects.drawingStart.top > info.rects.undo.top, 'узкое окно 200%: кнопка «Для рисования» переносится на вторую строку', { undo: info.rects.undo, drawingStart: info.rects.drawingStart });
+    check(
+      info.rects.drawingStart.top === info.rects.undo.top && info.rects.analysisTrigger.top > info.rects.undo.top,
+      'узкое окно 200%: «Отменить» и «Для рисования» в первой строке, «Анализ» переносится на вторую',
+      { undo: info.rects.undo, drawingStart: info.rects.drawingStart, analysis: info.rects.analysisTrigger },
+    );
     check(
       !rectsOverlap(info.rects.undo, info.rects.drawingStart) &&
         !rectsOverlap(info.rects.drawingStart, info.rects.trigger) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.undo) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.drawingStart) &&
+        !rectsOverlap(info.rects.analysisTrigger, info.rects.trigger) &&
         !rectsOverlap(info.rects.photoSave, info.rects.undo) &&
         !rectsOverlap(info.rects.photoSave, info.rects.drawingStart) &&
         !rectsOverlap(info.rects.photoSave, info.rects.trigger),
@@ -5608,6 +5966,7 @@ async function sectionTextScale(shared) {
     const controlsBottom = Math.max(
       info.rects.undo.bottom,
       info.rects.drawingStart.bottom,
+      info.rects.analysisTrigger.bottom,
       info.rects.photoSave.bottom,
       info.rects.trigger.bottom,
     );
@@ -5615,6 +5974,7 @@ async function sectionTextScale(shared) {
     check(
       !overlapsSilhouette(info.rects.undo, bbox) &&
         !overlapsSilhouette(info.rects.drawingStart, bbox) &&
+        !overlapsSilhouette(info.rects.analysisTrigger, bbox) &&
         !overlapsSilhouette(info.rects.photoSave, bbox) &&
         !overlapsSilhouette(info.rects.trigger, bbox),
       'узкое окно 200%: ни одна кнопка не перекрывает голову',
@@ -5638,6 +5998,7 @@ async function sectionTextScale(shared) {
     check(
       !rectsOverlap(open.rects.undo, p) &&
         !rectsOverlap(open.rects.drawingStart, p) &&
+        !rectsOverlap(open.rects.analysisTrigger, p) &&
         !rectsOverlap(open.rects.photoSave, p),
       'узкое окно 200%: кнопки не перекрывают открытую панель',
     );
@@ -7070,7 +7431,7 @@ async function sectionZoomPanFix() {
     assertState(
       zoomed,
       {
-        version: 6,
+        version: 7,
         yaw: 26,
         pitch: -3,
         zoom: 1.9,
@@ -7397,7 +7758,7 @@ async function sectionSecondLight() {
     assertState(
       state,
       {
-        version: 6,
+        version: 7,
         azimuth: 322,
         elevation: 36,
         primaryLight: { enabled: true, intensity: 100, color: 'warm' },
@@ -7423,7 +7784,7 @@ async function sectionSecondLight() {
     assertState(
       state,
       {
-        version: 6,
+        version: 7,
         yaw: 26,
         pitch: -3,
         zoom: 1,
@@ -7741,7 +8102,7 @@ async function sectionSecondLight() {
     await page.locator('#light-add').tap();
     await page.waitForTimeout(340);
     const addedState = await readStateAfterSave(page, 300);
-    assertState(addedState, { version: 6, primaryLight: DEFAULT_STATE.primaryLight, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, 'B: после добавления вторая лампа по умолчанию');
+    assertState(addedState, { version: 7, primaryLight: DEFAULT_STATE.primaryLight, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, 'B: после добавления вторая лампа по умолчанию');
     const twoDefaultScene = await sceneShot(page);
 
     // Отмена добавления: лампы снова одна, кадр — исходный.
@@ -8768,7 +9129,7 @@ async function sectionModelChoice(shared) {
       const storedBefore = await readState(page);
       await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
       const migrated = await readStateAfterSave(page, 380);
-      check(migrated.version === 6 && migrated.subject === 'head_structure' && migrated.thirdLight === null, 'после первого действия снимок v3 сохраняется как v6 с subject=head_structure и thirdLight=null', { version: migrated.version, subject: migrated.subject, thirdLight: migrated.thirdLight });
+      check(migrated.version === 7 && migrated.subject === 'head_structure' && migrated.thirdLight === null, 'после первого действия снимок v3 сохраняется как v6 с subject=head_structure и thirdLight=null', { version: migrated.version, subject: migrated.subject, thirdLight: migrated.thirdLight });
       check(!('hairVisible' in migrated), 'hairVisible из старого снимка отброшен');
       check(migrated.azimuth === 100 && migrated.elevation === 20, 'азимут и высота первой лампы сохранены', { azimuth: migrated.azimuth, elevation: migrated.elevation });
       const legacyLight = (lamp, withPosition) => ({
@@ -8788,7 +9149,7 @@ async function sectionModelChoice(shared) {
       await reloadScene(page);
       const reloaded = await domInfo(page);
       check(reloaded.attrs.canvasLabel === labelBefore, 'после reload мигрированный снимок v5 открывается с той же моделью');
-      check((await readState(page)).version === 6, 'после reload версия снимка остаётся 6');
+      check((await readState(page)).version === 7, 'после reload версия снимка остаётся 6');
       record(section, 'migrationV3', { from: JSON.parse(before).version, to: migrated.version, subject: migrated.subject, azimuth: migrated.azimuth, elevation: migrated.elevation, zoom: migrated.zoom });
     },
   );
@@ -8835,7 +9196,7 @@ async function sectionModelChoice(shared) {
     legacyAphroditeScene = await sceneShot(page, 'stage6-15-anatomy-legacy-aphrodite-scene.png');
     await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
     const saved = await readStateAfterSave(page, 380);
-    check(saved.version === 6 && saved.subject === 'female_anatomy', 'после первого действия снимок сохраняет актуальный subject=female_anatomy уже в версии 6', { version: saved.version, subject: saved.subject });
+    check(saved.version === 7 && saved.subject === 'female_anatomy', 'после первого действия снимок сохраняет актуальный subject=female_anatomy уже в версии 6', { version: saved.version, subject: saved.subject });
     check(saved.azimuth === 100 && saved.elevation === 20, 'азимут и высота первой лампы сохранены при aphrodite→female_anatomy', { azimuth: saved.azimuth, elevation: saved.elevation });
     const legacyView = (lamp, withPosition) => ({
       enabled: lamp.enabled,
@@ -8899,7 +9260,7 @@ async function sectionModelChoice(shared) {
     check(legacyIlyaImage.alpha.count > 40000 && legacyIlyaImage.interior.p95 - legacyIlyaImage.interior.p05 >= 40, '«Анатомия мужчины» из снимка с ilya отрисована: заметный силуэт и светотень', { alpha: legacyIlyaImage.alpha.count, interior: [legacyIlyaImage.interior.p05, legacyIlyaImage.interior.p95] });
     await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
     const saved = await readStateAfterSave(page, 380);
-    check(saved.version === 6 && saved.subject === 'male_anatomy', 'после первого действия снимок с ilya сохраняет актуальный subject=male_anatomy уже в версии 6', { version: saved.version, subject: saved.subject });
+    check(saved.version === 7 && saved.subject === 'male_anatomy', 'после первого действия снимок с ilya сохраняет актуальный subject=male_anatomy уже в версии 6', { version: saved.version, subject: saved.subject });
     check(saved.azimuth === 100 && saved.elevation === 20, 'азимут и высота первой лампы сохранены при ilya→male_anatomy', { azimuth: saved.azimuth, elevation: saved.elevation });
     const legacyIlyaView = (lamp, withPosition) => ({
       enabled: lamp.enabled,
@@ -8953,7 +9314,7 @@ async function sectionModelChoice(shared) {
     check(legacyHoudonImage.alpha.count > 100000 && legacyHoudonImage.interior.p95 - legacyHoudonImage.interior.p05 >= 40, 'новая обрубовка из старого снимка houdon отрисована: заметный силуэт и светотень', { alpha: legacyHoudonImage.alpha.count, interior: [legacyHoudonImage.interior.p05, legacyHoudonImage.interior.p95] });
     await touchDrag(page, { x: 410, y: 440 }, { x: 450, y: 440 }, { steps: 5, hold: 14 });
     const saved = await readStateAfterSave(page, 380);
-    check(saved.version === 6 && saved.subject === 'head_structure', 'после первого действия houdon сохраняется как head_structure в версии 6', { version: saved.version, subject: saved.subject });
+    check(saved.version === 7 && saved.subject === 'head_structure', 'после первого действия houdon сохраняется как head_structure в версии 6', { version: saved.version, subject: saved.subject });
     check(saved.azimuth === 322 && saved.elevation === 36 && stableJson(saved.primaryLight) === stableJson(DEFAULT_STATE.primaryLight), 'свет первой лампы сохранён при houdon→head_structure', { azimuth: saved.azimuth, elevation: saved.elevation, primaryLight: saved.primaryLight });
     check(saved.pitch === 5 && Math.abs(saved.yaw - 48) > 1 && saved.hasRotated === true, 'поза сохранена, жест поворота применён поверх неё (houdon→head_structure)', { yaw: saved.yaw, pitch: saved.pitch });
     await reloadScene(page);
@@ -9134,7 +9495,7 @@ async function sectionLightStudioV5() {
     await page.locator('#light-add').tap();
     await page.waitForTimeout(180);
     state = await readStateAfterSave(page, 360);
-    assertState(state, { version: 6, thirdLight: THIRD_LIGHT_DEFAULT }, 0.001, '17: второе нажатие добавляет третью лампу с настройками по умолчанию');
+    assertState(state, { version: 7, thirdLight: THIRD_LIGHT_DEFAULT }, 0.001, '17: второе нажатие добавляет третью лампу с настройками по умолчанию');
     check(state.secondLight !== null && state.secondLight.color === 'cool' && state.thirdLight.color === 'warm', '17: вторая лампа осталась нетронутой рядом с третьей');
     ui = await domInfo(page);
     check(ui.visible.lampTile3 === true && ui.hidden.lampTile3 === false && ui.hidden.lightAdd === true && ui.visible.lampTile2 === true, '17: видны все три плитки; «Добавить свет» скрыта — источников уже три');
@@ -9276,7 +9637,7 @@ async function sectionLightStudioV5() {
     await page.locator('#light-add').tap();
     await page.waitForTimeout(220);
     state = await readStateAfterSave(page, 360);
-    assertState(state, { version: 6, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, '17: «Добавить свет» без второй добавляет вторую лампу по умолчанию');
+    assertState(state, { version: 7, secondLight: SECOND_LIGHT_DEFAULT }, 0.001, '17: «Добавить свет» без второй добавляет вторую лампу по умолчанию');
     check(state.thirdLight !== null && state.thirdLight.type === 'bulb' && state.thirdLight.color === '#00aaff' && state.thirdLight.intensity === 50, '17: существующая третья лампа при добавлении второй не меняется');
     ui = await domInfo(page);
     check(ui.attrs.lampActive === 'second' && ui.activeElement === 'lamp-select-2' && ui.hidden.lightAdd === true && ui.visible.lampTile3 === true, '17: добавленная вторая выбрана, фокус на ней, источников снова три');
@@ -9898,11 +10259,12 @@ async function sectionBackdropSurface() {
 /* 19. Телефоны: 390×844, 844×390, 360×800, 320×568 и 568×320 (200%)    */
 /* ------------------------------------------------------------------ */
 
-/** Пять верхних кнопок с именами для сообщений. */
+/** Шесть верхних кнопок с именами для сообщений. */
 function phoneTopButtons(info) {
   return [
     ['Отменить', info.rects.undo],
     ['Для рисования', info.rects.drawingStart],
+    ['Анализ', info.rects.analysisTrigger],
     ['Сцена', info.rects.modelTrigger],
     ['В Фото', info.rects.photoSave],
     ['Свет', info.rects.trigger],
@@ -10449,7 +10811,7 @@ async function sectionPhones() {
       'телефон 360×800, текст 200%: все видимые элементы управления целиком внутри окна',
       info.controlsOutOfViewport,
     );
-    const { buttons, rows } = checkPhoneTopButtons(info, PHONE_SMALL, 'телефон 360×800, текст 200%', 4);
+    const { buttons, rows } = checkPhoneTopButtons(info, PHONE_SMALL, 'телефон 360×800, текст 200%', 5);
     const closedShot = await fullShot(page, 'stage19-360x800-200-closed.png');
     const closedStats = await opaqueStats(closedShot);
     check(
@@ -10746,7 +11108,9 @@ async function sectionPhones() {
       );
 
       const initialTabs = await page.evaluate(() =>
-        [...document.querySelectorAll('.scene-tab')].map((tab) => ({
+        // Только вкладки панели «Сцена»: кнопки режимов «Анализа» используют
+        // тот же класс .scene-tab для оформления, но не являются вкладками.
+        [...document.querySelectorAll('.scene-tabs .scene-tab')].map((tab) => ({
           id: tab.id,
           selected: tab.getAttribute('aria-selected'),
           paneHidden: document.getElementById(tab.getAttribute('aria-controls')).hidden,
@@ -10807,7 +11171,7 @@ async function sectionPhones() {
         await page.waitForTimeout(140);
         const switched = await page.evaluate(
           ({ id, pid }) => {
-            const tabs = [...document.querySelectorAll('.scene-tab')];
+            const tabs = [...document.querySelectorAll('.scene-tabs .scene-tab')];
             return {
               selected: document.getElementById(id).getAttribute('aria-selected'),
               active: tabs.filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.id),
@@ -11755,6 +12119,1470 @@ async function sectionTabSync() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 22. Режим «Анализ» (этап 22)                                         */
+/* ------------------------------------------------------------------ */
+
+const ANALYSIS_SECTION = '22. Режим «Анализ»: 7 отображений, граница, прищур, зеркало';
+const ANALYSIS_MODE_IDS = ['original', 'bw', 'tones2', 'tones3', 'tones5', 'tones7', 'tones9'];
+const ANALYSIS_MODE_TEXT = {
+  original: 'Оригинал',
+  bw: 'Ч/Б',
+  tones2: '2 тона',
+  tones3: '3 тона',
+  tones5: '5 тонов',
+  tones7: '7 тонов',
+  tones9: '9 тонов',
+};
+const ANALYSIS_TONE_COUNTS = { tones2: 2, tones3: 3, tones5: 5, tones7: 7, tones9: 9 };
+
+/** Снимок для сеанса «Анализа»: та же сцена, что DEFAULT_STATE, плюс настройки. */
+function analysisSeed(analysis = {}, extra = {}) {
+  return {
+    ...DEFAULT_STATE,
+    hasRotated: true,
+    ...extra,
+    analysis: { ...DEFAULT_ANALYSIS, ...analysis },
+  };
+}
+
+/** N равносторонних ступеней от чёрного к белому — как k·255/(N−1). */
+function tonePalette(count) {
+  return Array.from({ length: count }, (_, index) => (index * 255) / (count - 1));
+}
+
+/**
+ * Сводит гистограмму яркости (0…255) к палитре из N ступеней: near — сколько
+ * пикселей лежит в пределах ±1 от ступени (127/128 — округление 127.5),
+ * stray — вне палитры, tonesPresent — сколько ступеней реально присутствуют
+ * (не меньше 100 пикселей).
+ */
+function tonePaletteStats(hist, count) {
+  const palette = tonePalette(count);
+  let total = 0;
+  let near = 0;
+  let stray = 0;
+  const toneCounts = new Array(count).fill(0);
+  for (let luma = 0; luma < hist.length; luma += 1) {
+    const pixels = hist[luma];
+    if (!pixels) continue;
+    total += pixels;
+    let best = -1;
+    let bestDistance = Infinity;
+    for (let index = 0; index < palette.length; index += 1) {
+      const distance = Math.abs(luma - palette[index]);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = index;
+      }
+    }
+    if (bestDistance <= 1) {
+      near += pixels;
+      toneCounts[best] += pixels;
+    } else {
+      stray += pixels;
+    }
+  }
+  return {
+    palette: palette.map((value) => +value.toFixed(2)),
+    total,
+    near,
+    stray,
+    nearFraction: total ? +(near / total).toFixed(4) : 0,
+    tonesPresent: toneCounts.filter((value) => value >= 100).length,
+    toneCounts,
+  };
+}
+
+function histogramDistinct(hist, minPixels = 1) {
+  return hist.filter((value) => value >= minPixels).length;
+}
+
+/** Состояние панели «Анализ» и её элементов (для проверок UI и раскладок). */
+async function analysisInfo(page) {
+  return page.evaluate(() => {
+    const q = (selector) => document.querySelector(selector);
+    const app = q('#app');
+    const panel = q('#analysis-panel');
+    const visible = (element) => {
+      if (!element) return false;
+      const r = element.getBoundingClientRect();
+      const st = getComputedStyle(element);
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        st.display !== 'none' &&
+        st.visibility !== 'hidden' &&
+        Number(st.opacity) > 0.05 &&
+        !element.closest('[hidden]')
+      );
+    };
+    const rect = (element) => {
+      if (!element) return null;
+      const r = element.getBoundingClientRect();
+      return {
+        x: +r.x.toFixed(2),
+        y: +r.y.toFixed(2),
+        width: +r.width.toFixed(2),
+        height: +r.height.toFixed(2),
+        left: +r.left.toFixed(2),
+        right: +r.right.toFixed(2),
+        top: +r.top.toFixed(2),
+        bottom: +r.bottom.toFixed(2),
+      };
+    };
+    const fits = (element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const tr = range.getBoundingClientRect();
+      const br = element.getBoundingClientRect();
+      return (
+        tr.width > 0 &&
+        tr.height > 0 &&
+        tr.left >= br.left - 0.6 &&
+        tr.right <= br.right + 0.6 &&
+        tr.top >= br.top - 0.6 &&
+        tr.bottom <= br.bottom + 0.6
+      );
+    };
+    const trigger = q('#analysis-trigger');
+    const threshold = q('#analysis-threshold');
+    const squint = q('#analysis-squint');
+    const thresholdWrap = panel.querySelector('[data-analysis-control="threshold"]');
+    const modeButtons = [...panel.querySelectorAll('[data-analysis-mode]')].map((button) => ({
+      id: button.dataset.analysisMode,
+      text: button.innerText.trim(),
+      pressed: button.getAttribute('aria-pressed'),
+      active: button.classList.contains('is-active'),
+      visible: visible(button),
+      rect: rect(button),
+      labelFits: fits(button),
+      overflow: button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1,
+    }));
+    const buttonInfo = (selector) => {
+      const button = q(selector);
+      return {
+        text: button.innerText.trim().replace(/\s+/g, ' '),
+        visible: visible(button),
+        rect: rect(button),
+        labelFits: fits(button),
+        overflow: button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1,
+      };
+    };
+    const mirrorButton = buttonInfo('#analysis-mirror');
+    mirrorButton.pressed = q('#analysis-mirror').getAttribute('aria-pressed');
+    return {
+      app: {
+        ready: app.dataset.ready,
+        panel: app.dataset.panel,
+        panelKind: app.dataset.panelKind,
+        canUndo: app.dataset.canUndo,
+        layout: app.dataset.layout,
+        phone: app.dataset.phone,
+        textScale: app.dataset.textScale,
+        mode: app.dataset.mode,
+      },
+      trigger: {
+        hidden: trigger.hidden,
+        expanded: trigger.getAttribute('aria-expanded'),
+        controls: trigger.getAttribute('aria-controls'),
+        label: trigger.getAttribute('aria-label'),
+        text: trigger.innerText.trim(),
+        visible: visible(trigger),
+        rect: rect(trigger),
+      },
+      panel: {
+        hidden: panel.hidden,
+        role: panel.getAttribute('role'),
+        modal: panel.getAttribute('aria-modal'),
+        labelledby: panel.getAttribute('aria-labelledby'),
+        label: q(`#${panel.getAttribute('aria-labelledby')}`)?.textContent.trim() ?? null,
+        title: q('#analysis-title')?.textContent.trim() ?? null,
+        visible: visible(panel),
+        rect: rect(panel),
+        scrollH: panel.scrollHeight,
+        clientH: panel.clientHeight,
+        scrollW: panel.scrollWidth,
+        clientW: panel.clientWidth,
+        overflowY: panel.scrollHeight > panel.clientHeight + 1,
+        overflowX: panel.scrollWidth > panel.clientWidth + 1,
+        inViewport:
+          rect(panel).left >= -0.5 &&
+          rect(panel).top >= -0.5 &&
+          rect(panel).right <= innerWidth + 0.5 &&
+          rect(panel).bottom <= innerHeight + 0.5,
+        analysisMode: panel.dataset.analysisMode,
+        resetState: panel.dataset.analysisReset,
+      },
+      modes: modeButtons,
+      modesStrip: (() => {
+        const strip = q('#analysis-modes');
+        return {
+          role: strip.getAttribute('role'),
+          label: strip.getAttribute('aria-label'),
+          scrollW: strip.scrollWidth,
+          clientW: strip.clientWidth,
+          scrollable: strip.scrollWidth > strip.clientWidth + 1,
+          overflowX: getComputedStyle(strip).overflowX,
+        };
+      })(),
+      threshold: {
+        wrapHidden: thresholdWrap.hidden,
+        wrapVisible: visible(thresholdWrap),
+        visible: visible(threshold),
+        value: threshold.value,
+        valueText: threshold.getAttribute('aria-valuetext'),
+        valueOutput: q('#analysis-threshold-value').textContent.trim(),
+        label: q('label[for="analysis-threshold"]').innerText.replace(/\s+/g, ' ').trim(),
+        ariaLabel: threshold.getAttribute('aria-label'),
+        min: threshold.min,
+        max: threshold.max,
+        step: threshold.step,
+        rect: rect(threshold),
+      },
+      squint: {
+        visible: visible(squint),
+        value: squint.value,
+        valueText: squint.getAttribute('aria-valuetext'),
+        valueOutput: q('#analysis-squint-value').textContent.trim(),
+        label: q('label[for="analysis-squint"]').innerText.replace(/\s+/g, ' ').trim(),
+        min: squint.min,
+        max: squint.max,
+        step: squint.step,
+        rect: rect(squint),
+      },
+      mirror: mirrorButton,
+      reset: buttonInfo('#analysis-reset'),
+      done: buttonInfo('#analysis-done'),
+      focus: document.activeElement
+        ? document.activeElement.id ||
+          (document.activeElement.dataset && document.activeElement.dataset.analysisMode
+            ? `mode:${document.activeElement.dataset.analysisMode}`
+            : document.activeElement.tagName)
+        : null,
+      live: q('#sr-status').textContent.trim(),
+    };
+  });
+}
+
+async function analysisOpen(page, { tap = false } = {}) {
+  if (tap) await page.locator('#analysis-trigger').tap();
+  else await page.locator('#analysis-trigger').click();
+  await page.waitForFunction(
+    () => {
+      const app = document.getElementById('app');
+      return app.dataset.panelKind === 'analysis' && app.dataset.panel === 'open';
+    },
+    null,
+    { timeout: 5000 },
+  );
+  // Анимация panel-in (0.18 с) стартует с opacity:0 и сдвига до 8 px; при
+  // загруженном headless-браузере кадры анимации могут прийти позже таймера.
+  // Ждём фактическую непрозрачность, а не время.
+  await page.waitForFunction(
+    () => {
+      const target = document.getElementById('analysis-panel');
+      return target !== null && Number(getComputedStyle(target).opacity) > 0.95;
+    },
+    null,
+    { timeout: 5000 },
+  );
+  await page.waitForTimeout(320);
+}
+
+async function analysisChoose(page, mode, { tap = false } = {}) {
+  const locator = page.locator(`[data-analysis-mode="${mode}"]`);
+  if (tap) await locator.tap();
+  else await locator.click();
+  await page.waitForTimeout(380);
+}
+
+/** Программно ставит значение ползунка (input + change) — без жеста истории. */
+async function analysisRange(page, id, value) {
+  await page.evaluate(
+    ({ id: target, value: next }) => {
+      const input = document.getElementById(target);
+      input.value = String(next);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    },
+    { id, value },
+  );
+  await page.waitForTimeout(320);
+}
+
+/** Перетаскивание ползунка мышью (desktop) или пальцем (touch, через CDP). */
+async function analysisDragSlider(page, selector, fromFraction, toFraction, { touch = false, steps = 14 } = {}) {
+  const box = await page.locator(selector).boundingBox();
+  if (!box) throw new Error(`Не найден ползунок ${selector}`);
+  const y = box.y + box.height / 2;
+  const x0 = box.x + box.width * fromFraction;
+  const x1 = box.x + box.width * toFraction;
+  if (touch) {
+    await touchDrag(page, { x: x0, y }, { x: x1, y }, { steps });
+  } else {
+    await page.mouse.move(x0, y);
+    await page.mouse.down();
+    for (let i = 1; i <= steps; i += 1) {
+      await page.mouse.move(x0 + ((x1 - x0) * i) / steps, y);
+      await page.waitForTimeout(12);
+    }
+    await page.mouse.up();
+  }
+  await page.waitForTimeout(360);
+}
+
+/** Куда ведёт Tab из панели: id элемента или mode:<режим> у кнопок без id. */
+async function analysisTabOrder(page, count) {
+  const order = [];
+  for (let i = 0; i < count; i += 1) {
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(25);
+    order.push(
+      await page.evaluate(() => {
+        const active = document.activeElement;
+        if (!active) return '';
+        return (
+          active.id ||
+          (active.dataset && active.dataset.analysisMode
+            ? `mode:${active.dataset.analysisMode}`
+            : active.tagName)
+        );
+      }),
+    );
+  }
+  return order;
+}
+
+/** Цвета подписей панели для проверки контраста на тёмном фоне (25, 28, 33). */
+async function analysisColors(page) {
+  return page.evaluate(() => {
+    const selectors = [
+      ['#analysis-title', 'заголовок «Анализ»'],
+      ['.analysis-mode[aria-pressed="false"]', 'невыбранный режим'],
+      ['.analysis-mode[aria-pressed="true"]', 'выбранный режим'],
+      ['.analysis-slider .height-label', 'подпись ползунка'],
+      ['.analysis-slider .height-ends', 'подписи концов ползунка'],
+      ['.analysis-actions .analysis-action span', 'подпись кнопки действия'],
+    ];
+    const out = [];
+    for (const [selector, name] of selectors) {
+      const element = [...document.querySelectorAll(selector)].find(
+        (candidate) =>
+          candidate.getClientRects().length > 0 &&
+          Number(getComputedStyle(candidate).opacity) > 0.5 &&
+          candidate.offsetParent !== null,
+      );
+      if (!element) continue;
+      out.push({ name, color: getComputedStyle(element).color, bg: 'rgb(25, 28, 33)' });
+    }
+    return out;
+  });
+}
+
+/** Экспорт «В Фото» 1:1 в профиле компьютера (клик, а не tap) + чтение файла. */
+async function analysisExportPhoto(page, tag, expectedCalls) {
+  await page.locator('#photo-save').click();
+  await page.waitForFunction(() => document.querySelector('#photo-format').open, null, { timeout: 5000 });
+  await page.waitForTimeout(90);
+  await page.locator('#photo-ratio-1-1').click();
+  await page.waitForFunction(
+    (n) => window.__shareCalls && window.__shareCalls.length >= n,
+    expectedCalls,
+    { timeout: 20000 },
+  );
+  await page.waitForTimeout(90);
+  const exported = await readSharedFile(page, expectedCalls - 1);
+  const name = `stage22-analysis-photo-${tag}.png`;
+  fs.writeFileSync(path.join(OUT, name), exported.buffer);
+  metrics.artifacts[name] = exported.buffer.length;
+  return exported;
+}
+
+async function sectionAnalysis() {
+  const section = ANALYSIS_SECTION;
+
+  /* --- A. Компьютер (плотность 2×, MSAA): пиксельная семантика всех режимов --- */
+  await withSession({ viewport: PORTRAIT, seed: analysisSeed(), desktop: true }, async ({ page }) => {
+    const base = await sceneShot(page, 'stage22-analysis-scene-base.png');
+    const baseStats = await analysisStats(base);
+    check(
+      baseStats.interior > 200000 && baseStats.colored === baseStats.interior && baseStats.chromaMax >= 8,
+      '22A: исходный кадр — цветная сцена с большим непрозрачным ядром',
+      { interior: baseStats.interior, colored: baseStats.colored, chromaMax: baseStats.chromaMax },
+    );
+    const closed = await analysisInfo(page);
+    check(
+      closed.panel.hidden &&
+        !closed.panel.visible &&
+        closed.trigger.expanded === 'false' &&
+        closed.trigger.controls === 'analysis-panel' &&
+        closed.trigger.visible &&
+        closed.trigger.label.includes('Анализ'),
+      '22A: до нажатия панель «Анализ» скрыта; кнопка видна, подписана, aria-controls="analysis-panel", aria-expanded="false"',
+      { trigger: closed.trigger, panel: closed.panel.hidden },
+    );
+    check(
+      closed.panel.role === 'dialog' &&
+        closed.panel.modal === 'false' &&
+        closed.panel.labelledby === 'analysis-title' &&
+        closed.panel.label === 'Анализ',
+      '22A: панель — dialog с aria-labelledby="analysis-title" («Анализ») и aria-modal="false"',
+      { role: closed.panel.role, modal: closed.panel.modal, label: closed.panel.label },
+    );
+
+    await analysisOpen(page);
+    const opened = await analysisInfo(page);
+    check(
+      opened.app.panel === 'open' &&
+        opened.app.panelKind === 'analysis' &&
+        opened.panel.visible &&
+        !opened.panel.hidden &&
+        opened.trigger.expanded === 'true',
+      '22A: нажатие «Анализ» открывает панель: data-panel="open", data-panel-kind="analysis", aria-expanded="true"',
+      { app: opened.app, expanded: opened.trigger.expanded },
+    );
+    check(opened.focus === 'analysis-panel', '22A: фокус перенесён на панель «Анализ»', { focus: opened.focus });
+    check(
+      opened.modes.length === 7 &&
+        opened.modes.map((mode) => mode.id).join(',') === ANALYSIS_MODE_IDS.join(',') &&
+        opened.modes.every((mode, index) => mode.text === ANALYSIS_MODE_TEXT[ANALYSIS_MODE_IDS[index]] && mode.visible && mode.labelFits && !mode.overflow),
+      '22A: в панели ровно 7 режимов в порядке Оригинал, Ч/Б, 2/3/5/7/9 тонов; подписи целы',
+      { modes: opened.modes.map((mode) => ({ id: mode.id, text: mode.text, fits: mode.labelFits })) },
+    );
+    check(
+      opened.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id).join(',') === 'original' &&
+        opened.modes[0].active &&
+        opened.modesStrip.role === 'group' &&
+        opened.modesStrip.label === 'Режим отображения',
+      '22A: при открытии выбран «Оригинал» (aria-pressed="true" только у него); группа режимов подписана',
+      { pressed: opened.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id), strip: opened.modesStrip },
+    );
+    check(
+      opened.threshold.wrapHidden &&
+        !opened.threshold.visible &&
+        opened.squint.visible &&
+        opened.squint.value === '0' &&
+        opened.squint.valueOutput === '0%' &&
+        opened.squint.label === 'Прищур' &&
+        opened.mirror.pressed === 'false' &&
+        opened.reset.text === 'Сбросить' &&
+        opened.panel.resetState === 'already' &&
+        opened.done.text === 'Готово',
+      '22A: исходное состояние панели: «Граница…» скрыта (она только для «2 тонов»), «Прищур» 0%, «Зеркало» выключено, «Сбросить» доступна в исходном состоянии',
+      { thresholdHidden: opened.threshold.wrapHidden, squint: opened.squint.value, mirror: opened.mirror.pressed, resetState: opened.panel.resetState },
+    );
+    check(
+      opened.modes.every((mode) => mode.rect.width >= 44 && mode.rect.height >= 44) &&
+        [opened.done, opened.mirror, opened.reset].every((button) => button.rect.width >= 44 && button.rect.height >= 44) &&
+        opened.squint.rect.height >= 44,
+      '22A: все цели панели (7 режимов, «Готово», «Зеркало», «Сбросить», ползунок) — не меньше 44×44 CSS px',
+      {
+        modes: opened.modes.map((mode) => [mode.id, mode.rect.width, mode.rect.height]),
+        done: opened.done.rect,
+        mirror: opened.mirror.rect,
+        reset: opened.reset.rect,
+        squint: opened.squint.rect,
+      },
+    );
+    check(
+      !opened.panel.overflowX && !opened.panel.overflowY && opened.panel.inViewport,
+      '22A: панель целиком на экране 820×1180, без внутренней прокрутки и обрезаний',
+      opened.panel,
+    );
+    await fullShot(page, 'stage22-analysis-open-820x1180.png');
+
+    /* --- Ч/Б --- */
+    await analysisChoose(page, 'bw');
+    const bwInfo = await analysisInfo(page);
+    const bwShot = await sceneShot(page, 'stage22-analysis-mode-bw.png');
+    const bw = await analysisStats(bwShot);
+    check(
+      bwInfo.modes.find((mode) => mode.id === 'bw').pressed === 'true' &&
+        bwInfo.modes.filter((mode) => mode.pressed === 'true').length === 1 &&
+        bwInfo.panel.analysisMode === 'bw',
+      '22A: «Ч/Б» — выбран ровно один режим, aria-pressed только у «Ч/Б»',
+      { pressed: bwInfo.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id) },
+    );
+    check(
+      bw.colored === 0 &&
+        bw.chromaMax === 0 &&
+        bw.interior === baseStats.interior &&
+        Math.abs(bw.mean - baseStats.mean) < 1.5,
+      '22A: «Ч/Б» — каждый непрозрачный пиксель строго серый (R=G=B), яркость кадра сохранена',
+      { colored: bw.colored, chromaMax: bw.chromaMax, mean: bw.mean, baseMean: baseStats.mean, interior: bw.interior },
+    );
+    const savedBw = await readStateAfterSave(page, 320);
+    check(
+      savedBw.version === 7 &&
+        savedBw.analysis.mode === 'bw' &&
+        savedBw.analysis.threshold === 50 &&
+        savedBw.analysis.squint === 0 &&
+        savedBw.analysis.mirrored === false,
+      '22A: выбранный режим сохранён в localStorage (version 7, analysis.mode="bw")',
+      { analysis: savedBw.analysis },
+    );
+
+    /* --- 2 тона: ползунок границы, ровно 2 уровня, включительная граница --- */
+    await analysisChoose(page, 'tones2');
+    const t2Info = await analysisInfo(page);
+    check(
+      !t2Info.threshold.wrapHidden &&
+        t2Info.threshold.visible &&
+        t2Info.threshold.label === 'Граница света и тени' &&
+        t2Info.threshold.ariaLabel === 'Граница света и тени' &&
+        t2Info.threshold.value === '50' &&
+        t2Info.threshold.valueOutput === '50%' &&
+        t2Info.threshold.valueText === '50%' &&
+        t2Info.threshold.min === '0' &&
+        t2Info.threshold.max === '100' &&
+        t2Info.threshold.step === '1' &&
+        t2Info.threshold.rect.height >= 44,
+      '22A: в «2 тона» появляется ползунок «Граница света и тени» (0–100, шаг 1, старт 50%, подпись и aria-label целы)',
+      { threshold: t2Info.threshold },
+    );
+    const t2Shot = await sceneShot(page, 'stage22-analysis-mode-tones2.png');
+    const t2 = await analysisStats(t2Shot);
+    const t2Bins = t2.hist.map((count, luma) => [luma, count]).filter(([, count]) => count > 0);
+    check(
+      t2Bins.length === 2 &&
+        t2Bins[0][0] === 0 &&
+        t2Bins[1][0] === 255 &&
+        t2Bins[0][1] > 20000 &&
+        t2Bins[1][1] > 20000 &&
+        t2.interior === baseStats.interior,
+      '22A: «2 тона» — среди непрозрачных пикселей ровно два уровня яркости: 0 и 255',
+      { tones: t2Bins, interior: t2.interior },
+    );
+    const boundary = await analysisBoundary(bwShot, t2Shot);
+    check(
+      boundary.mismatch === 0 &&
+        boundary.bw127 > 0 &&
+        boundary.bw128 > 0 &&
+        boundary.white > 0 &&
+        boundary.black > 0,
+      '22A: граница 50% включительно белая: белый ровно там, где светлота «Ч/Б» ≥ 128/255 (0.50196 ≥ 0.5); пиксели яркости 127 и 128 существуют',
+      boundary,
+    );
+    await analysisRange(page, 'analysis-threshold', 40);
+    const t40 = await analysisStats(await sceneShot(page));
+    await analysisRange(page, 'analysis-threshold', 60);
+    const t60 = await analysisStats(await sceneShot(page));
+    check(
+      t40.hist[255] > t2.hist[255] &&
+        t2.hist[255] > t60.hist[255] &&
+        histogramDistinct(t40.hist) === 2 &&
+        histogramDistinct(t60.hist) === 2,
+      '22A: ползунок границы меняет кадр монотонно: белых пикселей при 40% больше, чем при 50%, при 60% — меньше',
+      { white40: t40.hist[255], white50: t2.hist[255], white60: t60.hist[255] },
+    );
+    const state60 = await readStateAfterSave(page, 320);
+    const info60 = await analysisInfo(page);
+    check(
+      state60.analysis.threshold === 60 &&
+        state60.analysis.mode === 'tones2' &&
+        info60.threshold.value === '60' &&
+        info60.threshold.valueOutput === '60%' &&
+        info60.threshold.valueText === '60%',
+      '22A: значение границы 60% сохранено и показано в подписи ползунка',
+      { analysis: state60.analysis, value: info60.threshold.value, output: info60.threshold.valueOutput },
+    );
+    await analysisRange(page, 'analysis-threshold', 0);
+    const t0 = await analysisStats(await sceneShot(page));
+    check(
+      t0.hist[255] === t0.interior && t0.interior === baseStats.interior,
+      '22A: при границе 0% весь непрозрачный кадр белый (уровень ≥ 0 включительно)',
+      { white: t0.hist[255], interior: t0.interior },
+    );
+    await analysisRange(page, 'analysis-threshold', 50);
+
+    /* --- Оригинал --- */
+    await analysisChoose(page, 'original');
+    const originalAgain = await sceneShot(page);
+    const origDiff = await diffShots(base, originalAgain);
+    check(
+      origDiff.diffPixels === 0 && origDiff.maxDiff === 0,
+      '22A: возврат в «Оригинал» (без прищура и зеркала) даёт попиксельно исходный кадр',
+      origDiff,
+    );
+
+    /* --- Зеркало --- */
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(420);
+    const mirInfo = await analysisInfo(page);
+    const mirShot = await sceneShot(page, 'stage22-analysis-mode-mirror.png');
+    const mirrored = await analysisMirrorDiff(base, mirShot);
+    check(mirInfo.mirror.pressed === 'true', '22A: «Зеркало» получило aria-pressed="true"', { pressed: mirInfo.mirror.pressed });
+    check(
+      mirrored.interior === baseStats.interior &&
+        mirrored.meanChannel < 1 &&
+        mirrored.over8 / mirrored.interior < 0.01 &&
+        mirrored.changedFraction > 0.5,
+      '22A: «Зеркало» — кадр совпадает с горизонтально отражённым исходным (среднее отличие ≤1/255, сильнее 8/255 — менее 1% пикселей: дизеринг и MSAA-края)',
+      mirrored,
+    );
+    const unmirrored = await diffShots(base, mirShot);
+    check(
+      unmirrored.diffPixels > 100000,
+      '22A: зеркальный кадр действительно отличается от незеркального (> 100 000 пикселей)',
+      { diffPixels: unmirrored.diffPixels },
+    );
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(360);
+    const mirrorOff = await analysisInfo(page);
+    const offDiff = await diffShots(base, await sceneShot(page));
+    check(
+      mirrorOff.mirror.pressed === 'false' && offDiff.diffPixels === 0 && offDiff.maxDiff === 0,
+      '22A: выключение «Зеркала» возвращает попиксельно исходный кадр',
+      { pressed: mirrorOff.mirror.pressed, diff: offDiff },
+    );
+
+    /* --- Прищур: разброс яркости падает, силуэт и альфа сохраняются --- */
+    await analysisRange(page, 'analysis-squint', 60);
+    const squintInfo = await analysisInfo(page);
+    const squintShot = await sceneShot(page, 'stage22-analysis-mode-squint60.png');
+    const squinted = await analysisStats(squintShot);
+    check(
+      squintInfo.squint.value === '60' &&
+        squintInfo.squint.valueOutput === '60%' &&
+        squintInfo.squint.valueText === '60%',
+      '22A: ползунок «Прищур» показывает 60% в значении, выводе и aria-valuetext',
+      { value: squintInfo.squint.value, output: squintInfo.squint.valueOutput },
+    );
+    check(
+      squinted.interior === baseStats.interior &&
+        squinted.semi === bw.semi &&
+        squinted.sd < baseStats.sd * 0.8 &&
+        squinted.sd > baseStats.sd * 0.4 &&
+        Math.abs(squinted.mean - baseStats.mean) < 12,
+      '22A: «Прищур» 60% размывает кадр внутри силуэта: разброс яркости падает (55.8 → ≈38), средняя яркость меняется незначительно (<12/255), число непрозрачных пикселей сохраняется, а альфа совпадает с неразмытым analysis-кадром (силуэт остаётся резким)',
+      { sdBefore: baseStats.sd, sdAfter: squinted.sd, meanBefore: baseStats.mean, meanAfter: squinted.mean, interior: squinted.interior, semiBw: bw.semi, semiSquint: squinted.semi },
+    );
+    await analysisChoose(page, 'bw');
+    const bwSquint = await analysisStats(await sceneShot(page, 'stage22-analysis-mode-bw-squint60.png'));
+    check(
+      bwSquint.chromaMax === 0 &&
+        bwSquint.interior === baseStats.interior &&
+        bwSquint.sd < bw.sd * 0.8,
+      '22A: «Ч/Б» + прищур 60% остаётся строго серым, разброс яркости падает (прищур работает поверх режима)',
+      { chromaMax: bwSquint.chromaMax, sd: bwSquint.sd, sdBefore: bw.sd, interior: bwSquint.interior },
+    );
+    await analysisRange(page, 'analysis-squint', 0);
+    await analysisChoose(page, 'original');
+    const squintBack = await diffShots(base, await sceneShot(page));
+    check(
+      squintBack.diffPixels === 0 && squintBack.maxDiff === 0,
+      '22A: прищур 0% в «Оригинале» даёт попиксельно исходный кадр',
+      squintBack,
+    );
+
+    /* --- Сброс --- */
+    await analysisChoose(page, 'tones3');
+    await analysisRange(page, 'analysis-squint', 33);
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(420);
+    await page.locator('#analysis-reset').click();
+    await page.waitForTimeout(520);
+    const resetInfo = await analysisInfo(page);
+    const resetShot = await sceneShot(page, 'stage22-analysis-mode-reset.png');
+    const resetDiff = await diffShots(base, resetShot);
+    check(
+      resetInfo.modes.find((mode) => mode.id === 'original').pressed === 'true' &&
+        resetInfo.threshold.wrapHidden &&
+        resetInfo.squint.value === '0' &&
+        resetInfo.mirror.pressed === 'false' &&
+        resetInfo.panel.resetState === 'already' &&
+        resetInfo.live.includes('Анализ сброшен'),
+      '22A: «Сбросить» возвращает «Оригинал», прищур 0, зеркало выключено, ползунок границы скрыт; действие озвучено в #sr-status',
+      { squint: resetInfo.squint.value, mirror: resetInfo.mirror.pressed, thresholdHidden: resetInfo.threshold.wrapHidden, live: resetInfo.live },
+    );
+    check(
+      resetDiff.diffPixels === 0 && resetDiff.maxDiff === 0,
+      '22A: после «Сбросить» кадр попиксельно равен исходному',
+      resetDiff,
+    );
+
+    /* --- «Готово», Escape и возврат фокуса --- */
+    await page.locator('#analysis-done').click();
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+    await page.waitForTimeout(220);
+    const doneInfo = await analysisInfo(page);
+    check(
+      doneInfo.panel.hidden && doneInfo.trigger.expanded === 'false' && doneInfo.focus === 'analysis-trigger',
+      '22A: «Готово» закрывает панель и возвращает фокус на кнопку «Анализ»',
+      { focus: doneInfo.focus, hidden: doneInfo.panel.hidden, expanded: doneInfo.trigger.expanded },
+    );
+    await analysisOpen(page);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+    await page.waitForTimeout(200);
+    const escInfo = await analysisInfo(page);
+    check(
+      escInfo.panel.hidden && escInfo.trigger.expanded === 'false' && escInfo.focus === 'analysis-trigger',
+      '22A: Escape закрывает панель «Анализ» и возвращает фокус на её кнопку',
+      { focus: escInfo.focus, hidden: escInfo.panel.hidden },
+    );
+
+    /* --- Порядок фокуса: шесть верхних кнопок и элементы панели --- */
+    await page.locator('#undo').focus();
+    const topOrder = [];
+    for (let i = 0; i < 6; i += 1) {
+      topOrder.push(await page.evaluate(() => document.activeElement?.id ?? ''));
+      if (i < 5) await page.keyboard.press('Tab');
+    }
+    check(
+      topOrder.join(',') === 'undo,drawing-start,analysis-trigger,model-trigger,photo-save,light-trigger',
+      '22A: Tab по шести верхним кнопкам: Отменить → Для рисования → Анализ → Сцена → В Фото → Свет',
+      { topOrder },
+    );
+    await analysisOpen(page);
+    await page.locator('#analysis-panel').focus();
+    const tabOriginal = await analysisTabOrder(page, 11);
+    check(
+      tabOriginal.join(',') ===
+        ['analysis-done', ...ANALYSIS_MODE_IDS.map((mode) => `mode:${mode}`), 'analysis-squint', 'analysis-mirror', 'analysis-reset'].join(','),
+      '22A: Tab внутри панели в «Оригинале»: «Готово» → 7 режимов → «Прищур» → «Зеркало» → «Сбросить»',
+      { tabOriginal },
+    );
+    await analysisChoose(page, 'tones2');
+    await page.locator('#analysis-panel').focus();
+    const tabTones2 = await analysisTabOrder(page, 12);
+    check(
+      tabTones2.join(',') ===
+        ['analysis-done', ...ANALYSIS_MODE_IDS.map((mode) => `mode:${mode}`), 'analysis-threshold', 'analysis-squint', 'analysis-mirror', 'analysis-reset'].join(','),
+      '22A: в «2 тонах» между режимами и «Прищуром» в порядке Tab появляется «Граница света и тени»',
+      { tabTones2 },
+    );
+    await page.locator('#analysis-done').click();
+    await page.waitForTimeout(220);
+
+    record(section, 'semantics', {
+      base: { interior: baseStats.interior, sd: baseStats.sd, mean: baseStats.mean },
+      bw: { chromaMax: bw.chromaMax, mean: bw.mean, sd: bw.sd },
+      tones2: { bins: t2Bins, boundary, white40: t40.hist[255], white60: t60.hist[255], white0: t0.hist[255] },
+      mirror: mirrored,
+      squint: { sdBefore: baseStats.sd, sdAfter: squinted.sd, bwSdAfter: bwSquint.sd },
+      artifacts: [
+        'stage22-analysis-open-820x1180.png',
+        'stage22-analysis-scene-base.png',
+        'stage22-analysis-mode-bw.png',
+        'stage22-analysis-mode-tones2.png',
+        'stage22-analysis-mode-mirror.png',
+        'stage22-analysis-mode-squint60.png',
+        'stage22-analysis-mode-bw-squint60.png',
+        'stage22-analysis-mode-reset.png',
+      ],
+    });
+    log(
+      section,
+      `семантика: Ч/Б chroma=${bw.chromaMax}, 2 тона — ${t2Bins.map(([luma]) => luma).join('/')}, прищур sd ${baseStats.sd}→${squinted.sd}, зеркало mean=${mirrored.meanChannel}`,
+    );
+  });
+
+  /* --- B. N тонов: палитра на тёмном фоне (бархат #000000), все N ступеней видны --- */
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      // Тёмный бархат даёт ступень 0, белый шар под тремя лампами — яркие
+      // блики до ступени 255: так в кадре присутствуют все N ступеней.
+      seed: analysisSeed(
+        {},
+        {
+          subject: 'sphere',
+          backdrop: { id: 'velvet', color: '#000000' },
+          secondLight: { ...SECOND_LIGHT_DEFAULT, intensity: 100, color: 'white' },
+          thirdLight: { ...THIRD_LIGHT_DEFAULT, intensity: 100, color: 'white' },
+        },
+      ),
+      desktop: true,
+    },
+    async ({ page }) => {
+      await analysisOpen(page);
+      await analysisChoose(page, 'bw');
+      const bwShot = await sceneShot(page);
+      const palettes = {};
+      for (const mode of ['tones2', 'tones3', 'tones5', 'tones7', 'tones9']) {
+        const count = ANALYSIS_TONE_COUNTS[mode];
+        await analysisChoose(page, mode);
+        const shot = await sceneShot(page, `stage22-analysis-tone-${mode}.png`);
+        const stats = await analysisStats(shot);
+        const palette = tonePaletteStats(stats.hist, count);
+        palettes[mode] = { count, present: palette.tonesPresent, stray: palette.stray, toneCounts: palette.toneCounts };
+        check(
+          stats.chromaMax === 0 &&
+            palette.stray === 0 &&
+            palette.tonesPresent === count &&
+            palette.total === stats.interior,
+          `22Б: «${ANALYSIS_MODE_TEXT[mode]}» — ровно ${count} ступеней от 0 до 255 с равным шагом ${(255 / (count - 1)).toFixed(2)}; каждый пиксель в пределах ±1 от ступени и все ${count} присутствуют`,
+          { palette: palette.palette, tonesPresent: palette.tonesPresent, stray: palette.stray, toneCounts: palette.toneCounts, interior: stats.interior },
+        );
+        if (mode === 'tones2') {
+          const boundary = await analysisBoundary(bwShot, shot);
+          check(
+            boundary.mismatch === 0 && boundary.bw127 > 0 && boundary.bw128 > 0 && boundary.white > 0 && boundary.black > 0,
+            '22Б: на тёмном фоне граница 50% включительно белая: белый ровно при светлоте «Ч/Б» ≥ 128/255; пиксели 127 и 128 есть',
+            boundary,
+          );
+        }
+      }
+      record(section, 'palettes', palettes);
+      log(section, `палитра N тонов: ${Object.entries(palettes).map(([mode, p]) => `${mode}=${p.present}/${p.count}`).join(', ')}`);
+    },
+  );
+
+  /* --- C. История: один шаг на всё перетаскивание; Undo; «Сбросить» --- */
+  await withSession({ viewport: PORTRAIT, seed: analysisSeed(), desktop: true }, async ({ page }) => {
+    const base = await sceneShot(page);
+    const initial = await analysisInfo(page);
+    check(initial.app.canUndo === 'false', '22В: в начале истории пусто — «Отменить» недоступна', { canUndo: initial.app.canUndo });
+    await analysisOpen(page);
+    await analysisChoose(page, 'bw');
+    check((await analysisInfo(page)).app.canUndo === 'true', '22В: выбор «Ч/Б» — шаг истории');
+    await analysisChoose(page, 'tones2');
+    const beforeDragInfo = await analysisInfo(page);
+    check(
+      beforeDragInfo.threshold.value === '50' && beforeDragInfo.threshold.wrapVisible,
+      '22В: перед перетаскиванием граница 50%, ползунок виден',
+      { value: beforeDragInfo.threshold.value },
+    );
+    await analysisDragSlider(page, '#analysis-threshold', 0.5, 0.72);
+    const afterDrag = (await readStateAfterSave(page, 340)).analysis;
+    check(
+      afterDrag.mode === 'tones2' && afterDrag.threshold >= 66 && afterDrag.threshold <= 80 && afterDrag.squint === 0,
+      '22В: перетаскивание границы мышью с 50% к 72% меняет threshold (≈70), режим остаётся «2 тона»',
+      { analysis: afterDrag },
+    );
+    const draggedInfo = await analysisInfo(page);
+    check(
+      draggedInfo.threshold.value === String(Math.round(afterDrag.threshold)) &&
+        draggedInfo.threshold.valueOutput === `${Math.round(afterDrag.threshold)}%`,
+      '22В: подпись и значение ползунка во время жеста следуют за state',
+      { value: draggedInfo.threshold.value, output: draggedInfo.threshold.valueOutput, state: afterDrag.threshold },
+    );
+    await page.locator('#undo').click();
+    await page.waitForTimeout(420);
+    const undoThreshold = (await readStateAfterSave(page, 320)).analysis;
+    const undoThresholdInfo = await analysisInfo(page);
+    check(
+      undoThreshold.mode === 'tones2' &&
+        undoThreshold.threshold === 50 &&
+        undoThreshold.squint === 0 &&
+        undoThreshold.mirrored === false &&
+        undoThresholdInfo.threshold.value === '50',
+      '22В: одно «Отменить» после перетаскивания возвращает всю границу к 50% (один шаг истории на весь жест), режим остаётся «2 тона»',
+      { analysis: undoThreshold, value: undoThresholdInfo.threshold.value },
+    );
+    await page.locator('#undo').click();
+    await page.waitForTimeout(420);
+    const undoMode = (await readStateAfterSave(page, 320)).analysis;
+    check(undoMode.mode === 'bw', '22В: второе «Отменить» возвращает «Ч/Б»', { analysis: undoMode });
+    await page.locator('#undo').click();
+    await page.waitForTimeout(420);
+    const undoAll = await analysisInfo(page);
+    const undoAllDiff = await diffShots(base, await sceneShot(page));
+    check(
+      undoAll.app.canUndo === 'false' &&
+        undoAll.modes.find((mode) => mode.id === 'original').pressed === 'true' &&
+        undoAllDiff.diffPixels === 0 &&
+        undoAllDiff.maxDiff === 0,
+      '22В: третье «Отменить» возвращает «Оригинал» и попиксельно исходный кадр; история пуста',
+      { canUndo: undoAll.app.canUndo, diff: undoAllDiff },
+    );
+
+    await analysisDragSlider(page, '#analysis-squint', 0.02, 0.58);
+    const squintDrag = (await readStateAfterSave(page, 340)).analysis;
+    check(
+      squintDrag.mode === 'original' && squintDrag.squint >= 45 && squintDrag.squint <= 66,
+      '22В: перетаскивание «Прищура» с 0% к 58% меняет только squint',
+      { analysis: squintDrag },
+    );
+    await page.locator('#undo').click();
+    await page.waitForTimeout(420);
+    const undoDrag = await analysisInfo(page);
+    const undoDragDiff = await diffShots(base, await sceneShot(page));
+    check(
+      undoDrag.app.canUndo === 'false' &&
+        undoDrag.squint.value === '0' &&
+        undoDrag.squint.valueOutput === '0%' &&
+        undoDragDiff.diffPixels === 0 &&
+        undoDragDiff.maxDiff === 0,
+      '22В: одно «Отменить» после перетаскивания «Прищура» возвращает 0% и исходный кадр (один шаг истории на жест)',
+      { squint: undoDrag.squint.value, diff: undoDragDiff, canUndo: undoDrag.app.canUndo },
+    );
+
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(380);
+    await page.locator('#undo').click();
+    await page.waitForTimeout(420);
+    const undoMirror = await analysisInfo(page);
+    check(
+      undoMirror.mirror.pressed === 'false' && undoMirror.app.canUndo === 'false',
+      '22В: «Зеркало» и его отмена — один шаг истории',
+      { mirror: undoMirror.mirror.pressed, canUndo: undoMirror.app.canUndo },
+    );
+
+    await analysisChoose(page, 'tones3');
+    await analysisDragSlider(page, '#analysis-squint', 0.02, 0.44);
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(400);
+    const beforeReset = (await readStateAfterSave(page, 340)).analysis;
+    await page.locator('#analysis-reset').click();
+    await page.waitForTimeout(450);
+    const afterReset = (await readStateAfterSave(page, 340)).analysis;
+    check(
+      beforeReset.mode === 'tones3' && beforeReset.squint > 20 && beforeReset.mirrored === true && afterReset.mode === 'original' && afterReset.threshold === 50 && afterReset.squint === 0 && afterReset.mirrored === false,
+      '22В: «Сбросить» возвращает исходные настройки (Оригинал, 50, 0, без зеркала)',
+      { beforeReset, afterReset },
+    );
+    await page.locator('#analysis-reset').click();
+    await page.waitForTimeout(260);
+    const resetAgain = await analysisInfo(page);
+    check(
+      resetAgain.panel.resetState === 'already' && resetAgain.live.includes('уже в исходном состоянии'),
+      '22В: повторное «Сбросить» в исходном состоянии ничего не меняет и сообщает об этом',
+      { resetState: resetAgain.panel.resetState, live: resetAgain.live },
+    );
+    await page.locator('#undo').click();
+    await page.waitForTimeout(440);
+    const undoReset = (await readStateAfterSave(page, 340)).analysis;
+    check(
+      undoReset.mode === 'tones3' && undoReset.squint === beforeReset.squint && undoReset.mirrored === true,
+      '22В: одно «Отменить» после «Сбросить» возвращает состояние до сброса; повторный сброс не добавил шаг',
+      { undoReset, beforeReset },
+    );
+    record(section, 'history', {
+      dragThreshold: afterDrag,
+      undoThreshold,
+      squintDrag,
+      beforeReset,
+      undoReset,
+    });
+    log(section, `история: threshold после жеста ${afterDrag.threshold}, одно Undo → ${undoThreshold.threshold}; squint после жеста ${squintDrag.squint}, Undo → 0; сброс отменяем одним шагом`);
+  });
+
+  /* --- D. Сохранение и reload --- */
+  await withSession({ viewport: PORTRAIT, seed: analysisSeed(), desktop: true }, async ({ page }) => {
+    await analysisOpen(page);
+    await analysisChoose(page, 'tones3');
+    await analysisRange(page, 'analysis-threshold', 64);
+    await analysisRange(page, 'analysis-squint', 35);
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(460);
+    const saved = await readStateAfterSave(page, 380);
+    const beforeShot = await sceneShot(page, 'stage22-analysis-persist-before.png');
+    check(
+      saved.version === 7 && saved.analysis.mode === 'tones3' && saved.analysis.threshold === 64 && saved.analysis.squint === 35 && saved.analysis.mirrored === true,
+      '22Г: настройки анализа сохранены в localStorage: tones3, 64, 35, зеркало',
+      { analysis: saved.analysis },
+    );
+    await reloadScene(page);
+    const afterReload = await analysisInfo(page);
+    check(
+      afterReload.panel.hidden && afterReload.trigger.expanded === 'false' && afterReload.app.canUndo === 'false',
+      '22Г: после reload панель закрыта, история пуста, ошибок нет',
+      { hidden: afterReload.panel.hidden, canUndo: afterReload.app.canUndo },
+    );
+    await analysisOpen(page);
+    const reopened = await analysisInfo(page);
+    check(
+      reopened.modes.find((mode) => mode.id === 'tones3').pressed === 'true' &&
+        reopened.threshold.value === '64' &&
+        reopened.threshold.valueOutput === '64%' &&
+        reopened.squint.value === '35' &&
+        reopened.squint.valueOutput === '35%' &&
+        reopened.mirror.pressed === 'true',
+      '22Г: после reload панель показывает сохранённые настройки: «3 тона», граница 64%, прищур 35%, зеркало включено',
+      { pressed: reopened.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id), threshold: reopened.threshold.value, squint: reopened.squint.value, mirror: reopened.mirror.pressed },
+    );
+    const afterShot = await sceneShot(page, 'stage22-analysis-persist-after.png');
+    const persistDiff = await diffShots(beforeShot, afterShot);
+    check(
+      persistDiff.diffPixels === 0 && persistDiff.maxDiff === 0,
+      '22Г: после reload кадр попиксельно совпадает с сохранённым (3 тона + прищур + зеркало)',
+      persistDiff,
+    );
+    record(section, 'persistence', { analysis: saved.analysis, reloadDiff: persistDiff.diffPixels, artifacts: ['stage22-analysis-persist-before.png', 'stage22-analysis-persist-after.png'] });
+    log(section, `сохранение: ${JSON.stringify(saved.analysis)}; reload → кадр совпал (${persistDiff.diffPixels} отличий)`);
+  });
+
+  /* --- E. Миграция снимка v6 → v7 --- */
+  const v6Snapshot = (() => {
+    const { analysis, ...rest } = DEFAULT_STATE;
+    void analysis;
+    return {
+      ...rest,
+      version: 6,
+      yaw: 44,
+      pitch: 7,
+      subject: 'apple',
+      primaryLight: { ...DEFAULT_STATE.primaryLight, intensity: 77, color: 'warm' },
+    };
+  })();
+  await withSession({ viewport: PORTRAIT, seed: v6Snapshot, desktop: true }, async ({ page }) => {
+    const migrated = await analysisInfo(page);
+    check(migrated.app.ready === 'true' && migrated.panel.hidden === true, '22Д: снимок v6 без analysis открывается без ошибок');
+    await analysisOpen(page);
+    const initial = await analysisInfo(page);
+    check(
+      initial.modes.find((mode) => mode.id === 'original').pressed === 'true' &&
+        initial.threshold.wrapHidden &&
+        initial.squint.value === '0' &&
+        initial.mirror.pressed === 'false',
+      '22Д: после миграции v6→v7 анализ в исходном состоянии: Оригинал, граница 50 (скрыта), прищур 0, без зеркала',
+      { pressed: initial.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id), squint: initial.squint.value, mirror: initial.mirror.pressed },
+    );
+    const dom = await domInfo(page);
+    check(/яблок[а-я]*/i.test(dom.attrs.canvasLabel), '22Д: migration сохранила прежнюю модель — «Яблоко» на холсте', { canvasLabel: dom.attrs.canvasLabel });
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(460);
+    const saved = await readStateAfterSave(page, 380);
+    check(
+      saved.version === 7 &&
+        saved.analysis.mode === 'original' &&
+        saved.analysis.threshold === 50 &&
+        saved.analysis.squint === 0 &&
+        saved.analysis.mirrored === true &&
+        saved.subject === 'apple' &&
+        saved.yaw === 44 &&
+        saved.pitch === 7 &&
+        saved.primaryLight.intensity === 77 &&
+        saved.primaryLight.color === 'warm',
+      '22Д: после первой правки сохранён снимок v7: analysis добавлен, все поля v6 (яблоко, yaw 44, pitch 7, лампа 77/warm) сохранены',
+      { version: saved.version, analysis: saved.analysis, subject: saved.subject, yaw: saved.yaw, pitch: saved.pitch, light: saved.primaryLight },
+    );
+    const mir = await sceneShot(page);
+    check(mir.length > 1000, '22Д: мигрированный снимок с включённым зеркалом отрисован', { bytes: mir.length });
+    record(section, 'migrationV6', { analysis: saved.analysis, subject: saved.subject, yaw: saved.yaw, pitch: saved.pitch, light: saved.primaryLight });
+    log(section, 'миграция v6→v7: analysis добавлен, apple/yaw 44/pitch 7/лампа 77 warm сохранены');
+  });
+
+  /* --- F. «В Фото» при активном анализе --- */
+  await withSession({ viewport: PORTRAIT, seed: analysisSeed(), desktop: true }, async ({ page }) => {
+    await installShareStub(page, 'resolve');
+    const baseExport = await analysisExportPhoto(page, 'original', 1);
+    const basePng = pngInfo(baseExport.buffer);
+    const basePhoto = await photoToneStats(baseExport.buffer);
+    check(
+      basePng.isPng && basePng.width === 2360 && basePng.height === 2360 && baseExport.meta.type === 'image/png' && /^Студия света — \d{2}\.\d{2}\.\d{4} \d{2}-\d{2}-\d{2}\.png$/u.test(baseExport.meta.name),
+      '22Е: эталонный снимок «В Фото» 1:1 — PNG 2360×2360 с именем «Студия света — …»',
+      { png: basePng, name: baseExport.meta.name },
+    );
+    check(
+      basePhoto.nonOpaque === 0 &&
+        basePhoto.pureBlack === 0 &&
+        basePhoto.pureWhite === 0 &&
+        basePhoto.colored > 5000000 &&
+        basePhoto.pureBlack + basePhoto.pureWhite + basePhoto.mid + basePhoto.colored === basePhoto.pixels,
+      '22Е: в исходном снимке нет чистых чёрных/белых пикселей; почти весь кадр — холодный градиент и тёплая модель (colored > 5 млн), чисто серых пикселей почти нет',
+      basePhoto,
+    );
+    await analysisOpen(page);
+    await analysisChoose(page, 'tones2');
+    const t2Export = await analysisExportPhoto(page, 'tones2', 2);
+    const t2Photo = await photoToneStats(t2Export.buffer);
+    check(
+      t2Photo.nonOpaque === 0 &&
+        t2Photo.pureBlack > 200000 &&
+        t2Photo.pureWhite > 500000 &&
+        t2Photo.mid === 0 &&
+        t2Photo.colored < basePhoto.colored &&
+        t2Photo.pureBlack + t2Photo.pureWhite + t2Photo.colored === t2Photo.pixels,
+      '22Е: «В Фото» при «2 тонах» экспортирует обработанный кадр: все серые пиксели модели — только чистые 0 и 255 (mid=0), площадь фона не изменилась',
+      { base: basePhoto, tones2: t2Photo },
+    );
+    await analysisChoose(page, 'bw');
+    const bwExport = await analysisExportPhoto(page, 'bw', 3);
+    const bwPhoto = await photoToneStats(bwExport.buffer);
+    check(
+      bwPhoto.nonOpaque === 0 &&
+        bwPhoto.pureBlack === 0 &&
+        bwPhoto.pureWhite === 0 &&
+        bwPhoto.colored === t2Photo.colored &&
+        bwPhoto.mid > 200000 &&
+        bwPhoto.mid + bwPhoto.colored === bwPhoto.pixels,
+      '22Е: «В Фото» при «Ч/Б» не квантует кадр (чистых 0/255 нет), но модель становится серой: серых полутонов > 200 000, фон (colored) прежний',
+      bwPhoto,
+    );
+    await analysisChoose(page, 'original');
+    await page.locator('#analysis-mirror').click();
+    await page.waitForTimeout(460);
+    const mirrorExport = await analysisExportPhoto(page, 'mirror', 4);
+    const mirrorPhoto = await analysisMirrorDiff(baseExport.buffer, mirrorExport.buffer);
+    check(
+      mirrorPhoto.interior === basePhoto.pixels &&
+        mirrorPhoto.meanChannel < 1 &&
+        mirrorPhoto.over8 < 3000 &&
+        mirrorPhoto.changedFraction > 0.1,
+      '22Е: «В Фото» при включённом «Зеркале» — снимок совпадает с горизонтально отражённым исходным (среднее отличие <1/255)',
+      mirrorPhoto,
+    );
+    const plainMirror = await diffShots(baseExport.buffer, mirrorExport.buffer);
+    check(plainMirror.diffPixels > 100000, '22Е: зеркальный снимок «В Фото» отличается от незеркального (> 100 000 пикселей)', { diffPixels: plainMirror.diffPixels });
+    await page.locator('#analysis-reset').click();
+    await page.waitForTimeout(480);
+    const resetExport = await analysisExportPhoto(page, 'reset', 5);
+    const resetVsBase = await diffShots(baseExport.buffer, resetExport.buffer);
+    check(
+      resetVsBase.diffPixels === 0 && resetVsBase.maxDiff === 0,
+      '22Е: после «Сбросить» «В Фото» снова отдаёт попиксельно исходный снимок',
+      resetVsBase,
+    );
+    const afterExports = await readStateAfterSave(page, 320);
+    check(
+      afterExports.analysis.mode === 'original' && afterExports.analysis.mirrored === false && afterExports.analysis.squint === 0 && afterExports.analysis.threshold === 50,
+      '22Е: экспорт не меняет состояние анализа (после сброса — исходные настройки)',
+      { analysis: afterExports.analysis },
+    );
+    record(section, 'photoExport', {
+      base: basePhoto,
+      tones2: t2Photo,
+      bw: bwPhoto,
+      mirror: mirrorPhoto,
+      resetDiff: resetVsBase.diffPixels,
+      artifacts: [
+        'stage22-analysis-photo-original.png',
+        'stage22-analysis-photo-tones2.png',
+        'stage22-analysis-photo-bw.png',
+        'stage22-analysis-photo-mirror.png',
+        'stage22-analysis-photo-reset.png',
+      ],
+    });
+    log(section, `«В Фото»: 2 тона → pureBlack=${t2Photo.pureBlack}, pureWhite=${t2Photo.pureWhite}, mid=${t2Photo.mid}; зеркало mean=${mirrorPhoto.meanChannel}; сброс → 0 отличий`);
+  });
+
+  /* --- G. Синхронизация вкладок: анализ приходит через storage --- */
+  {
+    const context = await browser.newContext({
+      viewport: PORTRAIT,
+      deviceScaleFactor: DPR,
+      hasTouch: true,
+      isMobile: true,
+      acceptDownloads: true,
+    });
+    const errors = [];
+    const watch = (page, name) => {
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') errors.push(`${name} console.error: ${msg.text()}`);
+      });
+      page.on('pageerror', (error) => errors.push(`${name} pageerror: ${error.message}`));
+      page.on('requestfailed', (request) => errors.push(`${name} requestfailed: ${request.url()}`));
+    };
+    await context.addInitScript(
+      ({ key, raw }) => {
+        try {
+          localStorage.setItem(key, raw);
+        } catch {
+          /* ignore */
+        }
+      },
+      { key: KEY, raw: JSON.stringify(analysisSeed()) },
+    );
+    try {
+      const pageA = await context.newPage();
+      watch(pageA, 'A');
+      await pageA.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await waitReady(pageA);
+      const pageB = await context.newPage();
+      watch(pageB, 'B');
+      await pageB.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await waitReady(pageB);
+
+      await analysisOpen(pageB, { tap: true });
+      await analysisChoose(pageB, 'tones5', { tap: true });
+      await pageB.locator('#analysis-mirror').tap();
+      await pageB.waitForTimeout(520);
+      const stateB = await readStateAfterSave(pageB, 320);
+      check(
+        stateB.analysis.mode === 'tones5' && stateB.analysis.mirrored === true,
+        '22Ж: вкладка B выбрала «5 тонов» и «Зеркало» — сохранено в общем localStorage',
+        { analysis: stateB.analysis },
+      );
+      await analysisOpen(pageA, { tap: true });
+      const infoA = await analysisInfo(pageA);
+      check(
+        infoA.app.canUndo === 'false' &&
+          infoA.modes.find((mode) => mode.id === 'tones5').pressed === 'true' &&
+          infoA.mirror.pressed === 'true' &&
+          infoA.squint.value === '0' &&
+          infoA.threshold.wrapHidden,
+        '22Ж: простаивавшая вкладка A без reload узнала о «5 тонах» и зеркале; её история отмены не пополнилась (canUndo="false")',
+        { canUndo: infoA.app.canUndo, pressed: infoA.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id), mirror: infoA.mirror.pressed },
+      );
+      const shotA = await sceneShot(pageA, 'stage22-analysis-tabsync-A-tones5.png');
+      const statsA = await analysisStats(shotA);
+      const paletteA = tonePaletteStats(statsA.hist, 5);
+      check(
+        statsA.chromaMax === 0 && paletteA.tonesPresent === 5 && paletteA.nearFraction >= 0.9,
+        '22Ж: кадр вкладки A после синхронизации — серый и пятитоновый (5 ступеней, ≥90% пикселей в палитре ±1; остальное — сглаживание границ при масштабе 1.5→2)',
+        { chromaMax: statsA.chromaMax, tonesPresent: paletteA.tonesPresent, nearFraction: paletteA.nearFraction },
+      );
+
+      await analysisChoose(pageA, 'bw', { tap: true });
+      await pageA.waitForTimeout(520);
+      const infoB = await analysisInfo(pageB);
+      check(
+        infoB.modes.find((mode) => mode.id === 'bw').pressed === 'true' &&
+          infoB.mirror.pressed === 'true' &&
+          infoB.app.canUndo === 'true',
+        '22Ж: вкладка B приняла «Ч/Б» от A (зеркало осталось), у B своя история отмены не пуста',
+        { pressed: infoB.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id), mirror: infoB.mirror.pressed, canUndo: infoB.app.canUndo },
+      );
+      await pageB.locator('#undo').tap();
+      await pageB.waitForTimeout(520);
+      const undoB = await readStateAfterSave(pageB, 320);
+      const infoAfterUndoA = await analysisInfo(pageA);
+      check(
+        undoB.analysis.mode === 'tones5' && undoB.analysis.mirrored === false,
+        '22Ж: «Отменить» во вкладке B снимает её собственный шаг зеркала и возвращает «5 тонов» без зеркала',
+        { analysis: undoB.analysis },
+      );
+      check(
+        infoAfterUndoA.modes.find((mode) => mode.id === 'tones5').pressed === 'true' &&
+          infoAfterUndoA.mirror.pressed === 'false',
+        '22Ж: вкладка A приняла отмену B без reload: «5 тонов», зеркало выключено',
+        { pressed: infoAfterUndoA.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id), mirror: infoAfterUndoA.mirror.pressed },
+      );
+      await pageB.locator('#undo').tap();
+      await pageB.waitForTimeout(520);
+      const infoSecondUndoA = await analysisInfo(pageA);
+      check(
+        infoSecondUndoA.modes.find((mode) => mode.id === 'original').pressed === 'true' && infoSecondUndoA.mirror.pressed === 'false',
+        '22Ж: второе «Отменить» в B возвращает «Оригинал»; A снова синхронизирована',
+        { pressed: infoSecondUndoA.modes.filter((mode) => mode.pressed === 'true').map((mode) => mode.id), mirror: infoSecondUndoA.mirror.pressed },
+      );
+      check(errors.length === 0, '22Ж: в консоли и сети нет ошибок у обеих вкладок A/B', { errors });
+      record(section, 'tabSync', {
+        shared: { mode: 'tones5', mirrored: true },
+        aPalette: { tonesPresent: paletteA.tonesPresent, nearFraction: paletteA.nearFraction, chromaMax: statsA.chromaMax },
+        afterUndo: undoB.analysis,
+        artifacts: ['stage22-analysis-tabsync-A-tones5.png'],
+      });
+      log(section, 'синхронизация вкладок: B → A (5 тонов + зеркало) без reload, история A не тронута; отмены B доходят до A');
+    } finally {
+      await context.close();
+    }
+  }
+
+  /* --- H. Сенсорный профиль iPad (плотность 1.5): tap, касание-перетаскивание, undo --- */
+  await withSession({ viewport: PORTRAIT, seed: analysisSeed() }, async ({ page }) => {
+    const base = await sceneShot(page);
+    const baseStats = await analysisStats(base);
+    await analysisOpen(page, { tap: true });
+    const info = await analysisInfo(page);
+    check(
+      info.panel.visible && info.panel.inViewport && !info.panel.overflowX && !info.panel.overflowY && info.app.phone !== 'true',
+      '22З: iPad 820×1180 (сенсорный профиль 1.5×): панель открыта касанием, целиком на экране, без прокрутки',
+      { panel: info.panel.rect, scrollH: info.panel.scrollH, clientH: info.panel.clientH },
+    );
+    check(
+      info.modes.every((mode) => mode.rect.width >= 44 && mode.rect.height >= 44) &&
+        [info.done, info.mirror, info.reset].every((button) => button.rect.width >= 44 && button.rect.height >= 44),
+      '22З: на iPad все 7 режимов и кнопки панели — зоны ≥44×44',
+      { modes: info.modes.map((mode) => [mode.id, mode.rect.width, mode.rect.height]) },
+    );
+    await analysisChoose(page, 'bw', { tap: true });
+    const bw = await analysisStats(await sceneShot(page));
+    check(
+      bw.chromaMax === 0 && bw.colored === 0 && bw.interior === baseStats.interior,
+      '22З: «Ч/Б» касанием на iPad — каждый непрозрачный пиксель строго серый, ядро силуэта сохранено',
+      { chromaMax: bw.chromaMax, colored: bw.colored, interior: bw.interior, baseInterior: baseStats.interior },
+    );
+    await analysisChoose(page, 'tones2', { tap: true });
+    const t2 = await analysisStats(await sceneShot(page));
+    const palette = tonePaletteStats(t2.hist, 2);
+    check(
+      palette.tonesPresent === 2 && palette.nearFraction >= 0.95 && t2.chromaMax === 0,
+      '22З: «2 тона» на iPad (канва 1.5× растягивается до 2×) — два тона 0/255, ≥95% пикселей в палитре ±1 (остальное — сглаживание краёв)',
+      { tonesPresent: palette.tonesPresent, nearFraction: palette.nearFraction, stray: palette.stray, total: palette.total },
+    );
+    await analysisDragSlider(page, '#analysis-squint', 0.02, 0.62, { touch: true });
+    const afterDrag = (await readStateAfterSave(page, 340)).analysis;
+    const sqInfo = await analysisInfo(page);
+    check(
+      afterDrag.mode === 'tones2' && afterDrag.squint >= 45 && afterDrag.squint <= 70 && sqInfo.squint.value === String(Math.round(afterDrag.squint)),
+      '22З: касание-перетаскивание ползунка «Прищур» на iPad меняет squint; ползунок показывает то же значение',
+      { analysis: afterDrag, shown: sqInfo.squint.value },
+    );
+    const t2Squint = await analysisStats(await sceneShot(page, 'stage22-analysis-ipad-tones2-squint.png'));
+    const paletteSquint = tonePaletteStats(t2Squint.hist, 2);
+    check(
+      paletteSquint.tonesPresent === 2 && paletteSquint.nearFraction >= 0.9 && t2Squint.chromaMax === 0,
+      '22З: «2 тона» + прищур на iPad — после размытия кадр снова квантован ровно в два тона (≥90% в палитре ±1)',
+      { tonesPresent: paletteSquint.tonesPresent, nearFraction: paletteSquint.nearFraction, stray: paletteSquint.stray },
+    );
+    await page.locator('#undo').tap();
+    await page.waitForTimeout(440);
+    const undone = (await readStateAfterSave(page, 320)).analysis;
+    const undoInfo = await analysisInfo(page);
+    check(
+      undone.mode === 'tones2' && undone.squint === 0 && undoInfo.squint.value === '0' && undoInfo.app.canUndo === 'true',
+      '22З: одно «Отменить» после касания-перетаскивания возвращает прищур к 0% (один шаг истории на жест)',
+      { analysis: undone, shown: undoInfo.squint.value, canUndo: undoInfo.app.canUndo },
+    );
+    await page.locator('#analysis-reset').tap();
+    await page.waitForTimeout(420);
+    const reset = (await readStateAfterSave(page, 320)).analysis;
+    check(
+      reset.mode === 'original' && reset.squint === 0 && reset.mirrored === false && reset.threshold === 50,
+      '22З: «Сбросить» касанием на iPad возвращает исходные настройки',
+      { analysis: reset },
+    );
+    await page.locator('#analysis-mirror').tap();
+    await page.waitForTimeout(460);
+    const mirShot = await sceneShot(page);
+    const mirrored = await analysisMirrorDiff(base, mirShot);
+    check(
+      mirrored.interior === baseStats.interior && mirrored.maxChannel <= 3 && mirrored.meanChannel < 0.8 && mirrored.changedFraction > 0.5,
+      '22З: «Зеркало» на iPad — кадр равен горизонтально отражённому исходному (отличие ≤3/255 — масштабирование 1.5→2 и дизеринг)',
+      mirrored,
+    );
+    await page.locator('#analysis-done').tap();
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+    await page.waitForTimeout(240);
+    const done = await analysisInfo(page);
+    check(
+      done.panel.hidden && done.trigger.expanded === 'false' && done.focus === 'analysis-trigger',
+      '22З: «Готово» касанием закрывает панель и возвращает фокус на кнопку «Анализ»',
+      { focus: done.focus, hidden: done.panel.hidden },
+    );
+    record(section, 'touchIpad', {
+      bw: { chromaMax: bw.chromaMax, interior: bw.interior },
+      tones2: { tonesPresent: palette.tonesPresent, nearFraction: palette.nearFraction },
+      tones2Squint: { tonesPresent: paletteSquint.tonesPresent, nearFraction: paletteSquint.nearFraction },
+      squintAfterDrag: afterDrag.squint,
+      mirror: mirrored,
+      artifacts: ['stage22-analysis-ipad-tones2-squint.png'],
+    });
+    log(section, `iPad: тап-жесты работают; 2 тона near=${palette.nearFraction}; прищур после drag=${afterDrag.squint}; зеркало max=${mirrored.maxChannel}`);
+  });
+
+  /* --- I. Визуальная матрица: компьютер, планшеты, телефоны, текст 200% --- */
+  const views = [
+    { name: 'desktop-1920x1080', viewport: { width: 1920, height: 1080 }, desktop: true },
+    { name: 'tablet-820x1180', viewport: { width: 820, height: 1180 }, desktop: false },
+    { name: 'tablet-1180x820', viewport: { width: 1180, height: 820 }, desktop: false },
+    { name: 'phone-390x844', viewport: { width: 390, height: 844 }, desktop: false },
+    { name: 'phone-844x390', viewport: { width: 844, height: 390 }, desktop: false },
+    { name: 'phone-360x800', viewport: { width: 360, height: 800 }, desktop: false },
+    { name: 'phone-320x568', viewport: { width: 320, height: 568 }, desktop: false },
+    { name: 'desktop-1920x1080-text200', viewport: { width: 1920, height: 1080 }, desktop: true, text: true },
+    { name: 'tablet-820x1180-text200', viewport: { width: 820, height: 1180 }, desktop: false, text: true },
+    { name: 'phone-390x844-text200', viewport: { width: 390, height: 844 }, desktop: false, text: true },
+    { name: 'phone-320x568-text200', viewport: { width: 320, height: 568 }, desktop: false, text: true },
+  ];
+  let matrixShots = 0;
+  for (const view of views) {
+    const label = `${view.name}${view.text ? ' (текст 200%)' : ''}`;
+    await withSession({ viewport: view.viewport, seed: analysisSeed(), desktop: view.desktop === true }, async ({ page }) => {
+      if (view.text) await applyLargeText(page);
+      await analysisOpen(page, { tap: !view.desktop });
+      // Дать верхней строке и --top-bar-bottom устояться после загрузки шрифтов
+      // и первой раскладки: иначе панель на первом кадре может стоять на
+      // несколько пикселей ниже, чем в установившемся состоянии.
+      await page.waitForTimeout(420);
+      const shots = [];
+      for (const mode of ['original', 'bw', 'tones2', 'mirror']) {
+        if (mode === 'mirror') {
+          await analysisChoose(page, 'original', { tap: !view.desktop });
+          if (view.desktop) await page.locator('#analysis-mirror').click();
+          else await page.locator('#analysis-mirror').tap();
+          await page.waitForTimeout(400);
+        } else if (mode !== 'original') {
+          await analysisChoose(page, mode, { tap: !view.desktop });
+        }
+        const info = await analysisInfo(page);
+        const fileName = `stage22-analysis-${view.name}-${mode}.png`;
+        await fullShot(page, fileName);
+        matrixShots += 1;
+        const top = await page.evaluate(() => {
+          const r = document.getElementById('top-controls').getBoundingClientRect();
+          return { bottom: +r.bottom.toFixed(2), height: +r.height.toFixed(2) };
+        });
+        const expected = mode === 'bw' ? 'bw' : mode === 'tones2' ? 'tones2' : 'original';
+        const pressed = info.modes.filter((item) => item.pressed === 'true').map((item) => item.id);
+        check(
+          pressed.join(',') === expected && (mode !== 'mirror' || info.mirror.pressed === 'true'),
+          `${label} · ${mode}: выбран нужный режим${mode === 'mirror' ? ' и нажато «Зеркало»' : ''}`,
+          { pressed, mirror: info.mirror.pressed },
+        );
+        check(
+          info.panel.visible &&
+            info.panel.inViewport &&
+            !info.panel.overflowX &&
+            !info.panel.overflowY &&
+            info.panel.rect.top >= top.bottom - 0.5,
+          `${label} · ${mode}: панель «Анализ» целиком на экране, без внутренней прокрутки, обрезаний и наложения на верхние кнопки`,
+          { panel: info.panel.rect, scrollH: info.panel.scrollH, clientH: info.panel.clientH, scrollW: info.panel.scrollW, clientW: info.panel.clientW, top },
+        );
+        check(
+          info.modes.length === 7 &&
+            info.modes.every((item) => item.rect.width >= 44 && item.rect.height >= 44 && item.labelFits && !item.overflow && item.visible),
+          `${label} · ${mode}: все 7 кнопок режимов видны, с зонами ≥44×44 и целыми подписями`,
+          { modes: info.modes.map((item) => ({ id: item.id, w: item.rect.width, h: item.rect.height, fits: item.labelFits, overflow: item.overflow })) },
+        );
+        check(
+          [info.done, info.mirror, info.reset].every((button) => button.visible && button.rect.width >= 44 && button.rect.height >= 44 && button.labelFits && !button.overflow),
+          `${label} · ${mode}: «Готово», «Зеркало», «Сбросить» видны, ≥44×44, подписи не обрезаны и не выходят за кнопку`,
+          { done: info.done.rect, mirror: info.mirror.rect, reset: info.reset.rect, fits: [info.done.labelFits, info.mirror.labelFits, info.reset.labelFits] },
+        );
+        const visibleSliders = [info.threshold, info.squint].filter((slider) => slider.visible);
+        check(
+          visibleSliders.length === (mode === 'tones2' ? 2 : 1) &&
+            visibleSliders.every((slider) => slider.rect.height >= 44 && slider.rect.width >= 100) &&
+            info.threshold.wrapHidden === (mode !== 'tones2') &&
+            info.threshold.wrapVisible === (mode === 'tones2'),
+          `${label} · ${mode}: ползунок «Прищур» виден всегда, «Граница света и тени» — только в «2 тонах»; зоны ползунков ≥44 px по высоте и ≥100 px по ширине`,
+          { visibleSliders: visibleSliders.map((slider) => slider.rect), wrapHidden: info.threshold.wrapHidden },
+        );
+        check(
+          info.modesStrip.role === 'group' && info.modesStrip.label === 'Режим отображения',
+          `${label} · ${mode}: группа режимов подписана «Режим отображения»`,
+          info.modesStrip,
+        );
+        const colors = (await analysisColors(page)).map((entry) => ({
+          ...entry,
+          contrast: +contrastRatio(parseRgb(entry.color), parseRgb(entry.bg)).toFixed(2),
+        }));
+        check(
+          colors.length >= 4 && colors.every((entry) => entry.contrast >= 4.5),
+          `${label} · ${mode}: контраст подписей панели на тёмном фоне ≥ 4.5:1`,
+          colors,
+        );
+        shots.push({
+          mode,
+          file: fileName,
+          panel: info.panel.rect,
+          scroll: [info.panel.scrollW, info.panel.clientW, info.panel.scrollH, info.panel.clientH],
+          modesStrip: view.name === 'phone-320x568-text200' ? { scrollW: info.modesStrip.scrollW, clientW: info.modesStrip.clientW, scrollable: info.modesStrip.scrollable, overflowX: info.modesStrip.overflowX } : undefined,
+        });
+      }
+      record(section, `layout_${view.name}`, {
+        viewport: view.viewport,
+        text: Boolean(view.text),
+        desktop: Boolean(view.desktop),
+        shots,
+      });
+    });
+  }
+  record(section, 'matrixShots', matrixShots);
+  log(section, `визуальная матрица: ${views.length} размеров × 4 режима = ${matrixShots} снимков stage22-analysis-<размер>-<режим>.png`);
+
+  /* --- Итог раздела --- */
+  const artifacts = fs
+    .readdirSync(OUT)
+    .filter((file) => file.startsWith('stage22-analysis-') && file.endsWith('.png'))
+    .sort();
+  record(section, 'artifacts', artifacts);
+  check(
+    artifacts.includes('stage22-analysis-desktop-1920x1080-original.png') &&
+      artifacts.includes('stage22-analysis-phone-320x568-mirror.png') &&
+      artifacts.includes('stage22-analysis-phone-390x844-tones2.png') &&
+      artifacts.includes('stage22-analysis-tablet-820x1180-original.png'),
+    '22: артефакты stage22-analysis-*.png созданы (матрица размеров и режимов)',
+    { count: artifacts.length },
+  );
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   log('START', `LAN URL: ${BASE_URL}; Edge: ${EDGE}`);
@@ -11796,6 +13624,7 @@ async function main() {
     ],
     ['20. Синхронизация вкладок (ишак 6)', sectionTabSync],
     ['21. Загрузка модели: «Для рисования» и «В Фото» ждут (ишак 3)', sectionModelLoadingGate],
+    ['22. Режим «Анализ»: 7 отображений, граница, прищур, зеркало (этап 22)', sectionAnalysis],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')

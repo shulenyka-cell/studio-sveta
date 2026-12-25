@@ -3182,3 +3182,626 @@ input {
   gap: 8px;
   margin-top: 12px;
 }
+
+/* ------------------------------------------------------------------ */
+/* Режим «Анализ»: панель тональных режимов                              */
+/* ------------------------------------------------------------------ */
+
+.analysis-icon-half {
+  fill: var(--accent);
+  stroke: none;
+}
+
+.analysis-trigger[aria-expanded="true"] {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(34, 44, 52, 0.94);
+}
+
+.analysis-panel {
+  position: absolute;
+  z-index: 6;
+  color: var(--ink);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 28px;
+  background: linear-gradient(180deg, rgba(35, 39, 46, 0.95) 0%, rgba(25, 28, 33, 0.96) 100%);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  -webkit-backdrop-filter: blur(26px) saturate(125%);
+  backdrop-filter: blur(26px) saturate(125%);
+  outline: none;
+  animation: panel-in 0.18s ease-out both;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+.analysis-panel::-webkit-scrollbar {
+  width: 8px;
+}
+
+.analysis-panel::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.analysis-panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.analysis-head {
+  margin-bottom: 6px;
+}
+
+.analysis-heading {
+  align-items: center;
+  gap: 9px;
+}
+
+.analysis-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.analysis-modes-wrap {
+  min-width: 0;
+}
+
+.analysis-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.analysis-mode {
+  flex: 1 1 3.6rem;
+  min-width: 0;
+  padding: 6px 4px;
+  border-radius: 10px;
+  font-size: 0.8125rem;
+}
+
+.analysis-mode[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.2);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.5);
+}
+
+.analysis-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.analysis-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.analysis-slider[hidden] {
+  display: none !important;
+}
+
+.analysis-slider .height-label {
+  margin-bottom: 2px;
+}
+
+.analysis-slider .analysis-range {
+  height: 44px;
+}
+
+.analysis-slider .height-ends {
+  line-height: 1.2;
+}
+
+.analysis-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.analysis-action {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 120px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.055);
+  color: #eaf2f8;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1.15;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease,
+    transform 0.12s ease;
+}
+
+.analysis-action:active {
+  /* Без transform: уменьшение 44-px цели на :active давало 42.68 px и
+     «проваливало» проверку минимальной зоны касания на сенсорных экранах. */
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.analysis-action[aria-pressed="true"] {
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(56, 189, 248, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.3);
+  color: #ffffff;
+}
+
+.analysis-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.analysis-action-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.analysis-mirror[aria-pressed="true"] .analysis-action-icon {
+  stroke: var(--accent);
+}
+
+/* Боковая раскладка: та же правая колонка, что у «Света» и «Сцены». */
+.app[data-layout="side"] .analysis-panel {
+  top: calc(var(--top-bar-bottom, 64px) + 10px);
+  right: calc(env(safe-area-inset-right, 0px) + 14px);
+  width: var(--panel-side-width, 332px);
+  max-height: calc(
+    100% - var(--top-bar-bottom, 64px) - 22px - env(safe-area-inset-bottom, 0px)
+  );
+  padding: 14px 18px 16px;
+}
+
+/* Нижняя раскладка: панель остаётся в зарезервированной зоне под моделью. */
+.app[data-layout="bottom"] .analysis-panel {
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  width: auto;
+  max-width: 768px;
+  max-height: var(--panel-bottom-height, 292px);
+  margin-inline: auto;
+  padding: 10px 18px;
+}
+
+.app[data-layout="bottom"] .analysis-head {
+  margin-bottom: 6px;
+}
+
+/* На широкой нижней панели режимы слева, ползунки и действия справа:
+   панель занимает < 292 px и не закрывает модель. */
+.app[data-layout="bottom"] .analysis-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  column-gap: 20px;
+  row-gap: 0;
+  align-items: start;
+}
+
+.app[data-layout="bottom"] .analysis-modes-wrap {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.app[data-layout="bottom"] .analysis-controls {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+/* Узкая нижняя панель (540–639 px, не телефон): режимы одной строкой сверху,
+   ползунки и действия — под ними в две колонки. */
+.app[data-layout="bottom"][data-narrow="true"] .analysis-panel {
+  padding: 10px 14px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .analysis-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .analysis-modes {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .analysis-mode {
+  padding: 5px 2px;
+  font-size: 0.75rem;
+}
+
+.app[data-layout="bottom"][data-narrow="true"] .analysis-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  column-gap: 16px;
+  align-items: start;
+}
+
+/* Крупный текст в боковой и широкой нижней раскладке: подписи режимов
+   переносятся по словам-кнопкам, панель прокручивается внутри себя. */
+.app[data-text-scale="large"]:not([data-phone="true"]) .analysis-panel .analysis-modes {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.app[data-text-scale="large"]:not([data-phone="true"]) .analysis-panel .analysis-mode {
+  flex: 1 1 auto;
+  min-width: max-content;
+  padding-inline: 8px;
+}
+
+.app[data-text-scale="large"] .analysis-head {
+  row-gap: 8px;
+}
+
+.app[data-text-scale="large"] .analysis-slider .slider-head {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.app[data-text-scale="large"] .analysis-slider .height-ends {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+/* --- Телефоны: компактная панель, режимы — горизонтальная лента --- */
+
+.app[data-phone="true"][data-layout="bottom"] .analysis-panel {
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  max-width: 560px;
+  /* На телефоне панель анализа не обязана помещаться в полосу панели света:
+     в режиме «2 тона» видны два ползунка. Разрешаем ей расти вверх до
+     верхних кнопок, чтобы все элементы были видны без внутренней прокрутки. */
+  max-height: calc(
+    100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px)
+  );
+  padding: 10px 12px;
+  border-radius: 22px;
+}
+
+.app[data-phone="true"][data-layout="side"] .analysis-panel {
+  top: calc(var(--top-bar-bottom, 64px) + 8px);
+  right: calc(env(safe-area-inset-right, 0px) + 8px);
+  width: var(--panel-side-width, 300px);
+  max-height: calc(
+    100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px)
+  );
+  padding: 10px 12px;
+  border-radius: 22px;
+}
+
+.app[data-phone="true"] .analysis-panel {
+  overscroll-behavior: contain;
+  overflow-y: auto;
+}
+
+.app[data-phone="true"] .analysis-head {
+  margin-bottom: 6px;
+  gap: 4px 6px;
+}
+
+.app[data-phone="true"] .analysis-heading {
+  gap: 8px;
+}
+
+.app[data-phone="true"] .analysis-title {
+  font-size: 1.125rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .analysis-body,
+.app[data-phone="true"][data-layout="side"] .analysis-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .analysis-controls,
+.app[data-phone="true"][data-layout="side"] .analysis-controls {
+  display: flex;
+  flex-direction: column;
+  /* data-narrow на телефоне тоже истинно: без этого ползунок и кнопки
+     сжимались по содержимому вместо ширины панели. */
+  align-items: stretch;
+  gap: 6px;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .analysis-modes,
+.app[data-phone="true"][data-layout="side"] .analysis-modes {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 4px;
+  overflow: visible;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .analysis-mode,
+.app[data-phone="true"][data-layout="side"] .analysis-mode {
+  /* max(44px, max-content) недопустим в CSS (intrinsic-ключ внутри max()),
+     поэтому ширину ≥44 px даёт padding 10px: «Ч/Б» = 24 + 20 = 44+ px. */
+  flex: 1 1 auto;
+  min-width: max-content;
+  min-height: 44px;
+  padding: 5px 10px;
+  font-size: 0.8125rem;
+}
+
+.app[data-phone="true"][data-layout="bottom"] .analysis-action,
+.app[data-phone="true"][data-layout="side"] .analysis-action {
+  flex: 1 1 110px;
+  padding: 8px 10px;
+  font-size: 0.8125rem;
+}
+
+/* Короткий альбомный телефон (844×390): ползунки в две колонки, если видны
+   оба (режим «2 тона»), и без декоративных подписей концов — панель целиком
+   помещается в высоту экрана без прокрутки. */
+.app[data-phone="true"][data-layout="side"] .analysis-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 6px 10px;
+  align-items: start;
+}
+
+.app[data-phone="true"][data-layout="side"] .analysis-slider .height-ends {
+  display: none;
+}
+
+/* Телефон с текстом 200%: две колонки ползунков и скрытые подписи концов
+   экономят высоту, чтобы панель в режиме «2 тона» целиком помещалась на
+   экране без внутренней прокрутки. */
+.app[data-phone="true"][data-text-scale="large"] .analysis-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 6px 10px;
+  align-items: start;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .analysis-slider .height-ends {
+  display: none;
+}
+
+/* Планшет с текстом 200% в нижней раскладке: два ползунка в две колонки и
+   разрешение панели быть чуть выше зарезервированной полосы, чтобы в режиме
+   «2 тона» ничего не обрезалось. */
+.app[data-text-scale="large"]:not([data-phone="true"])[data-layout="bottom"] .analysis-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 6px 10px;
+  align-items: start;
+}
+
+.app[data-text-scale="large"]:not([data-phone="true"])[data-layout="bottom"] .analysis-panel {
+  max-height: calc(
+    100% - var(--top-bar-bottom, 64px) - 16px - env(safe-area-inset-bottom, 0px)
+  );
+}
+
+.app[data-text-scale="large"]:not([data-phone="true"])[data-layout="bottom"] .analysis-slider .height-ends {
+  display: none;
+}
+
+/* Крупный текст в боковой панели (компьютер, планшет): двум кнопкам
+   «Зеркало» и «Сбросить» тесно в одной строке 332 px. Разрешаем им
+   перенестись на две строки, а не обрезать подпись «Сбросить». */
+.app[data-text-scale="large"] .analysis-action {
+  gap: 6px;
+  padding-inline: 8px;
+}
+
+.app[data-text-scale="large"] .analysis-actions {
+  gap: 6px;
+}
+
+.app[data-text-scale="large"]:not([data-phone="true"]) .analysis-action {
+  flex: 1 1 auto;
+  min-width: max-content;
+}
+
+/* Самый узкий телефон (320×568) с текстом 200%: крупные подписи режимов
+   складываются в пять строк и не оставляют места ползункам. Как и вкладки
+   «Сцены» на таких экранах, режимы становятся одной прокручиваемой строкой.
+   Подпись границы укорачивается до «Граница» (полное имя остаётся в
+   aria-label), числовой вывод скрыт (значение есть в aria-valuetext), иконки
+   действий декоративны — так панель всех режимов помещается по высоте. */
+@media (max-width: 360px) {
+  .app[data-phone="true"][data-text-scale="large"] .analysis-panel {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-head {
+    margin-bottom: 2px;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-body {
+    gap: 4px;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-controls {
+    gap: 4px;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-modes {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-mode {
+    flex: 0 0 auto;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-label-qualifier,
+  .app[data-phone="true"][data-text-scale="large"] .analysis-slider .brightness-value,
+  .app[data-phone="true"][data-text-scale="large"] .analysis-action-icon {
+    display: none;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-action {
+    gap: 0;
+    padding-inline: 6px;
+  }
+}
+
+/* Узкие телефоны (320–400 px) с обычным текстом: шесть верхних кнопок
+   укладываются в два ряда — левая тройка целиком в одну строку, правая под ней.
+   Порог 400 (а не 389): на 390×844 немногие 0.5 px не хватало, и «Анализ»
+   переносился третьим рядом. */
+@media (max-width: 400px) {
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .pill-button,
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .light-trigger {
+    gap: 4px;
+    padding: 5px 8px;
+    font-size: 0.8125rem;
+  }
+
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .button-icon,
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .light-icon {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+@media (max-width: 340px) {
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .pill-button,
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .light-trigger {
+    gap: 3px;
+    padding: 5px 6px;
+    font-size: 0.75rem;
+  }
+
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .button-icon,
+  .app[data-phone="true"][data-text-scale="normal"] .top-controls .light-icon {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+/* Узкая нижняя раскладка с текстом 200%: горизонтальные отступы верхних
+   кнопок компактнее, чтобы «Отменить» и «Для рисования» остались в одной
+   строке, а «Анализ» переносился на вторую — шапка не растёт до трёх рядов. */
+.app[data-text-scale="large"][data-layout="bottom"][data-narrow="true"]:not([data-phone="true"])
+  .top-controls
+  .pill-button,
+.app[data-text-scale="large"][data-layout="bottom"][data-narrow="true"]:not([data-phone="true"])
+  .top-controls
+  .light-trigger {
+  gap: 4px;
+  padding: 9px 10px;
+}
+
+.app[data-text-scale="large"][data-layout="bottom"][data-narrow="true"]:not([data-phone="true"])
+  .top-controls
+  .button-icon,
+.app[data-text-scale="large"][data-layout="bottom"][data-narrow="true"]:not([data-phone="true"])
+  .top-controls
+  .light-icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* Крупный текст (200%): кегль остаётся удвоенным, а горизонтальные поля,
+   промежуток и иконки чуть компактнее — шесть кнопок не отнимают у кадра
+   лишнюю строку на широких экранах. */
+.app[data-text-scale="large"] .top-controls .pill-button,
+.app[data-text-scale="large"] .top-controls .light-trigger {
+  gap: 4px;
+  padding: 9px 10px;
+}
+
+.app[data-text-scale="large"] .top-controls .button-icon,
+.app[data-text-scale="large"] .top-controls .light-icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* Шесть кнопок при 200% текста в нижней раскладке не помещаются в одну
+   строку с правой колонкой: на планшете-портрете 820 и в узком окне 540
+   левая группа («Отменить», «Для рисования», «Анализ») остаётся сверху,
+   а правая колонка («Свет», «В Фото», «Сцена») переносится ниже и
+   прижимается к правому краю. Иначе «Анализ» выталкивался на лишнюю
+   строку даже на 820, а на 540 «Для рисования» уезжало вниз. */
+.app[data-text-scale="large"][data-layout="bottom"]:not([data-phone="true"]) .top-controls {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.app[data-text-scale="large"][data-layout="bottom"]:not([data-phone="true"]) .top-right {
+  margin-left: auto;
+}
+
+/* Телефон с текстом 200%: компактнее поля, иконки и промежутки верхних
+   кнопок. На 568×320 левая тройка («Отменить», «Для рисования», «Анализ»)
+   тогда помещается в одну строку; без этого «Анализ» переносился третьим
+   рядом, шапка вырастала до 172 px и перекрывала подсказку первого запуска. */
+.app[data-phone="true"][data-text-scale="large"] .top-controls {
+  gap: 4px;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .top-left,
+.app[data-phone="true"][data-text-scale="large"] .top-right {
+  gap: 4px;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .top-controls .pill-button,
+.app[data-phone="true"][data-text-scale="large"] .top-controls .light-trigger {
+  gap: 2px;
+  padding: 6px 7px;
+}
+
+.app[data-phone="true"][data-text-scale="large"] .top-controls .button-icon,
+.app[data-phone="true"][data-text-scale="large"] .top-controls .light-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* Планшет-портрет 820×1180 с обычным текстом: шесть кнопок в строку не влезали
+   при прежних полях (856 px против 788) — «Анализ» и «Свет» переносились на
+   вторую строку, шапка росла с 50 до 108 px и при выбранной поверхности
+   менялся верхний резерв кадра. Чуть более узкие поля (9×11, gap 6) возвращают
+   все шесть кнопок в одну строку (≈754 px) без изменения кегля и высоты 50 px. */
+.app[data-layout="bottom"][data-narrow="false"]:not([data-phone="true"]):not([data-text-scale="large"])
+  .top-controls
+  .pill-button,
+.app[data-layout="bottom"][data-narrow="false"]:not([data-phone="true"]):not([data-text-scale="large"])
+  .top-controls
+  .light-trigger {
+  gap: 6px;
+  padding: 9px 11px;
+}

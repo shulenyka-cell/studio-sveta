@@ -56,6 +56,13 @@ import {
   type SceneState,
 } from './state';
 import { getSubject, type SubjectId } from './subjects';
+import {
+  DEFAULT_ANALYSIS,
+  analysisTones,
+  isAnalysisActive,
+  squintToSigma,
+  type AnalysisSettings,
+} from './analysis';
 
 /** Базовая высота головы в условных единицах сцены; от неё считается общий кадр. */
 export const MODEL_HEIGHT = 8;
@@ -122,6 +129,196 @@ export const LOOK = {
   /** Непрозрачность шариков-маркеров источников света (только показ, не свет сцены). */
   markerOpacity: 0.46,
 } as const;
+
+/**
+ * Параметры размытия «Прищур». Гауссово ядро разделяется на горизонтальный и
+ * вертикальный проходы; каждый проход читает не больше 17 текселей (радиус 8).
+ * При большом σ мишень сначала уменьшается в 2/4/8… раз каскадом усреднения
+ * 2×2 (иначе редкие выборки на уменьшенной мишени дают «эхо» силуэта), и лишь
+ * потом размывается гауссовым ядром. Поэтому экранный пиксель в худшем случае
+ * делает 34 выборки на уменьшенной мишени, а не на полном Retina-кадре.
+ */
+const ANALYSIS_BLUR_MAX_SIGMA_PX = 2.5;
+const ANALYSIS_BLUR_MAX_RADIUS = 8;
+const ANALYSIS_BLUR_MAX_DIVISOR = 64;
+const ANALYSIS_DOWNSAMPLE_LEVELS = 6;
+
+const ANALYSIS_POST_VERTEX = /* glsl */ `
+varying vec2 vUv;
+
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+/**
+ * Усреднение 2×2 при уменьшении мишени вдвое. Значения линейные и уже
+ * премультиплицированные альфой (так их отдаёт resolve MSAA-мишени сцены),
+ * поэтому простое среднее четырёх текселей не темнит и не светлит край.
+ */
+const ANALYSIS_DOWNSAMPLE_FRAGMENT = /* glsl */ `
+uniform sampler2D uTexture;
+uniform vec2 uTexel;
+varying vec2 vUv;
+
+void main() {
+  vec4 sum = texture2D(uTexture, vUv + uTexel * vec2(-0.5, -0.5));
+  sum += texture2D(uTexture, vUv + uTexel * vec2(0.5, -0.5));
+  sum += texture2D(uTexture, vUv + uTexel * vec2(-0.5, 0.5));
+  sum += texture2D(uTexture, vUv + uTexel * vec2(0.5, 0.5));
+  gl_FragColor = sum * 0.25;
+}
+`;
+
+/**
+ * Один проход разделимого гауссова размытия на уменьшенной мишени. Цвет до
+ * тонирования линеен, премультиплицирован альфой и не должен темнить прозрачный
+ * край: взвешиваем сами премультиплицированные значения и альфу, а на выходе
+ * оставляем результат тоже премультиплицированным — следующий проход и финал
+ * распремультиплицируют его сами.
+ */
+const ANALYSIS_BLUR_FRAGMENT = /* glsl */ `
+uniform sampler2D uTexture;
+uniform vec2 uStep;
+uniform float uSigma;
+uniform int uRadius;
+varying vec2 vUv;
+
+void main() {
+  float variance = max(uSigma * uSigma, 0.000001);
+  vec4 sum = texture2D(uTexture, vUv);
+  float total = 1.0;
+  for (int i = 1; i <= ${ANALYSIS_BLUR_MAX_RADIUS}; i++) {
+    if (i > uRadius) break;
+    float offset = float(i);
+    float weight = exp(-0.5 * offset * offset / variance);
+    sum += texture2D(uTexture, vUv + uStep * offset) * weight;
+    sum += texture2D(uTexture, vUv - uStep * offset) * weight;
+    total += 2.0 * weight;
+  }
+  gl_FragColor = sum / total;
+}
+`;
+
+/**
+ * Финальный проход analysis-цепочки. Сцена до этого отрисована в линейную
+ * half-float мишень БЕЗ toneMapping (three не тонирует рендер в мишень).
+ * Здесь дословно повторены NeutralToneMapping и sRGB-кодирование из three
+ * r187 (tonemapping_pars_fragment.glsl.js, colorspace_pars_fragment.glsl.js),
+ * затем — светлота sRGB, квантование и (для «Оригинала») та же dithering(),
+ * что three применяет к материалам. Dithering материалов на время рендера в
+ * мишень отключён: иначе шум попал бы в линейные значения до тонирования и
+ * усилился бы в тенях при sRGB-кодировании. Вход премультиплицирован альфой:
+ * перед тонированием цвет распремультиплицируется, а на выходе снова
+ * умножается на альфу — так требует холст с premultipliedAlpha.
+ */
+const ANALYSIS_FINAL_FRAGMENT = /* glsl */ `
+uniform sampler2D uTexture;
+uniform sampler2D uAlphaTexture;
+uniform float uToneMappingExposure;
+uniform float uThreshold;
+uniform int uMode;
+uniform int uLevels;
+uniform int uMirrored;
+uniform int uDithering;
+varying vec2 vUv;
+
+vec3 neutralToneMapping(vec3 color) {
+  const float startCompression = 0.8 - 0.04;
+  const float desaturation = 0.15;
+
+  color *= uToneMappingExposure;
+  float x = min(color.r, min(color.g, color.b));
+  float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+  color -= offset;
+  float peak = max(color.r, max(color.g, color.b));
+  if (peak < startCompression) return color;
+  float d = 1.0 - startCompression;
+  float newPeak = 1.0 - d * d / (peak + d - startCompression);
+  color *= newPeak / peak;
+  float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+  return mix(color, vec3(newPeak), g);
+}
+
+vec3 linearToSrgb(vec3 value) {
+  value = clamp(value, 0.0, 1.0);
+  return mix(
+    pow(value, vec3(0.41666)) * 1.055 - vec3(0.055),
+    value * 12.92,
+    vec3(lessThanEqual(value, vec3(0.0031308)))
+  );
+}
+
+vec3 srgbToLinear(vec3 value) {
+  return mix(
+    pow((value + vec3(0.055)) / vec3(1.055), vec3(2.4)),
+    value / vec3(12.92),
+    vec3(lessThanEqual(value, vec3(0.04045)))
+  );
+}
+
+float grayLevel(vec3 encoded) {
+  vec3 linear = srgbToLinear(clamp(encoded, 0.0, 1.0));
+  float luminance = dot(linear, vec3(0.2126, 0.7152, 0.0722));
+  float value = clamp(luminance, 0.0, 1.0);
+  if (value <= 0.0031308) return value * 12.92;
+  float encodedGray = 1.055 * pow(value, 1.0 / 2.4) - 0.055;
+  // Как и в analysis.ts: при value = 1 float даёт 0.99999994, а белый
+  // должен быть ровно 1.0, чтобы граница 100% оставляла его белым.
+  return encodedGray >= 0.999999 ? 1.0 : encodedGray;
+}
+
+highp float analysisRand(const in vec2 uv) {
+  const highp float a = 12.9898;
+  const highp float b = 78.233;
+  const highp float c = 43758.5453;
+  highp float dt = dot(uv.xy, vec2(a, b));
+  highp float sn = mod(dt, 3.141592653589793);
+  return fract(sin(sn) * c);
+}
+
+vec3 dithering(vec3 color) {
+  float grid_position = analysisRand(gl_FragCoord.xy);
+  vec3 dither_shift_RGB = vec3(0.25 / 255.0, -0.25 / 255.0, 0.25 / 255.0);
+  dither_shift_RGB = mix(2.0 * dither_shift_RGB, -2.0 * dither_shift_RGB, grid_position);
+  return color + dither_shift_RGB;
+}
+
+void main() {
+  vec2 uv = vec2(uMirrored == 1 ? 1.0 - vUv.x : vUv.x, vUv.y);
+  vec4 texel = texture2D(uTexture, uv);
+  // Силуэт для «Прищура» остаётся резким: размывается только цвет внутри
+  // контура, а альфа берётся из неразмытой сцены. Иначе край растворялся бы
+  // в фоне (и квантованные тона выцветали бы), а кольца альфы давали бы ореол.
+  float alpha = clamp(texture2D(uAlphaTexture, uv).a, 0.0, 1.0);
+  float colorAlpha = clamp(texel.a, 0.0, 1.0);
+  vec3 straight = colorAlpha > 0.000001 ? texel.rgb / colorAlpha : vec3(0.0);
+  vec3 mapped = neutralToneMapping(max(straight, vec3(0.0)));
+  vec3 encoded = linearToSrgb(mapped);
+  // Шум дизеринга — только для «Оригинала» (там он повторяет прямой путь
+  // three). В тональных режимах он сдвигал бы белую точку через границу.
+  if (uDithering == 1 && uMode == 0) encoded = dithering(encoded);
+
+  vec3 result = encoded;
+  if (uMode == 1) {
+    result = vec3(grayLevel(encoded));
+  } else if (uMode == 2) {
+    float level = grayLevel(encoded);
+    if (uLevels == 2) {
+      level = level >= uThreshold ? 1.0 : 0.0;
+    } else {
+      float steps = float(uLevels - 1);
+      level = floor(level * steps + 0.5) / steps;
+    }
+    result = vec3(level);
+  }
+
+  // У холста premultipliedAlpha: полупрозрачный край (MSAA или прищур) должен
+  // хранить уже умноженный на альфу цвет, иначе браузер покажет светлый ореол.
+  gl_FragColor = vec4(result * alpha, alpha);
+}
+`;
 
 export type SceneErrorKind = 'webgl' | 'model';
 
@@ -198,6 +395,29 @@ export class StudioScene {
   >;
   /** Учебные aids видны в обычной сцене; в «Для рисования» и в снимке — нет. */
   private studyAidsVisible = true;
+  /** Настройки режима «Анализ» (копия state.analysis) и признак активной пост-цепочки. */
+  private analysis: AnalysisSettings = { ...DEFAULT_ANALYSIS };
+  private analysisActive = false;
+  /** Мишень сцены в линейном HDR (полный буфер холста) и две мишени размытия. */
+  private readonly analysisSceneTarget: THREE.WebGLRenderTarget;
+  private readonly analysisBlurA: THREE.WebGLRenderTarget;
+  private readonly analysisBlurB: THREE.WebGLRenderTarget;
+  /** Промежуточные мишени каскадного уменьшения 2×2 перед размытием. */
+  private readonly analysisDownTargets: THREE.WebGLRenderTarget[] = [];
+  /** Полноэкранный проход: blur-материал и финальный материал меняются местами. */
+  private readonly analysisPostScene = new THREE.Scene();
+  private readonly analysisPostCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private readonly analysisPostGeometry = new THREE.PlaneGeometry(2, 2);
+  private readonly analysisPostMesh: THREE.Mesh;
+  private readonly analysisDownsampleMaterial: THREE.ShaderMaterial;
+  private readonly analysisBlurMaterial: THREE.ShaderMaterial;
+  private readonly analysisFinalMaterial: THREE.ShaderMaterial;
+  /**
+   * Материалы, у которых dithering временно снят на время рендера в мишень.
+   * Храним исходное значение, чтобы вернуть его при возврате к прямому пути.
+   */
+  private readonly suppressedDithering = new Map<THREE.Material, boolean>();
+  private readonly analysisDrawingSize = new THREE.Vector2();
   private readonly loader = new GLTFLoader();
   private readonly resizeObserver: ResizeObserver;
   private readonly plaster: THREE.MeshStandardMaterial;
@@ -249,6 +469,112 @@ export class StudioScene {
     // Классическая карта сравнения глубин с мягким фильтром PCF: без обрывов
     // VSM и без предупреждений о PCFSoftShadowMap в three r187.
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    // Режим «Анализ»: сцена идёт в линейную half-float мишень, затем blur- и
+    // финальный проходы. Полноэкранный проход не использует tone mapping three
+    // (его формулы перенесены в ANALYSIS_FINAL_FRAGMENT).
+    this.analysisSceneTarget = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      depthBuffer: true,
+      stencilBuffer: false,
+      // На настольном профиле сохраняем MSAA сцены; на сенсорном он выключен.
+      samples: this.quality.antialias ? 4 : 0,
+    });
+    this.analysisBlurA = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      depthBuffer: false,
+      stencilBuffer: false,
+      samples: 0,
+    });
+    this.analysisBlurB = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      depthBuffer: false,
+      stencilBuffer: false,
+      samples: 0,
+    });
+    for (const target of [this.analysisSceneTarget, this.analysisBlurA, this.analysisBlurB]) {
+      target.texture.colorSpace = THREE.LinearSRGBColorSpace;
+      target.texture.minFilter = THREE.LinearFilter;
+      target.texture.magFilter = THREE.LinearFilter;
+      target.texture.wrapS = THREE.ClampToEdgeWrapping;
+      target.texture.wrapT = THREE.ClampToEdgeWrapping;
+      target.texture.generateMipmaps = false;
+    }
+    this.analysisSceneTarget.texture.name = 'AnalysisScene';
+    this.analysisBlurA.texture.name = 'AnalysisBlurH';
+    this.analysisBlurB.texture.name = 'AnalysisBlurV';
+    for (let level = 0; level < ANALYSIS_DOWNSAMPLE_LEVELS; level += 1) {
+      const target = new THREE.WebGLRenderTarget(1, 1, {
+        type: THREE.HalfFloatType,
+        format: THREE.RGBAFormat,
+        depthBuffer: false,
+        stencilBuffer: false,
+        samples: 0,
+      });
+      target.texture.colorSpace = THREE.LinearSRGBColorSpace;
+      target.texture.minFilter = THREE.LinearFilter;
+      target.texture.magFilter = THREE.LinearFilter;
+      target.texture.wrapS = THREE.ClampToEdgeWrapping;
+      target.texture.wrapT = THREE.ClampToEdgeWrapping;
+      target.texture.generateMipmaps = false;
+      target.texture.name = `AnalysisDown${level + 1}`;
+      this.analysisDownTargets.push(target);
+    }
+    this.analysisDownsampleMaterial = new THREE.ShaderMaterial({
+      name: 'AnalysisDownsample',
+      uniforms: {
+        uTexture: { value: null },
+        uTexel: { value: new THREE.Vector2(1, 1) },
+      },
+      vertexShader: ANALYSIS_POST_VERTEX,
+      fragmentShader: ANALYSIS_DOWNSAMPLE_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+      toneMapped: false,
+    });
+    this.analysisBlurMaterial = new THREE.ShaderMaterial({
+      name: 'AnalysisBlur',
+      uniforms: {
+        uTexture: { value: null },
+        uStep: { value: new THREE.Vector2() },
+        uSigma: { value: 1 },
+        uRadius: { value: 1 },
+      },
+      vertexShader: ANALYSIS_POST_VERTEX,
+      fragmentShader: ANALYSIS_BLUR_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+      toneMapped: false,
+    });
+    this.analysisFinalMaterial = new THREE.ShaderMaterial({
+      name: 'AnalysisFinal',
+      uniforms: {
+        uTexture: { value: null },
+        uAlphaTexture: { value: null },
+        uToneMappingExposure: { value: LOOK.exposure },
+        uThreshold: { value: 0.5 },
+        uMode: { value: 0 },
+        uLevels: { value: 2 },
+        uMirrored: { value: 0 },
+        uDithering: { value: LOOK.dithering ? 1 : 0 },
+      },
+      vertexShader: ANALYSIS_POST_VERTEX,
+      fragmentShader: ANALYSIS_FINAL_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+      toneMapped: false,
+    });
+    this.analysisPostMesh = new THREE.Mesh(this.analysisPostGeometry, this.analysisFinalMaterial);
+    this.analysisPostMesh.name = 'AnalysisPostQuad';
+    this.analysisPostMesh.frustumCulled = false;
+    this.analysisPostScene.add(this.analysisPostMesh);
+    this.analysisPostScene.name = 'AnalysisPostScene';
 
     // Физически корректные отражения: светлая студийная среда префильтруется
     // PMREM один раз при создании сцены. Это не меняет фон холста (alpha), но
@@ -415,11 +741,35 @@ export class StudioScene {
   /** Применяет состояние сцены: выбранную модель, позу, положение света и масштаб камеры. */
   apply(state: SceneState): void {
     this.state = state;
+    this.setAnalysis(state.analysis);
     this.ensureSubject(state.subject);
     this.applyLightAndPose();
     this.applyEnvironment();
     this.updateCamera();
     this.requestRender();
+  }
+
+  /**
+   * Применяет настройки «Анализа»: режим, границу света и тени, прищур и
+   * зеркало. При активном анализе маркеры ламп скрываются (как учебные aids),
+   * а сцена рисуется через линейную мишень и финальный шейдер. При возврате
+   * к «Оригиналу» без прищура и зеркала путь рендера и dithering материалов
+   * возвращаются к прежним.
+   */
+  setAnalysis(settings: AnalysisSettings): void {
+    const next: AnalysisSettings = { ...settings };
+    const active = isAnalysisActive(next);
+    const wasActive = this.analysisActive;
+    this.analysis = next;
+    this.analysisActive = active;
+    if (!active && wasActive) this.restoreSceneDithering();
+    this.syncLampMarkersVisibility();
+    this.requestRender();
+  }
+
+  /** Маркеры ламп — учебный aid: видны только вне анализа и вне «Для рисования». */
+  private syncLampMarkersVisibility(): void {
+    this.lampMarkersGroup.visible = this.studyAidsVisible && !this.analysisActive;
   }
 
   /**
@@ -910,7 +1260,7 @@ export class StudioScene {
     const next = visible === true;
     if (this.studyAidsVisible === next) return;
     this.studyAidsVisible = next;
-    this.lampMarkersGroup.visible = next;
+    this.syncLampMarkersVisibility();
     this.requestRender();
   }
 
@@ -1030,6 +1380,152 @@ export class StudioScene {
   }
 
   /**
+   * Временно снимает dithering со всех материалов сцены, у которых он включён
+   * (гипс, материалы фона и поверхности, возможные оригинальные материалы).
+   * Программы three кэшируют по признаку dithering, поэтому после первой
+   * смены доступны обе; при возврате к прямому пути dithering возвращается.
+   */
+  private suppressSceneDithering(): void {
+    this.scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (mesh.isMesh !== true) return;
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        if (!material || !material.dithering || this.suppressedDithering.has(material)) continue;
+        this.suppressedDithering.set(material, true);
+        material.dithering = false;
+        material.needsUpdate = true;
+      }
+    });
+  }
+
+  /** Возвращает материалам исходный dithering (после анализа или перед прямым кадром). */
+  private restoreSceneDithering(): void {
+    for (const [material, original] of this.suppressedDithering) {
+      if (material.dithering !== original) {
+        material.dithering = original;
+        material.needsUpdate = true;
+      }
+    }
+    this.suppressedDithering.clear();
+  }
+
+  /**
+   * Рисует сцену в текущий буфер рендерера. Без активного анализа это прежний
+   * прямой путь (один render в холст). С активным анализом — мишень, при
+   * необходимости два прохода «прищура» и финальный шейдер в холст.
+   */
+  private renderSceneToCanvas(camera: THREE.Camera): void {
+    if (!this.analysisActive) {
+      this.restoreSceneDithering();
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, camera);
+      return;
+    }
+    this.renderAnalysisToCanvas(camera);
+  }
+
+  private renderAnalysisToCanvas(camera: THREE.Camera): void {
+    const size = this.renderer.getDrawingBufferSize(this.analysisDrawingSize);
+    const width = Math.max(1, Math.round(size.x));
+    const height = Math.max(1, Math.round(size.y));
+    const settings = this.analysis;
+
+    // Шум материалов должен попасть в кадр ПОСЛЕ тонирования и sRGB, как в
+    // прямом пути, а не в линейную мишень. Снимаем его здесь и повторяем
+    // dithering() в финальном шейдере (gl_FragCoord совпадает с пикселем сцены).
+    this.suppressSceneDithering();
+    if (this.analysisSceneTarget.width !== width || this.analysisSceneTarget.height !== height) {
+      this.analysisSceneTarget.setSize(width, height);
+    }
+    this.renderer.setRenderTarget(this.analysisSceneTarget);
+    this.renderer.render(this.scene, camera);
+
+    let source: THREE.Texture = this.analysisSceneTarget.texture;
+    if (settings.squint > 0) {
+      const sigmaFull = squintToSigma(settings.squint) * height;
+      let divisor = 1;
+      while (
+        divisor < ANALYSIS_BLUR_MAX_DIVISOR &&
+        sigmaFull / divisor > ANALYSIS_BLUR_MAX_SIGMA_PX
+      ) {
+        divisor *= 2;
+      }
+      const blurWidth = Math.max(1, Math.round(width / divisor));
+      const blurHeight = Math.max(1, Math.round(height / divisor));
+      const sigmaTarget = Math.max(sigmaFull / divisor, 0.0001);
+      const radius = Math.min(
+        ANALYSIS_BLUR_MAX_RADIUS,
+        Math.max(1, Math.ceil(3 * sigmaTarget)),
+      );
+      // Сколько раз уменьшаем мишень вдвое (divisor — степень двойки).
+      let levels = 0;
+      for (let rest = divisor; rest > 1; rest /= 2) levels += 1;
+      // Каскад 2×2: каждая ступень усредняет предыдущую мишень, поэтому к
+      // размытию остаётся только честная гауссиана σTarget на уменьшенной сетке.
+      // Раньше выборки на уменьшенной мишени шли с шагом в divisor исходных
+      // пикселей, оставляя редкие «эхо» силуэта вдоль краёв.
+      if (levels > 0) {
+        this.analysisPostMesh.material = this.analysisDownsampleMaterial;
+        const down = this.analysisDownsampleMaterial.uniforms;
+        let sourceWidth = width;
+        let sourceHeight = height;
+        for (let step = 1; step <= levels; step += 1) {
+          const target = this.analysisDownTargets[step - 1];
+          const downWidth =
+            step === levels ? blurWidth : Math.max(1, Math.round(width / 2 ** step));
+          const downHeight =
+            step === levels ? blurHeight : Math.max(1, Math.round(height / 2 ** step));
+          if (target.width !== downWidth || target.height !== downHeight) {
+            target.setSize(downWidth, downHeight);
+          }
+          down.uTexture.value = source;
+          (down.uTexel.value as THREE.Vector2).set(1 / sourceWidth, 1 / sourceHeight);
+          this.renderer.setRenderTarget(target);
+          this.renderer.render(this.analysisPostScene, this.analysisPostCamera);
+          source = target.texture;
+          sourceWidth = downWidth;
+          sourceHeight = downHeight;
+        }
+      }
+      if (this.analysisBlurA.width !== blurWidth || this.analysisBlurA.height !== blurHeight) {
+        this.analysisBlurA.setSize(blurWidth, blurHeight);
+        this.analysisBlurB.setSize(blurWidth, blurHeight);
+      }
+      const uniforms = this.analysisBlurMaterial.uniforms;
+      uniforms.uSigma.value = sigmaTarget;
+      uniforms.uRadius.value = radius;
+      this.analysisPostMesh.material = this.analysisBlurMaterial;
+
+      // Горизонтальный проход: уменьшенная мишень (или сцена при divisor = 1) → A.
+      uniforms.uTexture.value = source;
+      (uniforms.uStep.value as THREE.Vector2).set(1 / blurWidth, 0);
+      this.renderer.setRenderTarget(this.analysisBlurA);
+      this.renderer.render(this.analysisPostScene, this.analysisPostCamera);
+      // Вертикальный проход: мишень A → мишень B.
+      uniforms.uTexture.value = this.analysisBlurA.texture;
+      (uniforms.uStep.value as THREE.Vector2).set(0, 1 / blurHeight);
+      this.renderer.setRenderTarget(this.analysisBlurB);
+      this.renderer.render(this.analysisPostScene, this.analysisPostCamera);
+
+      source = this.analysisBlurB.texture;
+    }
+
+    const finalUniforms = this.analysisFinalMaterial.uniforms;
+    finalUniforms.uTexture.value = source;
+    finalUniforms.uAlphaTexture.value = this.analysisSceneTarget.texture;
+    finalUniforms.uToneMappingExposure.value = LOOK.exposure;
+    finalUniforms.uThreshold.value = settings.threshold / 100;
+    finalUniforms.uMode.value = settings.mode === 'original' ? 0 : settings.mode === 'bw' ? 1 : 2;
+    finalUniforms.uLevels.value = analysisTones(settings.mode) ?? 2;
+    finalUniforms.uMirrored.value = settings.mirrored ? 1 : 0;
+    finalUniforms.uDithering.value = LOOK.dithering ? 1 : 0;
+    this.analysisPostMesh.material = this.analysisFinalMaterial;
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.analysisPostScene, this.analysisPostCamera);
+  }
+
+  /**
    * Рисует текущее состояние сцены прямо сейчас, не дожидаясь кадра
    * браузера. Нужен для снимка: холст WebGL сразу содержит ровно то, что
    * увидит художник, и его можно скопировать в PNG в том же жесте.
@@ -1037,7 +1533,7 @@ export class StudioScene {
    */
   renderNow(): boolean {
     if (this.disposed || !this.activeSubject) return false;
-    this.renderer.render(this.scene, this.camera);
+    this.renderSceneToCanvas(this.camera);
     return true;
   }
 
@@ -1095,7 +1591,9 @@ export class StudioScene {
     try {
       this.renderer.setPixelRatio(1);
       this.renderer.setSize(w, h, false);
-      this.renderer.render(this.scene, photoCamera);
+      // Снимок идёт через тот же путь, что и экран: при активном анализе
+      // применяются режим, порог, прищур и зеркало; иначе — прежний прямой кадр.
+      this.renderSceneToCanvas(photoCamera);
       const context = snapshot.getContext('2d');
       if (!context) throw new Error('Браузер не дал скопировать снимок');
       // Прозрачный кадр WebGL копируем как есть; серый фон добавит сборка PNG.
@@ -1106,7 +1604,9 @@ export class StudioScene {
       this.renderer.setPixelRatio(this.pixelRatio);
       this.renderer.setSize(this.width, this.height, false);
       this.updateCamera();
-      this.renderer.render(this.scene, this.camera);
+      // Экранный кадр тоже перерисовывается через активную цепочку: иначе после
+      // «В Фото» с анализом на холсте остался бы необработанный кадр.
+      this.renderSceneToCanvas(this.camera);
     }
     return snapshot;
   }
@@ -1157,6 +1657,17 @@ export class StudioScene {
     this.plaster.dispose();
     this.scene.environment = null;
     this.environmentTarget.dispose();
+    this.analysisSceneTarget.dispose();
+    this.analysisBlurA.dispose();
+    this.analysisBlurB.dispose();
+    for (const target of this.analysisDownTargets) target.dispose();
+    this.analysisDownTargets.length = 0;
+    this.analysisPostGeometry.dispose();
+    this.analysisDownsampleMaterial.dispose();
+    this.analysisBlurMaterial.dispose();
+    this.analysisFinalMaterial.dispose();
+    this.analysisPostScene.remove(this.analysisPostMesh);
+    this.suppressedDithering.clear();
     this.renderer.dispose();
   }
 }
