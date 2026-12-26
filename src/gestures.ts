@@ -1,8 +1,9 @@
 /**
  * Жесты сцены: один палец (или левая кнопка мыши) вращает голову, два пальца
- * меняют масштаб и одновременно перемещают увеличенный кадр (середина между
+ * меняют масштаб и одновременно свободно перемещают кадр (середина между
  * пальцами ведёт кадр за собой), колесо мыши масштабирует на компьютере,
- * правая или средняя кнопка мыши перемещает увеличенный кадр.
+ * правая или средняя кнопка мыши, а также Пробел + левая кнопка перемещают
+ * кадр при любом масштабе.
  *
  * GestureTracker — чистая логика без DOM, её легко проверить тестами.
  * attachSceneGestures — привязка Pointer Events к холсту сцены. Панель света
@@ -175,6 +176,36 @@ export function wheelZoomFactor(deltaY: number, deltaMode = 0): number {
   return Math.exp(-clamp(pixels, -600, 600) * WHEEL_ZOOM_SPEED);
 }
 
+/**
+ * Намерение жеста по указателю до касания холста: 'pan' — перемещение кадра,
+ * 'rotate' — вращение модели, null — кнопка не участвует в управлении камерой.
+ * Мышь: левая кнопка вращает, но с зажатым Пробелом (panModifierActive) тоже
+ * перемещает кадр; средняя и правая кнопки всегда перемещают кадр. Касание,
+ * перо и стилус всегда начинают с вращения (двумя пальцами трекер сам
+ * переключается на pinch/pan). Намерение фиксируется в момент нажатия и не
+ * меняется, если Пробел отпустить или нажать посреди жеста.
+ */
+export function pointerIntent(
+  pointerType: string,
+  button: number,
+  panModifierActive: boolean,
+): 'rotate' | 'pan' | null {
+  if (pointerType !== 'mouse') return 'rotate';
+  if (button === 1 || button === 2) return 'pan';
+  if (button === 0) return panModifierActive ? 'pan' : 'rotate';
+  return null;
+}
+
+export interface SceneGestureOptions {
+  /**
+   * Зажат ли модификатор альтернативного перемещения (Пробел). Спрашивается
+   * только в момент нажатия левой кнопки мыши; тач-путь не зависит от него.
+   */
+  isPanModifierActive?: () => boolean;
+  /** Модификатор действительно использован для старта перемещения (для подавления клика Пробелом). */
+  onPanModifierUse?: () => void;
+}
+
 export interface SceneGestureHandlers {
   /** Сдвиг указателя в CSS-пикселях за одно событие. */
   onRotate(dxPx: number, dyPx: number): void;
@@ -186,7 +217,7 @@ export interface SceneGestureHandlers {
     midX: number;
     midY: number;
   }): void;
-  /** Сдвиг увеличенного кадра (правая/средняя кнопка мыши), CSS-пиксели. */
+  /** Сдвиг кадра (правая/средняя кнопка мыши, Пробел + левая кнопка, два пальца), CSS-пиксели. */
   onPan(dxPx: number, dyPx: number): void;
   /**
    * Колесо мыши/тачпада. Серия wheel-событий не имеет явного конца, поэтому
@@ -207,10 +238,31 @@ export interface SceneGesturesHandle {
   reset(): void;
   /** Снять все обработчики. */
   dispose(): void;
+  /**
+   * Принять уже активный указатель, pointerdown которого пришёл не на холст
+   * (например, палец начал жест на оверлее визира и был передан камере при
+   * постановке второго пальца). Ведёт себя как onPointerDown холста: вставляет
+   * указатель в трекер, захватывает его на холсте (чтобы движение и подъём
+   * приходили в canvas-слушатели при любом положении пальца) и запускает
+   * операцию onGestureStart, если трекер был пуст. intent='pan' используется
+   * для ПКМ/средней кнопки/Пробел + ЛКМ на оверлее инструмента. Координаты —
+   * client CSS px, то же пространство, что у Pointer Events. Уже известный
+   * указатель игнорируется (идемпотентно), возвращается факт принятия.
+   */
+  adoptPointer(
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    intent?: 'rotate' | 'pan',
+  ): boolean;
 }
 
 /** Подключает жесты к холсту сцены. */
-export function attachSceneGestures(canvas: HTMLCanvasElement, handlers: SceneGestureHandlers): SceneGesturesHandle {
+export function attachSceneGestures(
+  canvas: HTMLCanvasElement,
+  handlers: SceneGestureHandlers,
+  options: SceneGestureOptions = {},
+): SceneGesturesHandle {
   const tracker = new GestureTracker();
 
   // Браузер присылает pointermove для двух пальцев по очереди. Если применять
@@ -280,8 +332,10 @@ export function attachSceneGestures(canvas: HTMLCanvasElement, handlers: SceneGe
 
   const onPointerDown = (event: PointerEvent): void => {
     const isMouse = event.pointerType === 'mouse';
-    if (isMouse && event.button !== 0 && event.button !== 1 && event.button !== 2) return;
-    const intent: 'rotate' | 'pan' = isMouse && event.button !== 0 ? 'pan' : 'rotate';
+    const panModifier = isMouse && event.button === 0 && (options.isPanModifierActive?.() ?? false);
+    const intent = pointerIntent(event.pointerType, event.button, panModifier);
+    if (intent === null) return;
+    if (panModifier) options.onPanModifierUse?.();
     // Повторный pointerdown с тем же id без признака нового касания не должен
     // сбрасывать базу уже идущего жеста.
     if (!(event.isPrimary && tracker.pointerCount > 0) && tracker.has(event.pointerId)) return;
@@ -350,6 +404,10 @@ export function attachSceneGestures(canvas: HTMLCanvasElement, handlers: SceneGe
   // не сработал или Safari прислал pointerup мимо холста, палец всё равно
   // выбывает из трекера и не остаётся «зависшим».
   const onWindowPointerEnd = (event: PointerEvent): void => {
+    // Потеря захвата на чужом элементе (например, оверлей визира отпустил
+    // палец, когда захват перешёл к холсту) не означает конца указателя.
+    // Свой lostpointercapture холст получает с target === canvas.
+    if (event.type === 'lostpointercapture' && event.target !== canvas) return;
     if (!tracker.has(event.pointerId)) return;
     finishPointer(event.pointerId, event.clientX, event.clientY);
   };
@@ -394,6 +452,31 @@ export function attachSceneGestures(canvas: HTMLCanvasElement, handlers: SceneGe
     }
     pinchBuffer = null;
     tracker.reset();
+  };
+
+  const adoptPointer = (
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    intent: 'rotate' | 'pan' = 'rotate',
+  ): boolean => {
+    if (!Number.isFinite(pointerId) || !Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+      return false;
+    }
+    if (tracker.has(pointerId)) return false;
+    // Как onPointerDown: сначала закрываем возможный отложенный pinch-кадр,
+    // затем захватываем указатель на холсте и добавляем его в трекер.
+    const wasEmpty = tracker.pointerCount === 0;
+    emitPendingPinch();
+    const result = tracker.down(pointerId, clientX, clientY, intent, false);
+    if (result === 'ignored') return false;
+    try {
+      canvas.setPointerCapture(pointerId);
+    } catch {
+      // Захват не критичен: пока палец над холстом, события идут на него.
+    }
+    if (wasEmpty) handlers.onGestureStart?.();
+    return true;
   };
 
   canvas.addEventListener('pointerdown', onPointerDown);
@@ -445,5 +528,5 @@ export function attachSceneGestures(canvas: HTMLCanvasElement, handlers: SceneGe
     document.removeEventListener('gesturechange', preventDefault as EventListener);
   };
 
-  return { reset, dispose };
+  return { reset, dispose, adoptPointer };
 }

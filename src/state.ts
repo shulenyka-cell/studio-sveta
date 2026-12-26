@@ -87,7 +87,7 @@ export const LIMITS = {
   /** Масштаб камеры: 1 — исходный кадр. */
   zoomMin: 0.55,
   zoomMax: 1.9,
-  /** Предел сдвига увеличенного кадра в мировых единицах (страховка при загрузке). */
+  /** Предел свободного сдвига кадра в мировых единицах при любом масштабе. */
   panMax: 4,
   /** Высота света задана углом подъёма луча от центра головы, градусы. */
   elevationMin: -55,
@@ -213,9 +213,9 @@ export interface SceneState {
   pitch: number;
   /** Масштаб в пределах [zoomMin, zoomMax]. */
   zoom: number;
-  /** Сдвиг увеличенного кадра по X (мировые единицы, + вправо). */
+  /** Сдвиг кадра по X (мировые единицы, + вправо); доступен при любом масштабе. */
   panX: number;
-  /** Сдвиг увеличенного кадра по Y (мировые единицы, + вниз). */
+  /** Сдвиг кадра по Y (мировые единицы, + вниз); доступен при любом масштабе. */
   panY: number;
   /** Направление на первую лампу вокруг головы, градусы [0, 360). */
   azimuth: number;
@@ -626,14 +626,15 @@ export function validateState(raw: unknown): SceneState | null {
   // Настройки композиции обязательны в v8: отсутствие или битое поле — невалидный снимок.
   const composition = readCompositionSettings(value.composition);
   if (composition === null) return null;
-  const zoomed = value.zoom > 1;
   return {
     version: STATE_VERSION,
     yaw: normalizeAngle(value.yaw),
     pitch: value.pitch,
     zoom: value.zoom,
-    panX: zoomed ? value.panX : 0,
-    panY: zoomed ? value.panY : 0,
+    // Свободное кадрирование не зависит от масштаба: сдвиг при zoom ≤ 1
+    // сохраняется (границы уже проверены выше).
+    panX: value.panX,
+    panY: value.panY,
     azimuth: normalizeAngle(value.azimuth),
     elevation: value.elevation,
     primaryLight,
@@ -716,9 +717,21 @@ export function withZoomFactor(state: SceneState, factor: number): SceneState {
   if (!Number.isFinite(factor) || factor <= 0) return state;
   const zoom = clamp(state.zoom * factor, LIMITS.zoomMin, LIMITS.zoomMax);
   if (zoom === state.zoom) return state;
-  // При возврате к исходному или уменьшенному масштабу увеличенный кадр снова
-  // центрируется; при приближении накопленный сдвиг сохраняется до проверки границ.
-  return { ...state, zoom, panX: zoom > 1 ? state.panX : 0, panY: zoom > 1 ? state.panY : 0 };
+  // Сдвиг кадра — независимая от масштаба часть композиции: он сохраняется
+  // и при приближении, и при возврате к исходному или уменьшенному масштабу.
+  return { ...state, zoom };
+}
+
+/** «По центру»: возвращает кадр в центр, сохраняя масштаб, ракурс и свет. */
+export function withViewCentered(state: SceneState): SceneState {
+  if (state.panX === 0 && state.panY === 0) return state;
+  return { ...state, panX: 0, panY: 0 };
+}
+
+/** «Сброс масштаба»: возвращает масштаб 1, сохраняя сдвиг кадра, ракурс и свет. */
+export function withZoomReset(state: SceneState): SceneState {
+  if (state.zoom === 1) return state;
+  return { ...state, zoom: 1 };
 }
 
 /** Совпадают ли настройки лампы (без положения): включение, яркость, цвет, тип, насадка. */

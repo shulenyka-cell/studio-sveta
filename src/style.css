@@ -4069,6 +4069,36 @@ input {
   stroke: var(--accent);
 }
 
+/* Компактная кнопка-магнит рядом с «Визиром»: только иконка, цель 44×44. */
+.analysis-composition .composition-snap,
+.app[data-phone="true"][data-layout="bottom"] .analysis-composition .composition-snap,
+.app[data-phone="true"][data-layout="side"] .analysis-composition .composition-snap,
+.app[data-text-scale="large"]:not([data-phone="true"]) .analysis-composition .composition-snap,
+.app[data-text-scale="large"] .analysis-composition .composition-snap {
+  flex: 0 0 44px;
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px;
+  border-radius: 12px;
+}
+
+.composition-snap[aria-pressed="true"] .analysis-action-icon {
+  stroke: var(--accent);
+}
+
+/* На самом узком телефоне с текстом 200% общее правило прячет иконки
+   действий, но у магнита нет подписи — его иконка должна остаться видимой. */
+@media (max-width: 360px) {
+  .app[data-phone="true"][data-text-scale="large"] .analysis-composition .composition-snap {
+    padding: 8px;
+  }
+
+  .app[data-phone="true"][data-text-scale="large"] .analysis-composition .composition-snap .analysis-action-icon {
+    display: block;
+  }
+}
+
 .composition-readout {
   display: flex;
   align-items: center;
@@ -4113,6 +4143,8 @@ input {
 
 .composition-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -4121,6 +4153,65 @@ input {
   min-height: 44px;
   padding: 8px 12px;
   font-size: 0.8125rem;
+}
+
+/* Свободное кадрирование: компактные кнопки «По центру» и «Сброс масштаба»
+   в одном визуальном ряду с «Сбросить композицию». На узких панелях и при
+   крупном тексте ряд переносится; цель касания всегда не меньше 44 px. */
+.analysis-composition .composition-camera-action {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  gap: 6px;
+  padding: 8px 10px;
+  font-size: 0.8125rem;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.analysis-composition .composition-camera-action:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.composition-controls-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
+.app[data-text-scale="large"] .composition-controls-hint {
+  font-size: 0.8125rem;
+}
+
+/* Крупный текст (200%): три действия встают в столбец во всю ширину панели,
+   подписи переносятся по словам, иконки не наезжают на текст и ничего не
+   обрезается по правому краю — проверено на 568×320, 390×844 и 320×568. */
+.app[data-text-scale="large"] .analysis-composition .composition-actions {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+
+.app[data-text-scale="large"] .analysis-composition .composition-actions > .analysis-action {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-height: 1.2;
+}
+
+.app[data-text-scale="large"] .analysis-composition .composition-actions > .analysis-action > span {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Широкая нижняя панель: две колонки, как в плане (9B). */
@@ -4255,6 +4346,15 @@ input {
   touch-action: none;
 }
 
+/* Пробел зажат (класс на #app): над оверлеем активного инструмента курсор
+   показывает доступное перемещение кадра вместо прицела. На самом холсте
+   .scene уже имеет cursor: grab/grabbing, поэтому там класс ничего не меняет.
+   В начале перетаскивания оверлей теряет is-capturing, и курсор снова берётся
+   у холста (.scene: grab). */
+#app.is-space-pan .composition-overlay.is-capturing {
+  cursor: grab;
+}
+
 .composition-overlay .composition-overlay-hit {
   pointer-events: all;
 }
@@ -4325,6 +4425,43 @@ input {
 
 .composition-overlay .composition-sighting.is-draft .composition-sighting-line {
   stroke-dasharray: 7 5;
+}
+
+/* Активная фиксация угла: акцентный штрих с более плотной подложкой. */
+.composition-overlay .composition-sighting.is-snapped .composition-sighting-underlay {
+  stroke: rgba(7, 11, 16, 0.82);
+  stroke-width: 6px;
+}
+
+.composition-overlay .composition-sighting.is-snapped .composition-sighting-line {
+  stroke: #7ddcff;
+  stroke-width: 2.4px;
+}
+
+.composition-overlay .composition-sighting.is-snapped .composition-sighting-point {
+  fill: #f8fcff;
+  stroke: var(--accent);
+  stroke-width: 1.8px;
+}
+
+.composition-overlay .composition-sighting.is-snapped .composition-sighting-arc {
+  stroke: #7ddcff;
+  stroke-width: 1.9px;
+}
+
+/* Подпись «Горизонталь»/«Вертикаль»: светлый текст с тёмной обводкой,
+   читается и на светлом гипсе, и на тёмном фоне. */
+.composition-overlay .composition-sighting-label {
+  fill: #f8fcff;
+  stroke: #0b1016;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke fill;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  user-select: none;
 }
 
 .composition-overlay .composition-sighting-arc-underlay {

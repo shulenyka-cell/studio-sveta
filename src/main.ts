@@ -37,6 +37,7 @@ import {
   attachSceneGestures,
   DRAG_PITCH_DEG_PER_PX,
   DRAG_YAW_DEG_PER_PX,
+  pointerIntent,
   type SceneGesturesHandle,
 } from './gestures';
 import {
@@ -72,6 +73,19 @@ import {
   type RgbColor,
   type SegmentMeasure,
 } from './composition';
+import {
+  SNAP_HOLD_MS,
+  SNAP_MIN_PX,
+  SightingHoldDetector,
+  isHoldTimerTrusted,
+  screenAngleDeg,
+  sightingAxisLabel,
+  sightingEventTime,
+  sightingSnapSource,
+  snapSightingPoint,
+  type SightingAxisLabel,
+  type SightingSnapSource,
+} from './sighting';
 import { nextAzimuth } from './lightAnimation';
 import { LIGHT_TYPE_LABELS, MODIFIER_LABELS } from './lightTypes';
 import {
@@ -143,6 +157,13 @@ const MAX_ENV_LIFT = 1.55;
 const DRAWING_MODE_CANVAS_LABEL =
   'Объёмная гипсовая модель. Режим для рисования: кадр заблокирован. Нажмите «Вернуться», чтобы возобновить управление.';
 
+/** Короткие подсказки по типу основного указателя (мышь или касание). */
+const HINT_TOUCH = 'Проведи пальцем, чтобы повернуть модель';
+const HINT_MOUSE = 'Проведите мышью, чтобы повернуть модель';
+const COMPOSITION_HINT_TOUCH = 'Два пальца: сдвиг кадра; сведение и разведение — масштаб.';
+const COMPOSITION_HINT_MOUSE =
+  'Сдвиг кадра: правая кнопка мыши или Пробел + левая кнопка. Колесо — масштаб.';
+
 const LIVE_UNDO = 'Изменение отменено';
 
 type OperationSource = LightOperationKind | AnalysisOperationKind | 'canvas' | 'animation' | 'picker';
@@ -194,6 +215,7 @@ const photoVariantButtons = Array.from(
 );
 const photoFreeGlyph = photoFormat.querySelector<HTMLElement>('#photo-ratio-free .ratio-glyph');
 const compositionOverlay = byId<SVGSVGElement>('composition-overlay');
+const compositionControlsHint = byId<HTMLElement>('composition-controls-hint');
 
 let normalCanvasLabel = canvas.getAttribute('aria-label') ?? '';
 
@@ -274,14 +296,84 @@ let sceneCenterYPercent = 38;
 /* --- Композиция и визирование: временное UI-состояние (не в истории) --- */
 /** Активный инструмент: «Визир», «Пипетка» или null. Вкладка и замеры в сцену не пишутся. */
 let activeCompositionTool: CompositionTool = null;
-/** Последний завершённый замер визира: точки в CSS px свободной области и результат. */
-let sightingResult: { a: Point; b: Point; measure: SegmentMeasure } | null = null;
-/** Текущий черновик линии под пальцем/мышью. */
-let sightingDraft: { pointerId: number; a: Point; b: Point } | null = null;
+/** Итог замера: точки в CSS px свободной области (b — уже с учётом фиксации) и результат. */
+interface SightingResult {
+  a: Point;
+  b: Point;
+  measure: SegmentMeasure;
+  snapped: boolean;
+  axisLabel: SightingAxisLabel | null;
+  snapSource: SightingSnapSource | null;
+}
+
+/**
+ * Черновик линии: a — неподвижная начальная точка, rawB — фактическое
+ * положение указателя, b — отображаемый/итоговый конец (снапнутый или rawB).
+ */
+interface SightingDraft {
+  pointerId: number;
+  pointerType: string;
+  a: Point;
+  rawB: Point;
+  b: Point;
+  snapped: boolean;
+  snapSource: SightingSnapSource | null;
+  axisLabel: SightingAxisLabel | null;
+  /** Shift удерживается (на момент pointerdown или по keydown/keyup во время ведения). */
+  shiftDown: boolean;
+  /** Длительное удержание пальца/стилуса сработало и держится до отпускания. */
+  holdEngaged: boolean;
+  /** Детектор удержания: только для touch/pen, у мыши null. */
+  hold: SightingHoldDetector | null;
+  holdTimer: number | null;
+  /** Момент срабатывания запланированной проверки удержания по часам обработки (performance.now). */
+  holdCheckAt: number | null;
+  /** Последние client-координаты указателя (для передачи камере при хендофе). */
+  clientX: number;
+  clientY: number;
+  /** Подпись последнего выставленного readout черновика (чтобы не дёргать live-регион). */
+  readoutKey: string;
+}
+
+/** Последний завершённый замер визира. */
+let sightingResult: SightingResult | null = null;
+/** Текущий черновик линии под пальцем/стилусом/мышью. */
+let sightingDraft: SightingDraft | null = null;
 /** Последняя проба пипетки: позиция в SVG (CSS px) и HEX для маркера/readout. */
 let pickerSample: { x: number; y: number; hex: string } | null = null;
-/** Указатель, захваченный оверлеем (только основной; второй палец игнорируется). */
-let compositionPointer: { pointerId: number } | null = null;
+/** Указатель, захваченный оверлеем (основной; координаты нужны для передачи камере). */
+let compositionPointer: {
+  pointerId: number;
+  pointerType: string;
+  clientX: number;
+  clientY: number;
+} | null = null;
+/**
+ * Хендоф двух пальцев камере: черновик визира отменён, оба указателя уже в
+ * GestureTracker, а оверлей до отпускания всех пальцев не перехватывает ввод.
+ */
+let sightingHandoff = false;
+/** Активные указатели, переданные камере при хендофе (до pointerup каждого). */
+const sightingHandoffPointers = new Set<number>();
+/**
+ * Двухпальцевый жест камеры (или ПКМ/Пробел + ЛКМ), начатый на оверлее
+ * активного инструмента «Визир»/«Пипетка». Пока он идёт, оверлей не
+ * перехватывает ввод; инструмент остаётся активным и возвращается в строй
+ * после отпускания всех указателей (жест — один шаг истории 'canvas').
+ */
+let overlayCameraActive = false;
+/**
+ * Зажат Пробел: ЛКМ на холсте или оверлее перемещает кадр вместо вращения
+ * или работы инструмента. Флаг — только модификатор ввода, не состояние сцены.
+ */
+let spacePanActive = false;
+/**
+ * Пробел в текущем нажатии уже сработал как модификатор камеры: на keyup не
+ * даём браузеру «нажать» им сфокусированную кнопку.
+ */
+let spacePanUsed = false;
+/** Пробел физически зажат (наш keydown был без keyup) — для подавления клика в диалоге. */
+let spaceHeld = false;
 /** Прямоугольник свободной области, по которому сейчас построен оверлей. */
 let compositionOverlayRect: Rect | null = null;
 let compositionOverlayKey = '';
@@ -350,6 +442,57 @@ function updateHint(): void {
   const show = ready && !state.hasRotated && !panelOpen && !fatalShown && !drawingMode.active;
   hint.classList.toggle('is-hidden', !show);
   hint.setAttribute('aria-hidden', show ? 'false' : 'true');
+}
+
+const coarsePointerQuery =
+  typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+
+/** Сенсорный ли основной указатель: от этого зависят только тексты подсказок. */
+function prefersTouchHints(): boolean {
+  return coarsePointerQuery ? coarsePointerQuery.matches : false;
+}
+
+/** Подсказка на вкладке «Композиция»: мышь или касание. */
+function syncControlHints(): void {
+  const text = prefersTouchHints() ? COMPOSITION_HINT_TOUCH : COMPOSITION_HINT_MOUSE;
+  if (compositionControlsHint.textContent !== text) compositionControlsHint.textContent = text;
+}
+
+function isSpaceKey(event: KeyboardEvent): boolean {
+  return event.key === ' ' || event.key === 'Spacebar' || event.code === 'Space';
+}
+
+/** Фокус на холсте/body: только там Пробел прокрутил бы страницу, поэтому только там preventDefault. */
+function isCanvasOrBodyTarget(target: EventTarget | null): boolean {
+  return target === canvas || target === document.body || target === document.documentElement;
+}
+
+function syncSpacePanUi(): void {
+  app.classList.toggle('is-space-pan', spacePanActive);
+}
+
+/** Снимает модификатор перемещения (отпускание Пробела, blur, открытие диалога, рисование). */
+function resetSpacePan(): void {
+  const wasActive = spacePanActive;
+  spacePanActive = false;
+  spacePanUsed = false;
+  spaceHeld = false;
+  if (wasActive) syncSpacePanUi();
+}
+
+/**
+ * Открылся модальный диалог: модификатор снимается, но если Пробел ещё
+ * физически зажат, его keyup будет подавлен и не «нажмёт» кнопку в диалоге.
+ */
+function suspendSpacePanForDialog(): void {
+  if (spacePanActive || spaceHeld) spacePanUsed = true;
+  spacePanActive = false;
+  syncSpacePanUi();
+}
+
+/** Пробел использован как модификатор камеры в текущем нажатии. */
+function markSpacePanUsed(): void {
+  if (spacePanActive) spacePanUsed = true;
 }
 
 /** Текст для VoiceOver (role="status"): повтор одного текста тоже озвучивается. */
@@ -456,6 +599,8 @@ function resetDialogScroll(dialog: HTMLDialogElement): void {
 
 function presentSaveFallback(reason: SaveFallbackReason): void {
   if (!pendingSave) return;
+  // Открытое модальное окно не должно оставить «зажатый» Пробел после закрытия.
+  suspendSpacePanForDialog();
   hideSaveNotice();
   saveFallbackText.textContent = SAVE_FALLBACK_TEXT[reason];
   const showHint = reason === 'denied';
@@ -532,6 +677,7 @@ function reflectPhotoFormatDialog(): void {
 
 function showPhotoFormat(): void {
   if (photoFormat.open) return;
+  suspendSpacePanForDialog();
   hideSaveNotice();
   // Этап 23: предвыбор строго из рамки композиции на экране. Клик по чипам
   // в диалоге меняет только выбор снимка и не трогает state/history/рамку.
@@ -667,6 +813,9 @@ function savePhotoWithSelection(): void {
                   y: (overlay.y + sightingResult.b.y - crop.y) * scaleY,
                 },
                 measure: sightingResult.measure,
+                // Зафиксированная Shift/магнитом линия на экране акцентная —
+                // учебный снимок должен повторить тот же цвет и толщину.
+                snapped: sightingResult.snapped,
               }
             : null;
         drawStudyOverlay(context, {
@@ -834,6 +983,8 @@ function showFatal(kind: SceneErrorKind): void {
   pendingSave = null;
   photoBusy = false;
   hideSaveNotice();
+  resetSpacePan();
+  overlayCameraActive = false;
   if (saveFallback.open) saveFallback.close();
   if (photoFormat.open) photoFormat.close();
   panelOpen = false;
@@ -990,7 +1141,14 @@ function undoLast(): void {
 function setCompositionPrompt(tool: CompositionTool): void {
   if (!compositionPanel) return;
   if (tool === 'sighting') {
-    compositionPanel.setReadout(COMPOSITION_READOUT_SIGHTING, { kind: 'sighting-prompt' });
+    // data-snap у подсказки отражает постоянный магнит: с ним следующая линия
+    // сразу привязана к углам 45°, без него — свободная (Shift/удержание временно).
+    compositionPanel.setReadout(COMPOSITION_READOUT_SIGHTING, {
+      kind: 'sighting-prompt',
+      snap: compositionPanel.snapEnabled ? 'true' : 'false',
+      snapSource: compositionPanel.snapEnabled ? 'magnet' : '',
+      axis: '',
+    });
   } else if (tool === 'picker') {
     compositionPanel.setReadout(COMPOSITION_READOUT_PICKER, { kind: 'picker-prompt' });
   } else {
@@ -998,10 +1156,214 @@ function setCompositionPrompt(tool: CompositionTool): void {
   }
 }
 
+/** Ключ оси для data-axis readout: horizontal/vertical или пустая строка. */
+function sightingAxisKey(label: SightingAxisLabel | null): string {
+  if (label === 'Горизонталь') return 'horizontal';
+  if (label === 'Вертикаль') return 'vertical';
+  return '';
+}
+
+/** data-* завершённого/предыдущего замера: зафиксирован ли угол и по какой оси. */
+function sightingSnapData(meta: {
+  snapped: boolean;
+  axisLabel: SightingAxisLabel | null;
+  snapSource?: SightingSnapSource | null;
+}): Record<string, string> {
+  return {
+    snap: meta.snapped ? 'true' : 'false',
+    snapSource: meta.snapped ? (meta.snapSource ?? '') : '',
+    axis: meta.snapped ? sightingAxisKey(meta.axisLabel) : '',
+  };
+}
+
+/**
+ * Пересчитывает отображаемый конец черновика из сырой позиции указателя:
+ * магнит (постоянно), Shift (пока удерживают) или сработавшее удержание.
+ * Начальная точка a не меняется; при длине сырого луча меньше SNAP_MIN_PX
+ * линия остаётся свободной (короткий штрих/тап не прыгает на ось).
+ */
+function refreshSightingDraft(draft: SightingDraft): void {
+  const source = sightingSnapSource({
+    magnet: compositionPanel?.snapEnabled ?? false,
+    shift: draft.shiftDown,
+    holdEngaged: draft.holdEngaged,
+  });
+  const snappedPoint = source ? snapSightingPoint(draft.a, draft.rawB) : null;
+  if (snappedPoint) {
+    draft.b = snappedPoint;
+    draft.snapped = true;
+    draft.snapSource = source;
+    draft.axisLabel = sightingAxisLabel(screenAngleDeg(draft.a, snappedPoint));
+  } else {
+    draft.b = { x: draft.rawB.x, y: draft.rawB.y };
+    draft.snapped = false;
+    draft.snapSource = null;
+    draft.axisLabel = null;
+  }
+}
+
+/** Обновляет readout черновика только когда изменилось состояние фиксации/ось. */
+function updateSightingDraftReadout(draft: SightingDraft): void {
+  if (!compositionPanel) return;
+  const data: Record<string, string> = {
+    kind: 'sighting-draft',
+    ...sightingSnapData({ snapped: draft.snapped, axisLabel: draft.axisLabel, snapSource: draft.snapSource }),
+  };
+  const key = `${data.snap}|${data.snapSource}|${data.axis}`;
+  if (draft.readoutKey === key) return;
+  draft.readoutKey = key;
+  compositionPanel.setReadout('Ведите линию до второй точки', data);
+}
+
+/** Показывает завершённый/предыдущий замер визира; meta несёт признак фиксации угла. */
+function showSightingResult(
+  measure: SegmentMeasure,
+  meta: {
+    snapped: boolean;
+    axisLabel: SightingAxisLabel | null;
+    snapSource?: SightingSnapSource | null;
+  },
+): void {
+  if (!compositionPanel) return;
+  compositionPanel.setReadout(formatSegmentMeasure(measure), {
+    kind: 'sighting',
+    angle: Math.round(measure.angleFromVerticalDeg),
+    lengthPct: Math.round(measure.lengthPctOfFrameHeight),
+    lengthPx: Math.round(measure.lengthPx * 10) / 10,
+    ratio: Number.isFinite(measure.widthToHeight)
+      ? Math.round(measure.widthToHeight * 1000) / 1000
+      : 'Infinity',
+    ...sightingSnapData(meta),
+  });
+}
+
+/** Возвращает readout визира к последнему завершённому замеру или к подсказке. */
+function restoreSightingReadout(): void {
+  if (sightingResult) showSightingResult(sightingResult.measure, sightingResult);
+  else setCompositionPrompt('sighting');
+}
+
+function clearSightingHoldTimer(draft: SightingDraft): void {
+  if (draft.holdTimer !== null) {
+    window.clearTimeout(draft.holdTimer);
+    draft.holdTimer = null;
+  }
+  draft.holdCheckAt = null;
+}
+
+/**
+ * Линия уже начата: луч от неподвижной точки A длиннее SNAP_MIN_PX. Только
+ * после этого удержание имеет смысл — пауза пальцем до первого движения
+ * (когда черновик ещё нулевой длины) не должна заранее фиксировать угол
+ * будущей линии.
+ */
+function sightingHoldArmed(draft: SightingDraft): boolean {
+  return Math.hypot(draft.rawB.x - draft.a.x, draft.rawB.y - draft.a.y) >= SNAP_MIN_PX;
+}
+
+/**
+ * Планирует проверку удержания через delayMs по часам обработки. Задержка
+ * отсчитывается от момента обработки последнего движения (а не от времени
+ * возникновения события): после задержки main thread старый дедлайн во времени
+ * событий уже в прошлом, и немедленный таймер включил бы фиксацию, хотя очередь
+ * движения ещё не разобрана. Спокойное окно — SNAP_HOLD_MS реального времени
+ * без движений дальше допуска; запоздавшие события дополнительно снимают
+ * преждевременную фиксацию (см. SightingHoldDetector.update).
+ *
+ * Таймер, опоздавший больше SNAP_TIMER_LATE_MS, не фиксирует линию: main
+ * thread был занят, и в очереди могли остаться pointer-события этого жеста.
+ * Вместо этого окно проверяется заново.
+ */
+function scheduleSightingHoldCheck(draft: SightingDraft, delayMs: number): void {
+  if (sightingDraft !== draft || !draft.hold || draft.holdEngaged || !sightingHoldArmed(draft)) {
+    clearSightingHoldTimer(draft);
+    return;
+  }
+  clearSightingHoldTimer(draft);
+  const delay = Math.max(0, Math.ceil(Number.isFinite(delayMs) ? delayMs : SNAP_HOLD_MS));
+  draft.holdCheckAt = performance.now() + delay;
+  draft.holdTimer = window.setTimeout(() => {
+    draft.holdTimer = null;
+    if (sightingDraft !== draft || !draft.hold || draft.holdEngaged) return;
+    const scheduledAt = draft.holdCheckAt;
+    draft.holdCheckAt = null;
+    const now = performance.now();
+    if (scheduledAt === null || !isHoldTimerTrusted(scheduledAt, now)) {
+      // Таймер опоздал: main thread был занят, в очереди могло остаться
+      // движение этого жеста. Не фиксируем по опоздавшему таймеру, а ждём
+      // новое спокойное окно; если же таймер успел сработать вовремя, а
+      // движение пришло уже после него, событие само снимет фиксацию
+      // (SightingHoldDetector.update сверяет время возникновения события).
+      scheduleSightingHoldCheck(draft, SNAP_HOLD_MS);
+      return;
+    }
+    if (!draft.hold.tick(now)) {
+      // Окно ещё не набрано (например, опора только что перенесена).
+      const remaining = draft.hold.remainingMs(now);
+      scheduleSightingHoldCheck(draft, Math.max(1, remaining ?? SNAP_HOLD_MS));
+      return;
+    }
+    engageSightingHold(draft);
+  }, delay);
+}
+
+/** Удержание сработало: фиксация «липкая» до отпускания, пересчитываем линию сразу. */
+function engageSightingHold(draft: SightingDraft): void {
+  if (draft.holdEngaged) return;
+  draft.holdEngaged = true;
+  clearSightingHoldTimer(draft);
+  refreshSightingDraft(draft);
+  updateSightingDraftReadout(draft);
+  if (sightingDraft !== draft) return;
+  renderCompositionOverlayNow();
+  if (draft.snapped) {
+    announce('Угол зафиксирован. Ведите палец, чтобы менять длину и направление.');
+  }
+}
+
+/** Shift нажат/отпущен во время ведения: пересчёт из сырой позиции без движения указателя. */
+function onSightingShiftKey(event: KeyboardEvent): void {
+  if (event.key !== 'Shift') return;
+  const draft = sightingDraft;
+  if (!draft) return;
+  if (event.type === 'keydown') {
+    if (event.repeat || draft.shiftDown) return;
+    draft.shiftDown = true;
+  } else if (event.type === 'keyup') {
+    // Держим состояние по event.shiftKey: если зажат второй Shift, линия
+    // остаётся зафиксированной до отпускания обоих.
+    const shiftDown = event.shiftKey;
+    if (draft.shiftDown === shiftDown) return;
+    draft.shiftDown = shiftDown;
+  } else {
+    return;
+  }
+  refreshSightingDraft(draft);
+  updateSightingDraftReadout(draft);
+  renderCompositionOverlayNow();
+}
+
+/** Временные слушатели активного черновика: Shift и перехват второго пальца. */
+function attachSightingDraftListeners(): void {
+  window.addEventListener('keydown', onSightingShiftKey);
+  window.addEventListener('keyup', onSightingShiftKey);
+  window.addEventListener('pointerdown', onWindowSightingPointerDown, true);
+}
+
+function detachSightingDraftListeners(): void {
+  window.removeEventListener('keydown', onSightingShiftKey);
+  window.removeEventListener('keyup', onSightingShiftKey);
+  window.removeEventListener('pointerdown', onWindowSightingPointerDown, true);
+}
+
 /** Снимает временные результаты визира/пипетки и возвращает readout в исходное состояние. */
 function clearCompositionTransients(): void {
-  sightingResult = null;
+  const draft = sightingDraft;
   sightingDraft = null;
+  if (draft) clearSightingHoldTimer(draft);
+  detachSightingDraftListeners();
+  endSightingHandoff();
+  sightingResult = null;
   pickerSample = null;
   if (compositionPanel) compositionPanel.setReadout(COMPOSITION_READOUT_IDLE, { kind: 'idle' });
 }
@@ -1010,7 +1372,11 @@ function clearCompositionTransients(): void {
 function cancelCompositionPointer(): void {
   const pointer = compositionPointer;
   compositionPointer = null;
+  const draft = sightingDraft;
   sightingDraft = null;
+  if (draft) clearSightingHoldTimer(draft);
+  detachSightingDraftListeners();
+  endSightingHandoff();
   if (!pointer) return;
   try {
     if (compositionOverlay.hasPointerCapture(pointer.pointerId)) {
@@ -1091,20 +1457,6 @@ function sampleCompositionAt(point: Point, clientX: number, clientY: number): vo
   });
 }
 
-/** Текущий статус readout для завершённого/предыдущего замера визира. */
-function showSightingResult(measure: SegmentMeasure): void {
-  if (!compositionPanel) return;
-  compositionPanel.setReadout(formatSegmentMeasure(measure), {
-    kind: 'sighting',
-    angle: Math.round(measure.angleFromVerticalDeg),
-    lengthPct: Math.round(measure.lengthPctOfFrameHeight),
-    lengthPx: Math.round(measure.lengthPx * 10) / 10,
-    ratio: Number.isFinite(measure.widthToHeight)
-      ? Math.round(measure.widthToHeight * 1000) / 1000
-      : 'Infinity',
-  });
-}
-
 /**
  * Полная перерисовка SVG-оверлея (без WebGL). Скрыт до готовности, в
  * «Для рисования» и при фатальной ошибке; вне активного инструмента не
@@ -1132,7 +1484,10 @@ function renderCompositionOverlayNow(): void {
     return;
   }
   compositionOverlay.removeAttribute('hidden');
-  compositionOverlay.classList.toggle('is-capturing', activeCompositionTool !== null);
+  // На время хендофа двух пальцев камере оверлей не перехватывает ввод:
+  // оба указателя уже в GestureTracker; после их отпускания захват вернётся.
+  const interactive = activeCompositionTool !== null && !sightingHandoff && !overlayCameraActive;
+  compositionOverlay.classList.toggle('is-capturing', interactive);
   const width = Math.max(1, rect.width);
   const height = Math.max(1, rect.height);
   compositionOverlay.style.left = `${rect.x}px`;
@@ -1145,9 +1500,18 @@ function renderCompositionOverlayNow(): void {
         b: sightingDraft.b,
         measure: measureSegment(sightingDraft.a, sightingDraft.b, height),
         draft: true,
+        snapped: sightingDraft.snapped,
+        axisLabel: sightingDraft.axisLabel,
       }
     : sightingResult
-      ? { a: sightingResult.a, b: sightingResult.b, measure: sightingResult.measure, draft: false }
+      ? {
+          a: sightingResult.a,
+          b: sightingResult.b,
+          measure: sightingResult.measure,
+          draft: false,
+          snapped: sightingResult.snapped,
+          axisLabel: sightingResult.axisLabel,
+        }
       : null;
   drawCompositionOverlay(compositionOverlay, {
     width,
@@ -1156,7 +1520,7 @@ function renderCompositionOverlayNow(): void {
     frame: state.composition.frame,
     sighting,
     sample: pickerSample,
-    interactive: activeCompositionTool !== null,
+    interactive,
   });
 }
 
@@ -1211,25 +1575,69 @@ function overlayPoint(event: PointerEvent): Point | null {
 
 function onCompositionPointerDown(event: PointerEvent): void {
   if (!ready || fatalShown || drawingMode.active || activeCompositionTool === null) return;
-  // Только основной указатель: второй палец не начинает второй замер и не
-  // мешает первому; мышь — только левая кнопка.
-  if (!event.isPrimary) return;
-  if (event.pointerType === 'mouse' && event.button !== 0) return;
-  if (compositionPointer !== null) return;
+  // Пока идёт хендоф двух пальцев камере, оверлей новый жест не начинает.
+  if (sightingHandoff || overlayCameraActive) return;
   if (!compositionOverlayRect || compositionOverlay.hasAttribute('hidden')) return;
+  // Только основной указатель: второй палец не начинает второй замер и не
+  // мешает первому (его перехватывает onWindowOverlaySecondPointer /
+  // onWindowSightingPointerDown и передаёт камере).
+  if (!event.isPrimary) return;
+  const isMouse = event.pointerType === 'mouse';
+  if (isMouse) {
+    const intent = pointerIntent('mouse', event.button, spacePanActive);
+    if (intent === 'pan') {
+      // ПКМ, СКМ или Пробел + ЛКМ на оверлее: перемещение кадра, а не инструмент.
+      startOverlayMousePan(event);
+      return;
+    }
+    if (event.button !== 0) return;
+  }
+  if (compositionPointer !== null) return;
   const point = overlayPoint(event);
   if (!point) return;
   event.preventDefault();
   event.stopPropagation();
-  compositionPointer = { pointerId: event.pointerId };
+  compositionPointer = {
+    pointerId: event.pointerId,
+    pointerType: event.pointerType,
+    clientX: event.clientX,
+    clientY: event.clientY,
+  };
   try {
     compositionOverlay.setPointerCapture(event.pointerId);
   } catch {
     // Safari без захвата: события продолжат приходить на оверлей, пока палец в нём.
   }
   if (activeCompositionTool === 'sighting') {
-    sightingDraft = { pointerId: event.pointerId, a: point, b: point };
-    compositionPanel?.setReadout('Ведите линию до второй точки', { kind: 'sighting-draft' });
+    const hold =
+      event.pointerType === 'touch' || event.pointerType === 'pen' ? new SightingHoldDetector() : null;
+    const draft: SightingDraft = {
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      a: point,
+      rawB: { x: point.x, y: point.y },
+      b: { x: point.x, y: point.y },
+      snapped: false,
+      snapSource: null,
+      axisLabel: null,
+      shiftDown: event.shiftKey,
+      holdEngaged: false,
+      hold,
+      holdTimer: null,
+      holdCheckAt: null,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      readoutKey: '',
+    };
+    // Время удержания считается по времени возникновения событий, а не по
+    // моменту их обработки (см. sightingEventTime).
+    if (hold) hold.start(point, sightingEventTime(event.timeStamp, performance.now()));
+    sightingDraft = draft;
+    refreshSightingDraft(draft);
+    attachSightingDraftListeners();
+    updateSightingDraftReadout(draft);
+    // Таймер удержания здесь не взводится: линия ещё нулевой длины. Он
+    // запустится с первым движением дальше SNAP_MIN_PX (см. moveSightingDraft).
     renderCompositionOverlayNow();
   } else if (activeCompositionTool === 'picker') {
     sampleCompositionAt(point, event.clientX, event.clientY);
@@ -1237,44 +1645,142 @@ function onCompositionPointerDown(event: PointerEvent): void {
   }
 }
 
+/**
+ * Движение указателя черновика: сырая точка, допуск удержания, пересчёт фиксации.
+ * eventTimeMs — время возникновения события (event.timeStamp), а не момент его
+ * обработки: запоздавшее движение датируется своим реальным моментом и снимает
+ * фиксацию, если она успела сработать по таймеру до его обработки.
+ */
+function moveSightingDraft(
+  draft: SightingDraft,
+  point: Point,
+  clientX: number,
+  clientY: number,
+  eventTimeMs: number,
+): void {
+  draft.rawB = point;
+  draft.clientX = clientX;
+  draft.clientY = clientY;
+  const hold = draft.hold;
+  let justEngaged = false;
+  if (hold) {
+    const wasEngaged = draft.holdEngaged;
+    if (!wasEngaged && !sightingHoldArmed(draft)) {
+      // Линия ещё не начата (луч от A короче SNAP_MIN_PX): удержание не
+      // отсчитываем и не фиксируем, пока указатель не начнёт линию.
+      draft.holdEngaged = false;
+      clearSightingHoldTimer(draft);
+    } else {
+      const windowBefore = hold.windowStart;
+      const engaged = hold.update(point, eventTimeMs);
+      if (engaged) {
+        if (!wasEngaged) {
+          draft.holdEngaged = true;
+          justEngaged = true;
+        }
+        clearSightingHoldTimer(draft);
+      } else {
+        // Либо запоздавшее событие сняло преждевременную фиксацию, либо
+        // указатель ушёл дальше допуска от опоры: спокойное окно начинается
+        // заново по часам обработки (время события могло быть давно в прошлом).
+        draft.holdEngaged = false;
+        if (hold.windowStart !== windowBefore) {
+          scheduleSightingHoldCheck(draft, SNAP_HOLD_MS);
+        } else if (draft.holdTimer === null) {
+          // Движение в пределах допуска. Если линия уже начата (луч ≥ SNAP_MIN_PX),
+          // а таймера почему-то нет — взводим полное спокойное окно.
+          scheduleSightingHoldCheck(draft, SNAP_HOLD_MS);
+        }
+      }
+    }
+  }
+  refreshSightingDraft(draft);
+  updateSightingDraftReadout(draft);
+  if (justEngaged && draft.snapped) {
+    announce('Угол зафиксирован. Ведите палец, чтобы менять длину и направление.');
+  }
+}
+
 function onCompositionPointerMove(event: PointerEvent): void {
   if (!compositionPointer || compositionPointer.pointerId !== event.pointerId) return;
-  if (activeCompositionTool !== 'sighting' || !sightingDraft || sightingDraft.pointerId !== event.pointerId) {
+  // Последняя позиция основного указателя нужна, если второй палец начнёт
+  // двухпальцевый жест камеры (оба указателя передаются камере из этой точки).
+  compositionPointer.clientX = event.clientX;
+  compositionPointer.clientY = event.clientY;
+  const draft = sightingDraft;
+  if (activeCompositionTool !== 'sighting' || !draft || draft.pointerId !== event.pointerId) {
     return;
   }
   event.preventDefault();
   const point = overlayPoint(event);
   if (!point) return;
-  sightingDraft.b = point;
+  moveSightingDraft(
+    draft,
+    point,
+    event.clientX,
+    event.clientY,
+    sightingEventTime(event.timeStamp, performance.now()),
+  );
   scheduleCompositionOverlay();
 }
 
 function finishCompositionPointer(event: PointerEvent, commit: boolean): void {
+  if (sightingHandoff) return;
   if (!compositionPointer || compositionPointer.pointerId !== event.pointerId) return;
   const pointerId = compositionPointer.pointerId;
   compositionPointer = null;
   const draft = sightingDraft;
   sightingDraft = null;
+  if (draft) clearSightingHoldTimer(draft);
+  detachSightingDraftListeners();
   if (activeCompositionTool === 'sighting' && draft && draft.pointerId === pointerId) {
     if (commit && compositionOverlayRect) {
-      const point = overlayPoint(event) ?? draft.b;
-      draft.b = point;
+      const point = overlayPoint(event);
+      if (point) {
+        draft.rawB = { x: point.x, y: point.y };
+        draft.clientX = event.clientX;
+        draft.clientY = event.clientY;
+      }
+      // Отпускание — тоже событие указателя. Если палец/стилус замерли и их
+      // держали дольше SNAP_HOLD_MS, но таймер был отложен (main thread
+      // тормозил), фиксация успевает сработать по времени возникновения
+      // pointerup; запоздавший pointerup с движением до дедлайна, наоборот,
+      // снимает преждевременную фиксацию.
+      if (draft.hold) {
+        draft.holdEngaged = sightingHoldArmed(draft)
+          ? draft.hold.update(draft.rawB, sightingEventTime(event.timeStamp, performance.now()))
+          : false;
+      }
+      // Замер считается по фактической (зафиксированной) линии на момент отпускания:
+      // Shift мог быть уже отпущен, удержание — сработать и остаться до конца жеста.
+      refreshSightingDraft(draft);
       const measure = measureSegment(draft.a, draft.b, compositionOverlayRect.height);
       if (measure) {
-        sightingResult = { a: draft.a, b: { ...draft.b }, measure };
-        showSightingResult(measure);
+        sightingResult = {
+          a: draft.a,
+          b: { ...draft.b },
+          measure,
+          snapped: draft.snapped,
+          axisLabel: draft.axisLabel,
+          snapSource: draft.snapSource,
+        };
+        showSightingResult(measure, sightingResult);
       } else if (sightingResult) {
         // Короткое касание вместо линии не стирает предыдущий полноценный замер.
-        showSightingResult(sightingResult.measure);
+        showSightingResult(sightingResult.measure, sightingResult);
       } else {
         compositionPanel?.setReadout('Линия не проведена: отметьте две точки', {
           kind: 'sighting-notice',
+          ...sightingSnapData({
+            snapped: draft.snapped,
+            axisLabel: draft.axisLabel,
+            snapSource: draft.snapSource,
+          }),
         });
       }
     } else {
       // Отмена жеста (pointercancel/lostpointercapture): прежний результат не теряем.
-      if (sightingResult) showSightingResult(sightingResult.measure);
-      else setCompositionPrompt('sighting');
+      restoreSightingReadout();
     }
   }
   try {
@@ -1285,6 +1791,158 @@ function finishCompositionPointer(event: PointerEvent, commit: boolean): void {
     // Захват уже снят — ничего страшного.
   }
   renderCompositionOverlayNow();
+}
+
+/**
+ * ПКМ/СКМ/Пробел + ЛКМ на оверлее активного инструмента: перемещение кадра
+ * без запуска визира/пипетки. Указатель передаётся холсту (adoptPointer с
+ * intent 'pan'), поэтому drag, отпускание и один шаг истории 'canvas' идут
+ * тем же путём, что и на холсте; контекстное меню на оверлее подавлено.
+ */
+function startOverlayMousePan(event: PointerEvent): void {
+  if (!gestures) return;
+  if (event.button === 0) markSpacePanUsed();
+  // Инструмент остаётся активным; незавершённый черновик (если был) отменяем,
+  // прошлый завершённый замер сохраняем.
+  const hadDraft = sightingDraft !== null;
+  cancelCompositionPointer();
+  if (hadDraft) restoreSightingReadout();
+  event.preventDefault();
+  event.stopPropagation();
+  if (!gestures.adoptPointer(event.pointerId, event.clientX, event.clientY, 'pan')) return;
+  overlayCameraActive = true;
+  renderCompositionOverlayNow();
+}
+
+/**
+ * Второй палец/стилус при активном инструменте без черновика визира (пипетка
+ * или визир без начатой линии), где бы он ни коснулся экрана. Черновик
+ * отменяется (прошлый замер/проба остаются), оба указателя передаются камере:
+ * GestureTracker переходит в pinch, поэтому два пальца свободно двигают кадр и
+ * масштабируют его, а одиночное касание не вращает модель.
+ */
+function onWindowOverlaySecondPointer(event: PointerEvent): void {
+  if (!ready || fatalShown || drawingMode.active || activeCompositionTool === null) return;
+  if (sightingHandoff || overlayCameraActive || sightingDraft !== null) return;
+  const first = compositionPointer;
+  if (!first || event.pointerId === first.pointerId) return;
+  if (first.pointerType === 'mouse') return;
+  if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+  if (event.isPrimary) return;
+  if (!gestures) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const hadDraft = sightingDraft !== null;
+  cancelCompositionPointer();
+  if (hadDraft) restoreSightingReadout();
+  const adoptedFirst = gestures.adoptPointer(first.pointerId, first.clientX, first.clientY);
+  const adoptedSecond = gestures.adoptPointer(event.pointerId, event.clientX, event.clientY);
+  if (!adoptedFirst && !adoptedSecond) return;
+  overlayCameraActive = true;
+  renderCompositionOverlayNow();
+}
+
+/**
+ * Завершает жест камеры, начатый на оверлее (onGestureEnd из attachSceneGestures
+ * приходит после отпускания последнего указателя). Инструмент снова получает
+ * оверлей; история уже зафиксирована одним шагом endContinuous('canvas').
+ */
+function finishOverlayCameraGesture(): void {
+  if (!overlayCameraActive) return;
+  overlayCameraActive = false;
+  renderCompositionOverlayNow();
+}
+
+/**
+ * Второй палец/стилус во время активного черновика визира (где бы он ни
+ * коснулся экрана — оверлей покрывает только свободную область). Отменяем
+ * ожидание удержания и весь черновик (прежний завершённый замер остаётся),
+ * передаём ОБА указателя камере в client CSS px и до отпускания всех пальцев
+ * снимаем с оверлея захват (is-capturing), чтобы жест камеры не прерывался.
+ */
+function onWindowSightingPointerDown(event: PointerEvent): void {
+  const draft = sightingDraft;
+  if (!draft || sightingHandoff) return;
+  if (event.pointerId === draft.pointerId) return;
+  if (draft.pointerType !== 'touch' && draft.pointerType !== 'pen') return;
+  if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+  // Мышь не должна перехватывать начатый пальцем штрих; а вот второй палец
+  // (или стилус) — это всегда начало двухпальцевого жеста камеры.
+  event.preventDefault();
+  event.stopPropagation();
+  beginSightingHandoff(draft, event);
+}
+
+function beginSightingHandoff(draft: SightingDraft, event: PointerEvent): void {
+  const firstId = draft.pointerId;
+  const secondId = event.pointerId;
+  // Черновик отменяется целиком: линия не фиксируется, readout возвращается
+  // к прежнему замеру или подсказке.
+  compositionPointer = null;
+  sightingDraft = null;
+  clearSightingHoldTimer(draft);
+  detachSightingDraftListeners();
+  sightingHandoff = true;
+  sightingHandoffPointers.clear();
+  sightingHandoffPointers.add(firstId);
+  sightingHandoffPointers.add(secondId);
+  try {
+    if (compositionOverlay.hasPointerCapture(firstId)) {
+      compositionOverlay.releasePointerCapture(firstId);
+    }
+  } catch {
+    // Захват уже у браузера — adoptPointer всё равно переведёт его на холст.
+  }
+  // Первый указатель — в последней известной client-точке ведения линии,
+  // второй — в точке его pointerdown. Оба в CSS-пикселях клиента, как ждёт GestureTracker.
+  gestures?.adoptPointer(firstId, draft.clientX, draft.clientY);
+  gestures?.adoptPointer(secondId, event.clientX, event.clientY);
+  window.addEventListener('pointerup', onSightingHandoffPointerEnd, true);
+  window.addEventListener('pointercancel', onSightingHandoffPointerEnd, true);
+  window.addEventListener('lostpointercapture', onSightingHandoffPointerEnd, true);
+  window.addEventListener('blur', onSightingHandoffBlur);
+  window.addEventListener('pagehide', onSightingHandoffBlur);
+  restoreSightingReadout();
+  renderCompositionOverlayNow();
+}
+
+function onSightingHandoffPointerEnd(event: PointerEvent): void {
+  if (!sightingHandoff) return;
+  if (!sightingHandoffPointers.has(event.pointerId)) return;
+  // Потеря захвата оверлеем при передаче первого пальца холсту (target —
+  // оверлей) не означает конца указателя: его up/cancel придёт на canvas.
+  if (event.type === 'lostpointercapture' && event.target !== canvas) return;
+  sightingHandoffPointers.delete(event.pointerId);
+  if (sightingHandoffPointers.size === 0) endSightingHandoff();
+}
+
+function onSightingHandoffBlur(): void {
+  if (sightingHandoff) endSightingHandoff();
+}
+
+/** Завершает хендоф: снимает временные слушатели и, если пальцев не осталось, возвращает захват оверлею. */
+function endSightingHandoff(): void {
+  const wasHandoff = sightingHandoff;
+  sightingHandoff = false;
+  sightingHandoffPointers.clear();
+  window.removeEventListener('pointerup', onSightingHandoffPointerEnd, true);
+  window.removeEventListener('pointercancel', onSightingHandoffPointerEnd, true);
+  window.removeEventListener('lostpointercapture', onSightingHandoffPointerEnd, true);
+  window.removeEventListener('blur', onSightingHandoffBlur);
+  window.removeEventListener('pagehide', onSightingHandoffBlur);
+  if (wasHandoff) renderCompositionOverlayNow();
+}
+
+/** Переключение кнопки-магнита: обновляет подсказку/активный черновик без истории и сцены. */
+function handleCompositionSnapChange(): void {
+  if (activeCompositionTool !== 'sighting') return;
+  if (sightingDraft) {
+    refreshSightingDraft(sightingDraft);
+    updateSightingDraftReadout(sightingDraft);
+    renderCompositionOverlayNow();
+  } else if (!sightingResult) {
+    setCompositionPrompt('sighting');
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1338,6 +1996,7 @@ function computeTopReserve(
 }
 
 function refreshLayout(): void {
+  syncControlHints();
   const width = Math.max(1, canvas.clientWidth || window.innerWidth || 1);
   const height = Math.max(1, canvas.clientHeight || window.innerHeight || 1);
   const layout = layoutInfo(width, height);
@@ -1388,7 +2047,7 @@ function refreshLayout(): void {
   if (!drawingMode.active && !hint.hidden) {
     app.dataset.hintPlacement = 'bottom';
     app.dataset.hintCompact = 'false';
-    const fullHintText = 'Проведи пальцем, чтобы повернуть модель';
+    const fullHintText = prefersTouchHints() ? HINT_TOUCH : HINT_MOUSE;
     if (hint.textContent !== fullHintText) hint.textContent = fullHintText;
     const fullHintHeight = hint.offsetHeight;
     if (fullHintHeight > 0) {
@@ -1477,6 +2136,9 @@ function applyPose(next: SceneState): void {
 
 function onRotate(dxPx: number, dyPx: number): void {
   if (drawingMode.active || fatalShown) return;
+  // При активном «Визире»/«Пипетке» одиночное касание не должно случайно
+  // вращать модель (в т.ч. остаток пальца после двухпальцевого жеста камеры).
+  if (activeCompositionTool !== null) return;
   const rotated = withRotation(state, dxPx * DRAG_YAW_DEG_PER_PX, dyPx * DRAG_PITCH_DEG_PER_PX);
   if (rotated.yaw === state.yaw && rotated.pitch === state.pitch) return;
   const firstTurn = !state.hasRotated;
@@ -1488,6 +2150,10 @@ function onRotate(dxPx: number, dyPx: number): void {
 function applyView(view: { zoom: number; panX: number; panY: number }): void {
   if (view.zoom === state.zoom && view.panX === state.panX && view.panY === state.panY) return;
   applyPose({ ...state, zoom: view.zoom, panX: view.panX, panY: view.panY });
+  // Жестовый путь не перерисовывает SVG и всю панель: обновляем только две
+  // компактные кнопки кадрирования, чтобы «По центру»/«Сброс масштаба»
+  // становились активными сразу после жеста.
+  compositionPanel?.syncViewControls(state);
 }
 
 /**
@@ -1499,32 +2165,46 @@ function applyView(view: { zoom: number; panX: number; panY: number }): void {
 function onPinch(effect: { zoomFactor: number; dx: number; dy: number; midX: number; midY: number }): void {
   if (drawingMode.active || fatalShown) return;
   const rect = canvas.getBoundingClientRect();
+  const width = canvas.clientWidth || window.innerWidth;
+  const height = canvas.clientHeight || window.innerHeight;
+  // Зеркало переворачивает изображение по X относительно центра холста:
+  // экранные координаты середины пальцев переводим в незеркальные до расчёта
+  // кадра, иначе кадр и точка масштабирования двигались бы навстречу пальцам.
+  const mirrored = state.analysis.mirrored;
+  const rawFromX = effect.midX - effect.dx - rect.left;
+  const rawToX = effect.midX - rect.left;
   const view = transformPinchView({
-    width: canvas.clientWidth || window.innerWidth,
-    height: canvas.clientHeight || window.innerHeight,
+    width,
+    height,
     zoom: state.zoom,
     panX: state.panX,
     panY: state.panY,
     factor: effect.zoomFactor,
-    fromX: effect.midX - effect.dx - rect.left,
+    fromX: mirrored ? width - rawFromX : rawFromX,
     fromY: effect.midY - effect.dy - rect.top,
-    toX: effect.midX - rect.left,
+    toX: mirrored ? width - rawToX : rawToX,
     toY: effect.midY - rect.top,
     reserveTop,
   });
   applyView(view);
 }
 
-/** Перемещение увеличенного кадра правой/средней кнопкой мыши (тачпад, компьютер). */
+/**
+ * Перемещение кадра правой/средней кнопкой мыши, Пробелом + ЛКМ или двумя
+ * пальцами (тачпад, компьютер, сенсорный экран). При зеркальном отражении
+ * горизонтальный сдвиг меняет знак до расчёта кадра — изображение идёт за
+ * курсором/пальцами, а не навстречу им.
+ */
 function onPanByMouse(dxPx: number, dyPx: number): void {
   if (drawingMode.active || fatalShown) return;
+  const screenDx = state.analysis.mirrored ? -dxPx : dxPx;
   const view = panViewByPixels(
     canvas.clientWidth || window.innerWidth,
     canvas.clientHeight || window.innerHeight,
     state.zoom,
     state.panX,
     state.panY,
-    dxPx,
+    screenDx,
     dyPx,
     reserveTop,
   );
@@ -1767,6 +2447,7 @@ function closePanel(returnFocus = true): void {
   cancelCompositionPointer();
   activeCompositionTool = null;
   clearCompositionTransients();
+  resetSpacePan();
   const closed = openedPanel;
   panelOpen = false;
   renderUi();
@@ -1799,6 +2480,8 @@ function enterDrawingMode(): void {
   cancelCompositionPointer();
   activeCompositionTool = null;
   clearCompositionTransients();
+  overlayCameraActive = false;
+  resetSpacePan();
   // Бег лампы — часть обычного режима: вход в «Для рисования» останавливает
   // его (накопленный шаг истории фиксируется), а сами учебные маркеры
   // источников скрываются, чтобы кадр для рисования остался без aids.
@@ -1829,6 +2512,8 @@ function exitDrawingMode(): void {
   if (panelOpen) openedPanel = panelKindToRestore;
   syncSubjectUi();
   gestures?.reset();
+  overlayCameraActive = false;
+  resetSpacePan();
   activeSources.clear();
   operationBase = null;
   renderUi();
@@ -1886,6 +2571,27 @@ photoFormat.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (isSpaceKey(event)) {
+    // Пробел — модификатор альтернативного перемещения кадра (Пробел + ЛКМ).
+    // Физическое состояние клавиши помним и в диалогах: если диалог открылся
+    // при зажатом Пробеле, его отпускание не должно нажать кнопку в диалоге.
+    if (!event.repeat) spaceHeld = true;
+    // Открытый диалог обрабатывает Пробел сам (нативные кнопки диалога).
+    if (saveFallback.open || photoFormat.open) return;
+    // В полях ввода и с модификаторами не вмешиваемся; в «Для рисования»
+    // управление заблокировано. preventDefault только на холсте/body, чтобы
+    // страница не прокручивалась; на сфокусированной кнопке Пробел сохраняет
+    // нативное нажатие, пока не использован как модификатор камеры.
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (drawingMode.active || fatalShown || !ready) return;
+    if (isTextEntryTarget(event.target)) return;
+    if (isCanvasOrBodyTarget(event.target)) event.preventDefault();
+    if (!event.repeat) {
+      spacePanActive = true;
+      syncSpacePanUi();
+    }
+    return;
+  }
   // Открытое окно запасного сохранения само обрабатывает Escape и удерживает
   // фокус. Не даём той же клавише закрыть панель света под ним.
   if (saveFallback.open || photoFormat.open) return;
@@ -1912,6 +2618,21 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+document.addEventListener(
+  'keyup',
+  (event) => {
+    if (!isSpaceKey(event)) return;
+    // Если Пробел сработал как модификатор камеры или был зажат при открытии
+    // диалога, его отпускание не должно «нажать» сфокусированную кнопку.
+    if (spacePanUsed) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    resetSpacePan();
+  },
+  true,
+);
+
 /* ------------------------------------------------------------------ */
 /* Запуск                                                              */
 /* ------------------------------------------------------------------ */
@@ -1920,6 +2641,20 @@ function boot(): void {
   refreshLayout();
   window.addEventListener('resize', refreshLayout);
   window.addEventListener('orientationchange', refreshLayout);
+  // «Зажатый» Пробел не должен пережить уход со вкладки, сворачивание или blur.
+  window.addEventListener('blur', resetSpacePan);
+  window.addEventListener('pagehide', resetSpacePan);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') resetSpacePan();
+  });
+  if (coarsePointerQuery) {
+    const onPointerKindChange = (): void => refreshLayout();
+    if (typeof coarsePointerQuery.addEventListener === 'function') {
+      coarsePointerQuery.addEventListener('change', onPointerKindChange);
+    } else if (typeof coarsePointerQuery.addListener === 'function') {
+      coarsePointerQuery.addListener(onPointerKindChange);
+    }
+  }
 
   try {
     scene = new StudioScene(canvas, {
@@ -1987,6 +2722,7 @@ function boot(): void {
     onAnnounce: announce,
     onToolChange: handleCompositionToolChange,
     onResetTools: handleCompositionResetTools,
+    onSnapChange: handleCompositionSnapChange,
     onTabChange: () => {
       // Вкладка — только UI: шага истории нет. Оверлей и aria-состояния
       // синхронизируются; активный инструмент панель уже сняла сама.
@@ -2012,15 +2748,34 @@ function boot(): void {
     },
     { passive: false },
   );
+  // На оверлее активного инструмента ПКМ/СКМ и Пробел + ЛКМ панорамируют,
+  // поэтому системное меню и «средний клик» здесь подавляются.
+  compositionOverlay.addEventListener('contextmenu', (event) => event.preventDefault());
+  compositionOverlay.addEventListener('auxclick', (event) => event.preventDefault());
+  // Второй палец при активном инструменте без черновика (пипетка) передаёт
+  // оба указателя камере; при активном черновике визира это делает
+  // onWindowSightingPointerDown (подключён в attachSightingDraftListeners).
+  window.addEventListener('pointerdown', onWindowOverlaySecondPointer, true);
 
-  gestures = attachSceneGestures(canvas, {
-    onRotate,
-    onPinch,
-    onPan: onPanByMouse,
-    onWheelZoom,
-    onGestureStart: () => beginContinuous('canvas'),
-    onGestureEnd: () => endContinuous('canvas'),
-  });
+  gestures = attachSceneGestures(
+    canvas,
+    {
+      onRotate,
+      onPinch,
+      onPan: onPanByMouse,
+      onWheelZoom,
+      onGestureStart: () => beginContinuous('canvas'),
+      onGestureEnd: () => {
+        endContinuous('canvas');
+        finishOverlayCameraGesture();
+      },
+    },
+    {
+      // Пробел — альтернатива правой кнопке на холсте; намерение фиксируется при нажатии.
+      isPanModifierActive: () => spacePanActive,
+      onPanModifierUse: markSpacePanUsed,
+    },
+  );
 
   // Когда текст увеличили уже после загрузки, верхние кнопки меняют размер —
   // пересчитываем отступ кадра. В «Для рисования» кнопки скрыты, не трогаем.

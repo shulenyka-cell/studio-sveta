@@ -35,7 +35,9 @@ import {
   withSubject,
   withSurface,
   withSurfaceColor,
+  withViewCentered,
   withZoomFactor,
+  withZoomReset,
   type SceneState,
 } from '../src/state';
 
@@ -804,5 +806,101 @@ describe('SceneHistory: предел и независимость снимко�
     expect(history.canUndo).toBe(false);
     expect(history.peek()).toBeNull();
     expect(history.undo(b)).toBeNull();
+  });
+});
+
+describe('свободное кадрирование и история отмены', () => {
+  it('панорамирование при zoom = 1 — один шаг отмены, не трогающий ракурс и свет', () => {
+    const history = new SceneHistory();
+    const before = stateWith({ zoom: 1, panX: 0, panY: 0, yaw: 41, pitch: 6, azimuth: 123, elevation: 48, hasRotated: true });
+    // Несколько последовательных сдвигов внутри одного жеста дают одну операцию.
+    let during = before;
+    for (let i = 1; i <= 5; i += 1) during = { ...during, panX: -i * 0.4, panY: i * 0.25 };
+    expect(history.commit(before, during)).toBe(true);
+    expect(history.size).toBe(1);
+    const restored = history.undo(during)!;
+    expect(restored.zoom).toBe(1);
+    expect(restored.panX).toBe(0);
+    expect(restored.panY).toBe(0);
+    expect(restored.yaw).toBe(41);
+    expect(restored.pitch).toBe(6);
+    expect(restored.azimuth).toBe(123);
+    expect(restored.elevation).toBe(48);
+    expect(restored.primaryLight).toEqual(before.primaryLight);
+    expect(restored.hasRotated).toBe(true);
+    expect(history.canUndo).toBe(false);
+  });
+
+  it('упор в границу сдвига (нулевое изменение) не записывает шаг истории', () => {
+    const history = new SceneHistory();
+    const atEdge = stateWith({ zoom: 1, panX: 4, panY: -4 });
+    const draggedFurther = { ...atEdge, panX: 4, panY: -4 };
+    expect(sceneValuesEqual(atEdge, draggedFurther)).toBe(true);
+    expect(history.commit(atEdge, draggedFurther)).toBe(false);
+    expect(history.size).toBe(0);
+    expect(history.canUndo).toBe(false);
+  });
+
+  it('«По центру» — отдельный шаг: отменяется возвратом сдвига, ракурс, масштаб и свет сохраняются', () => {
+    const history = new SceneHistory();
+    const initial = stateWith({ zoom: 1, panX: 0, panY: 0, yaw: 33, pitch: -4, azimuth: 200, elevation: 20 });
+    const panned = { ...initial, panX: -2.25, panY: 1.5 };
+    history.commit(initial, panned);
+    const centered = withViewCentered(panned);
+    expect(centered).not.toBe(panned);
+    expect(history.commit(panned, centered)).toBe(true);
+    expect(history.size).toBe(2);
+    // Одна отмена возвращает именно кадрирование, сохраняя масштаб, ракурс и свет.
+    const afterUndo = history.undo(centered)!;
+    expect(afterUndo.panX).toBe(-2.25);
+    expect(afterUndo.panY).toBe(1.5);
+    expect(afterUndo.zoom).toBe(1);
+    expect(afterUndo.yaw).toBe(33);
+    expect(afterUndo.pitch).toBe(-4);
+    expect(afterUndo.azimuth).toBe(200);
+    expect(afterUndo.elevation).toBe(20);
+    // Ещё одна отмена убирает исходное панорамирование.
+    expect(history.undo(afterUndo)!.panX).toBe(0);
+    // Повторный клик «По центру» на уже центрированном кадре — no-op без шага.
+    expect(withViewCentered(centered)).toBe(centered);
+    expect(history.commit(centered, withViewCentered(centered))).toBe(false);
+  });
+
+  it('«Сброс масштаба» — отдельный шаг, сохраняющий сдвиг кадра; отменяется по одному', () => {
+    const history = new SceneHistory();
+    const initial = stateWith({ zoom: 1, panX: 0, panY: 0, yaw: 26, pitch: -3 });
+    const panned = { ...initial, zoom: 1.9, panX: 1.1, panY: -0.7 };
+    history.commit(initial, panned);
+    const reset = withZoomReset(panned);
+    expect(reset).not.toBe(panned);
+    expect(history.commit(panned, reset)).toBe(true);
+    expect(history.size).toBe(2);
+    const afterUndo = history.undo(reset)!;
+    expect(afterUndo.zoom).toBe(1.9);
+    expect(afterUndo.panX).toBe(1.1);
+    expect(afterUndo.panY).toBe(-0.7);
+    expect(afterUndo.yaw).toBe(26);
+    // Сброс масштаба при уже единичном масштабе ничего не пишет.
+    expect(withZoomReset(reset)).toBe(reset);
+    expect(history.commit(reset, withZoomReset(reset))).toBe(false);
+    // После отмены сброса масштаба pan всё ещё на месте — кадр не «прыгает» в центр.
+    expect(afterUndo.zoom).toBe(1.9);
+    const beforePan = history.undo(afterUndo)!;
+    expect(beforePan.zoom).toBe(1);
+    expect(beforePan.panX).toBe(0);
+  });
+
+  it('уменьшение масштаба не стирает сдвиг и не создаёт лишних шагов', () => {
+    const history = new SceneHistory();
+    const zoomed = stateWith({ zoom: 1.9, panX: 2, panY: -1 });
+    const shrunk = withZoomFactor(zoomed, 0.55 / 1.9);
+    expect(shrunk.zoom).toBeCloseTo(0.55, 9);
+    expect(shrunk.panX).toBe(2);
+    expect(shrunk.panY).toBe(-1);
+    history.commit(zoomed, shrunk);
+    const restored = history.undo(shrunk)!;
+    expect(restored.zoom).toBe(1.9);
+    expect(restored.panX).toBe(2);
+    expect(restored.panY).toBe(-1);
   });
 });

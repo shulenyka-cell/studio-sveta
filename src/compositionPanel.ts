@@ -28,16 +28,41 @@ import {
   withCompositionGuide,
   withCompositionReset,
   withCompositionSilhouette,
+  withViewCentered,
+  withZoomReset,
   type SceneState,
 } from './state';
+import type { SightingAxisLabel } from './sighting';
 
 export type CompositionTool = 'sighting' | 'picker' | null;
 export type CompositionTab = 'tone' | 'composition';
 
 /** Пустой readout: короткая подсказка, когда инструмент ещё не выбран. */
 export const COMPOSITION_READOUT_IDLE = 'Выберите инструмент';
-export const COMPOSITION_READOUT_SIGHTING = 'Проведите по кадру: отметьте две точки';
+export const COMPOSITION_READOUT_SIGHTING = 'Проведите по кадру: две точки · Shift или удержание — углы 45°';
 export const COMPOSITION_READOUT_PICKER = 'Нажмите на точку кадра';
+
+/** Состояние компактных кнопок кадрирования: чистая функция для тестов и syncViewControls. */
+export interface ViewControlsDisabled {
+  /** «По центру» недоступна, когда кадр уже в центре (panX = panY = 0). */
+  centerDisabled: boolean;
+  /** «Сброс масштаба» недоступна, когда масштаб уже исходный (zoom = 1). */
+  zoomResetDisabled: boolean;
+}
+
+/**
+ * По какому состоянию гаснут кнопки «По центру» и «Сброс масштаба». Обе
+ * зависят только от кадрирования: ракурс, свет и настройки композиции на них
+ * не влияют, поэтому вызов дешёвый и пригоден для жестового пути.
+ */
+export function viewControlsDisabled(
+  state: Pick<SceneState, 'panX' | 'panY' | 'zoom'>,
+): ViewControlsDisabled {
+  return {
+    centerDisabled: state.panX === 0 && state.panY === 0,
+    zoomResetDisabled: state.zoom === 1,
+  };
+}
 
 export interface CompositionPanelCallbacks {
   getState(): SceneState;
@@ -51,6 +76,8 @@ export interface CompositionPanelCallbacks {
   onResetTools(): void;
   /** Переключена вкладка «Тон»/«Композиция». */
   onTabChange?(tab: CompositionTab): void;
+  /** Переключён магнит привязки визира к углам 45° (временное UI, не история). */
+  onSnapChange?(enabled: boolean): void;
 }
 
 interface CompositionPanelDom {
@@ -60,9 +87,12 @@ interface CompositionPanelDom {
   guideButtons: HTMLButtonElement[];
   frameButtons: HTMLButtonElement[];
   sighting: HTMLButtonElement;
+  snap: HTMLButtonElement;
   picker: HTMLButtonElement;
   silhouette: HTMLButtonElement;
   reset: HTMLButtonElement;
+  center: HTMLButtonElement;
+  zoomReset: HTMLButtonElement;
   readout: HTMLElement;
 }
 
@@ -82,6 +112,7 @@ export class CompositionPanel {
   private readonly callbacks: CompositionPanelCallbacks;
   private tab: CompositionTab = 'tone';
   private tool: CompositionTool = null;
+  private snapMagnet = false;
 
   constructor(panel: HTMLElement, initialState: SceneState, callbacks: CompositionPanelCallbacks) {
     this.callbacks = callbacks;
@@ -95,9 +126,12 @@ export class CompositionPanel {
       guideButtons: Array.from(panel.querySelectorAll<HTMLButtonElement>('[data-composition-guide]')),
       frameButtons: Array.from(panel.querySelectorAll<HTMLButtonElement>('[data-composition-frame]')),
       sighting: need<HTMLButtonElement>(panel, '#composition-sighting'),
+      snap: need<HTMLButtonElement>(panel, '#composition-snap'),
       picker: need<HTMLButtonElement>(panel, '#composition-picker'),
       silhouette: need<HTMLButtonElement>(panel, '#composition-silhouette'),
       reset: need<HTMLButtonElement>(panel, '#composition-reset'),
+      center: need<HTMLButtonElement>(panel, '#composition-center'),
+      zoomReset: need<HTMLButtonElement>(panel, '#composition-zoom-reset'),
       readout: need<HTMLElement>(panel, '#composition-readout'),
     };
 
@@ -115,12 +149,16 @@ export class CompositionPanel {
       button.addEventListener('click', () => this.onFrameClick(button));
     }
     this.dom.sighting.addEventListener('click', () => this.onToolClick('sighting'));
+    this.dom.snap.addEventListener('click', this.onSnapClick);
     this.dom.picker.addEventListener('click', () => this.onToolClick('picker'));
     this.dom.silhouette.addEventListener('click', this.onSilhouetteClick);
     this.dom.reset.addEventListener('click', this.onResetClick);
+    this.dom.center.addEventListener('click', this.onCenterClick);
+    this.dom.zoomReset.addEventListener('click', this.onZoomResetClick);
 
     this.reflectTab();
     this.reflectTool();
+    this.reflectSnap();
     this.sync(initialState);
   }
 
@@ -130,6 +168,11 @@ export class CompositionPanel {
 
   get activeTab(): CompositionTab {
     return this.tab;
+  }
+
+  /** Постоянная привязка визира к углам 45° (кнопка-магнит). В сцену и историю не пишется. */
+  get snapEnabled(): boolean {
+    return this.snapMagnet;
   }
 
   /** Меняет вкладку; уход с «Композиции» снимает активный инструмент (без шага истории). */
@@ -165,6 +208,20 @@ export class CompositionPanel {
     this.dom.panel.dataset.compositionGuide = composition.guide;
     this.dom.panel.dataset.compositionFrame = composition.frame;
     this.dom.panel.dataset.compositionSilhouette = composition.silhouette ? 'true' : 'false';
+    this.syncViewControls(state);
+  }
+
+  /**
+   * Лёгкая синхронизация только двух кнопок кадрирования. Вызывается из
+   * sync() и из жестового пути main.ts (applyView) после каждого изменения
+   * zoom/pan; не перерисовывает SVG и не трогает остальные элементы панели.
+   */
+  syncViewControls(state: Pick<SceneState, 'panX' | 'panY' | 'zoom'>): void {
+    const { centerDisabled, zoomResetDisabled } = viewControlsDisabled(state);
+    this.dom.center.disabled = centerDisabled;
+    this.dom.center.setAttribute('aria-disabled', centerDisabled ? 'true' : 'false');
+    this.dom.zoomReset.disabled = zoomResetDisabled;
+    this.dom.zoomReset.setAttribute('aria-disabled', zoomResetDisabled ? 'true' : 'false');
   }
 
   /**
@@ -218,6 +275,11 @@ export class CompositionPanel {
     this.dom.sighting.classList.toggle('is-active', sighting);
     this.dom.picker.classList.toggle('is-active', picker);
     this.dom.panel.dataset.compositionTool = this.tool ?? 'none';
+  }
+
+  private reflectSnap(): void {
+    this.dom.snap.setAttribute('aria-pressed', this.snapMagnet ? 'true' : 'false');
+    this.dom.snap.classList.toggle('is-active', this.snapMagnet);
   }
 
   private onTabKeydown(event: KeyboardEvent, button: HTMLButtonElement): void {
@@ -276,6 +338,17 @@ export class CompositionPanel {
     this.callbacks.onToolChange(next);
   }
 
+  private readonly onSnapClick = (): void => {
+    this.snapMagnet = !this.snapMagnet;
+    this.reflectSnap();
+    this.callbacks.onAnnounce(
+      this.snapMagnet
+        ? 'Привязка визира к углам 45° включена.'
+        : 'Привязка визира к углам 45° выключена.',
+    );
+    this.callbacks.onSnapChange?.(this.snapMagnet);
+  };
+
   private readonly onSilhouetteClick = (): void => {
     const before = this.callbacks.getState();
     const silhouette = !before.composition.silhouette;
@@ -300,6 +373,24 @@ export class CompositionPanel {
     this.callbacks.onChange(next);
     this.callbacks.onAnnounce('Композиция сброшена: направляющих нет, формат свободный, силуэт выключен.');
   };
+
+  private readonly onCenterClick = (): void => {
+    const before = this.callbacks.getState();
+    const next = withViewCentered(before);
+    if (next === before) return;
+    // Один шаг истории через общий onPanelChange; ракурс, масштаб и свет не меняются.
+    this.callbacks.onChange(next);
+    this.callbacks.onAnnounce('Кадр выровнен по центру. Ракурс и освещение сохранены.');
+  };
+
+  private readonly onZoomResetClick = (): void => {
+    const before = this.callbacks.getState();
+    const next = withZoomReset(before);
+    if (next === before) return;
+    // Сброс только масштаба: сдвиг кадра сохраняется (его снимает «По центру»).
+    this.callbacks.onChange(next);
+    this.callbacks.onAnnounce('Масштаб сброшен: 100%. Положение кадра сохранено.');
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -314,6 +405,10 @@ export interface OverlaySighting {
   measure: SegmentMeasure | null;
   /** Линия ещё ведётся пальцем/мышью. */
   draft: boolean;
+  /** Угол зафиксирован (магнит, Shift или длительное удержание). */
+  snapped?: boolean;
+  /** «Горизонталь»/«Вертикаль» для осевой фиксации; у диагоналей и свободной линии — null. */
+  axisLabel?: SightingAxisLabel | null;
 }
 
 export interface OverlaySample {
@@ -460,9 +555,12 @@ export function drawCompositionOverlay(svg: SVGSVGElement, input: CompositionOve
 
   if (input.sighting) {
     const { a, b, draft } = input.sighting;
+    const snapped = input.sighting.snapped === true;
+    const axisLabel = snapped ? (input.sighting.axisLabel ?? null) : null;
     const group = svgElement('g', {
-      class: `composition-sighting${draft ? ' is-draft' : ''}`,
+      class: `composition-sighting${draft ? ' is-draft' : ''}${snapped ? ' is-snapped' : ''}`,
       'data-tool': 'sighting',
+      'data-snapped': snapped ? 'true' : 'false',
     });
     const arc = arcPath(a, b);
     if (arc) {
@@ -476,6 +574,20 @@ export function drawCompositionOverlay(svg: SVGSVGElement, input: CompositionOve
     group.appendChild(svgElement('circle', { class: 'composition-sighting-anchor', cx: b.x, cy: b.y, r: 7 }));
     group.appendChild(svgElement('circle', { class: 'composition-sighting-point', cx: a.x, cy: a.y, r: 3.4 }));
     group.appendChild(svgElement('circle', { class: 'composition-sighting-point', cx: b.x, cy: b.y, r: 3.4 }));
+    if (axisLabel) {
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      const horizontal = axisLabel === 'Горизонталь';
+      const label = svgElement('text', {
+        class: 'composition-sighting-label',
+        x: horizontal ? midX : midX + 16,
+        y: horizontal ? midY - 16 : midY,
+        'text-anchor': horizontal ? 'middle' : 'start',
+        'dominant-baseline': horizontal ? 'auto' : 'middle',
+      });
+      label.textContent = axisLabel;
+      group.appendChild(label);
+    }
     children.push(group);
   }
 

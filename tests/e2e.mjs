@@ -1527,10 +1527,12 @@ async function withSession({ viewport, seed, breakStorage = false, desktop = fal
         )
         .catch(() => {});
     }
-    if (seed === undefined && !breakStorage) {
-      // Первый запуск без сохранения: подсказка стартует со скрытого состояния (is-hidden)
-      // и проявляется CSS-переходом 0.22 с после data-ready. На медленном SwiftShader-кадре
-      // переход может ещё не завершиться к концу 380 мс, поэтому ждём фактическую opacity.
+    if (seed === undefined) {
+      // Первый запуск без сохранения (в том числе с недоступным localStorage): подсказка
+      // стартует со скрытого состояния (is-hidden) и проявляется CSS-переходом 0.22 с
+      // после data-ready. На медленном SwiftShader-кадре переход может ещё не завершиться
+      // к концу 380 мс, поэтому ждём фактическую opacity (раньше breakStorage это ожидание
+      // пропускал, и проверка «подсказка первого запуска видна» падала по таймингу).
       await page
         .waitForFunction(
           () => {
@@ -2236,8 +2238,17 @@ async function domInfo(page) {
   });
 }
 
+/**
+ * Синтетические touch-события через CDP. Необязательная метка `stampMs`
+ * (epoch-миллисекунды, как `performance.timeOrigin + performance.now()`)
+ * задаёт время возникновения события. Без неё Chrome ставит время фактической
+ * отправки, и при занятом CPU пауза планировщика Node между двумя вызовами
+ * превращается для страницы в настоящую паузу пальца длиннее 0,5 с — тогда
+ * визир честно фиксирует угол. Для жестов без намеренного удержания тесты
+ * передают виртуальные метки, чтобы тайминг жеста не зависел от загрузки ОС.
+ */
 function makeTouch(cdp) {
-  const dispatch = async (type, points) => {
+  const dispatch = async (type, points, stampMs) => {
     await cdp.send('Input.dispatchTouchEvent', {
       type,
       touchPoints: points.map((point) => ({
@@ -2248,13 +2259,19 @@ function makeTouch(cdp) {
         radiusY: 8,
         force: 1,
       })),
+      ...(Number.isFinite(stampMs) ? { timestamp: stampMs / 1000 } : {}),
     });
   };
   return {
-    start: (points) => dispatch('touchStart', points),
-    move: (points) => dispatch('touchMove', points),
-    end: (points = []) => dispatch('touchEnd', points),
+    start: (points, stampMs) => dispatch('touchStart', points, stampMs),
+    move: (points, stampMs) => dispatch('touchMove', points, stampMs),
+    end: (points = [], stampMs) => dispatch('touchEnd', points, stampMs),
   };
+}
+
+/** Текущее время страницы в epoch-миллисекундах — база для виртуальных меток CDP-событий. */
+async function pageEpochNow(page) {
+  return page.evaluate(() => performance.timeOrigin + performance.now());
 }
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -2777,8 +2794,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 110,
-    'в разметке ровно 110 элементов управления: шесть верхних кнопок (включая «Сцену» и «Анализ»), «Готово» панели света, три вкладки, 13 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета, три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет, два списка, схема, «Вернуться», две кнопки запасного окна, шесть форматов снимка (включая «Свободно»), три вида снимка, «Отмена» и «Сохранить PNG», а также панель «Анализ»: «Готово», вкладки «Тон» и «Композиция», 7 режимов, 2 ползунка, «Зеркало», «Сбросить», 5 направляющих, 6 форматов кадра, «Визир», «Пипетка», «Силуэт» и «Сбросить композицию»; переключателя «Волосы» нет',
+    info.controlsCount === 113,
+    'в разметке ровно 113 элементов управления: шесть верхних кнопок (включая «Сцену» и «Анализ»), «Готово» панели света, три вкладки, 13 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета, три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет, два списка, схема, «Вернуться», две кнопки запасного окна, шесть форматов снимка (включая «Свободно»), три вида снимка, «Отмена» и «Сохранить PNG», а также панель «Анализ»: «Готово», вкладки «Тон» и «Композиция», 7 режимов, 2 ползунка, «Зеркало», «Сбросить», 5 направляющих, 6 форматов кадра, «Визир», кнопка-магнит «Привязка визира к углам 45°», «Пипетка», «Силуэт», «Сбросить композицию», «По центру» и «Сброс масштаба»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -8567,9 +8584,10 @@ async function sectionZoomPanFix() {
     check(
       /двумя пальцами/.test(label) &&
         /перемест/.test(label) &&
-        /увеличенн/.test(label) &&
-        /прав[а-я]+ кнопк/.test(label),
-      'VoiceOver-подпись сцены объясняет: двумя пальцами масштаб, ими же вместе — перемещение увеличенного кадра, правая кнопка мыши тоже перемещает',
+        /прав[а-я]+ кнопк/.test(label) &&
+        /пробел/.test(label) &&
+        /колес/.test(label),
+      'VoiceOver-подпись сцены объясняет: двумя пальцами можно переместить кадр, правая кнопка мыши и пробел с левой кнопкой тоже перемещают, колесо меняет масштаб',
       { label },
     );
 
@@ -8704,37 +8722,37 @@ async function sectionZoomPanFix() {
       'правая кнопка мыши не меняет свет',
     );
 
-    // Возврат к zoom ≤ 1 сбрасывает сдвиг и снова центрирует голову.
+    // Свободное кадрирование: уменьшение масштаба ниже 1 сохраняет сдвиг кадра
+    // (этап 24); сбрасывает кадр только кнопка «По центру».
     await touchPinch(page, { x: 300, y: 426 }, { x: 520, y: 426 }, { x: 402, y: 426 }, { x: 418, y: 426 }, {
       steps: 8,
       hold: 12,
     });
     const reset = await readStateAfterSave(page, 320);
     check(reset.zoom <= 1.001, 'сильное сведение пальцев уменьшает масштаб не больше чем до 0.55…1', { zoom: reset.zoom });
-    check(reset.panX === 0 && reset.panY === 0, 'при уменьшении до zoom ≤ 1 сдвиг кадра сбрасывается — голова снова в центре', {
-      panX: reset.panX,
-      panY: reset.panY,
-    });
     check(reset.zoom === 0.55, 'при сильном сведении пальцев масштаб упирается в нижнюю границу 0.55', { zoom: reset.zoom });
+    assertNear(reset.panX, afterMouse.panX, 0.01, 'уменьшение масштаба до 0.55 сохраняет сдвиг кадра по x');
+    assertNear(reset.panY, afterMouse.panY, 0.01, 'уменьшение масштаба до 0.55 сохраняет сдвиг кадра по y');
     const resetSingle = await analyzeSingle(await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
     check(
       resetSingle.alpha.bboxCss[0] > 8 &&
         resetSingle.alpha.bboxCss[1] > 8 &&
         resetSingle.alpha.bboxCss[2] < PORTRAIT.width - 8 &&
         resetSingle.alpha.bboxCss[3] < PORTRAIT.height - 8,
-      'после уменьшения и сброса сдвига бюст снова целиком в кадре с полями',
+      'после уменьшения масштаба с сохранённым сдвигом бюст целиком в кадре с полями',
       { bbox: resetSingle.alpha.bboxCss },
     );
 
-    // Возвращаем ровно исходный масштаб 1 симметричным разведением вокруг центра.
+    // Возвращаем ровно исходный масштаб 1 симметричным разведением вокруг центра:
+    // сдвиг кадра при этом не меняется (масштаб и кадрирование независимы).
     await touchPinch(page, { x: 355, y: 426 }, { x: 465, y: 426 }, { x: 310, y: 426 }, { x: 510, y: 426 }, {
       steps: 10,
       hold: 14,
     });
     const unit = await readStateAfterSave(page, 340);
     assertNear(unit.zoom, 1, 0.002, 'симметричное разведение от 0.55 возвращает исходный масштаб 1');
-    assertNear(unit.panX, 0, 0.01, 'симметричное разведение вокруг центра не сдвигает кадр по x');
-    assertNear(unit.panY, 0, 0.01, 'симметричное разведение вокруг центра не сдвигает кадр по y');
+    assertNear(unit.panX, afterMouse.panX, 0.02, 'симметричное разведение вокруг центра сохраняет сдвиг кадра по x');
+    assertNear(unit.panY, afterMouse.panY, 0.02, 'симметричное разведение вокруг центра сохраняет сдвиг кадра по y');
 
     // Приближение вокруг точки между пальцами: точка остаётся под пальцами (не только центр экрана).
     const fromX = 500;
@@ -8752,8 +8770,10 @@ async function sectionZoomPanFix() {
     });
     const pxOld = 62;
     const pxNew = 62 * anchored.zoom;
-    const worldX = (fromX - 410) / pxOld;
-    const worldY = (fromY - 426) / pxOld;
+    // До приближения кадр уже сдвинут (pan ≠ 0), поэтому мировая точка под
+    // пальцами учитывает и этот сдвиг, иначе проекция проверяла бы не тот кадр.
+    const worldX = (fromX - 410) / pxOld - unit.panX;
+    const worldY = (fromY - 426) / pxOld - unit.panY;
     const projectedX = 410 + (anchored.panX + worldX) * pxNew;
     const projectedY = 426 + (anchored.panY + worldY) * pxNew;
     assertNear(projectedX, fromX, 4, 'точка под серединой пальцев остаётся на том же месте по x после приближения');
@@ -8774,9 +8794,9 @@ async function sectionZoomPanFix() {
       hold: 12,
     });
     const panBounds = (state) => {
-      const z = state.zoom;
-      const px = 62 * z;
-      return { z, maxX: ((z - 1) * 410 * 0.5) / px, maxY: ((z - 1) * 426 * 0.5) / px };
+      // Свободное кадрирование ограничено только мировыми ±4 (LIMITS.panMax)
+      // при любом масштабе — прежний зум-зависимый бюджет снят.
+      return { z: state.zoom, maxX: 4, maxY: 4 };
     };
     let bounded = await readStateAfterSave(page, 320);
     let bounds = panBounds(bounded);
@@ -14900,6 +14920,8 @@ async function compositionDom(page) {
     const sighting = sightingEl
       ? {
           draft: sightingEl.classList.contains('is-draft'),
+          snapped: sightingEl.classList.contains('is-snapped'),
+          dataSnapped: sightingEl.getAttribute('data-snapped'),
           line: (() => {
             const line = sightingEl.querySelector('.composition-sighting-line');
             if (!line) return null;
@@ -14913,6 +14935,7 @@ async function compositionDom(page) {
           anchors: sightingEl.querySelectorAll('.composition-sighting-anchor').length,
           points: sightingEl.querySelectorAll('.composition-sighting-point').length,
           arc: Boolean(sightingEl.querySelector('.composition-sighting-arc')),
+          label: sightingEl.querySelector('.composition-sighting-label')?.textContent ?? null,
         }
       : null;
     const sampleEl = overlay ? overlay.querySelector('.composition-sample') : null;
@@ -14981,6 +15004,7 @@ async function compositionDom(page) {
       frameButtons: qa('button[data-composition-frame]').map(buttonInfo),
       tools: {
         sighting: buttonInfo(q('#composition-sighting')),
+        snap: buttonInfo(q('#composition-snap')),
         picker: buttonInfo(q('#composition-picker')),
         silhouette: buttonInfo(q('#composition-silhouette')),
       },
@@ -15237,6 +15261,7 @@ async function sectionComposition() {
         ...comp.guideButtons,
         ...comp.frameButtons,
         comp.tools.sighting,
+        comp.tools.snap,
         comp.tools.picker,
         comp.tools.silhouette,
         comp.reset,
@@ -15263,6 +15288,18 @@ async function sectionComposition() {
         clipped.length === 0,
         `${label}: подписи всех кнопок композиции целые и не выходят за свои границы (включая 200% текст)`,
         { clipped: clipped.map((button) => ({ id: button.id, text: button.text, scroll: [button.scrollW, button.clientW, button.scrollH, button.clientH] })) },
+      );
+      const snapIcon = await page.evaluate(() => {
+        const svg = document.querySelector('#composition-snap svg');
+        if (!svg) return null;
+        const r = svg.getBoundingClientRect();
+        const style = getComputedStyle(svg);
+        return { width: r.width, height: r.height, display: style.display, visibility: style.visibility };
+      });
+      check(
+        snapIcon !== null && snapIcon.display !== 'none' && snapIcon.visibility !== 'hidden' && snapIcon.width >= 14 && snapIcon.height >= 14,
+        `${label}: иконка магнита видна на кнопке 44×44 во всех раскладках, включая 200% текст`,
+        { snapIcon, snap: comp.tools.snap },
       );
       check(
         comp.panel.rect.left >= -0.5 && comp.panel.rect.right <= view.width + 0.5 && comp.panel.rect.bottom <= view.height + 0.5 && !comp.panel.overflowX,
@@ -15691,6 +15728,967 @@ async function sectionComposition() {
     await fullShot(page, 'stage23-sighting-touch-820x1180.png');
     await compositionToggle(page, 'sighting', { tap: true });
   });
+
+  /* --- 23.4в Фиксация углов визира: Shift/магнит (компьютер), удержание и второй палец (планшет) --- */
+  await withSession({ viewport: { width: 1024, height: 768 }, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    let info = await compositionDom(page);
+    const snapButton0 = info.tools.snap;
+    const snapSvg = await page.evaluate(() => {
+      const button = document.querySelector('#composition-snap');
+      const svg = button?.querySelector('svg');
+      if (!button || !svg) return null;
+      const r = svg.getBoundingClientRect();
+      return { paths: svg.querySelectorAll('path').length, width: r.width, height: r.height, title: button.getAttribute('title') ?? '' };
+    });
+    check(
+      snapButton0 !== null && snapButton0.visible && snapButton0.ariaLabel === 'Привязка визира к углам 45°' &&
+        snapButton0.ariaPressed === 'false' && snapButton0.rect.width >= 44 && snapButton0.rect.height >= 44 && snapButton0.rect.width <= 49 &&
+        snapSvg !== null && snapSvg.paths >= 2 && snapSvg.width >= 16 && snapSvg.height >= 16 && /45°/.test(snapSvg.title),
+      '23.4в: компактная кнопка-магнит 44×44 с SVG-иконкой и подсказкой об углах 45°, изначально выключена',
+      { snap: snapButton0, svg: snapSvg },
+    );
+    await compositionToggle(page, 'sighting');
+    info = await compositionDom(page);
+    check(
+      info.readout.data.kind === 'sighting-prompt' && info.readout.data.snap === 'false' &&
+        /Shift/.test(info.readout.text) && /удержание/.test(info.readout.text) && /45°/.test(info.readout.text),
+      '23.4в: короткая подсказка визира упоминает Shift, удержание и фиксацию углов 45°',
+      { readout: info.readout },
+    );
+    const beforeMagnet = await readStateAfterSave(page, 260);
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(160);
+    let magnetInfo = await compositionDom(page);
+    const stateMagnetOn = await readStateAfterSave(page, 240);
+    check(
+      magnetInfo.tools.snap.ariaPressed === 'true' && magnetInfo.tools.snap.classes.includes('is-active') &&
+        magnetInfo.readout.data.kind === 'sighting-prompt' && magnetInfo.readout.data.snap === 'true' &&
+        JSON.stringify(stateMagnetOn) === JSON.stringify(beforeMagnet) && (await page.locator('#undo').isDisabled()) === true,
+      '23.4в: магнит включается без шага истории и изменений сцены; подсказка помечает постоянную привязку',
+      { pressed: magnetInfo.tools.snap.ariaPressed, readout: magnetInfo.readout.data },
+    );
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(160);
+    magnetInfo = await compositionDom(page);
+    check(
+      magnetInfo.tools.snap.ariaPressed === 'false' && magnetInfo.tools.snap.classes.includes('is-active') === false &&
+        magnetInfo.readout.data.snap === 'false' && (await page.locator('#undo').isDisabled()) === true,
+      '23.4в: повторное нажатие выключает магнит; история и сцена не меняются',
+      { pressed: magnetInfo.tools.snap.ariaPressed },
+    );
+
+    const area = compositionPlayArea(info);
+    const baseState = await readStateAfterSave(page, 240);
+
+    // --- Магнит включён: тап и слишком короткий штрих не привязываются ---
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(140);
+    const tapPoint = { x: Math.round(area.left + area.width * 0.22), y: Math.round(area.top + area.height * 0.3) };
+    await page.mouse.move(tapPoint.x, tapPoint.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForTimeout(160);
+    const tapInfo = await compositionDom(page);
+    check(
+      tapInfo.overlay.sighting === null && tapInfo.readout.data.kind === 'sighting-notice' && /Линия не проведена/.test(tapInfo.readout.text),
+      '23.4в: точный тап при магните не создаёт нулевую линию — «Линия не проведена»',
+      { sighting: tapInfo.overlay.sighting, readout: tapInfo.readout },
+    );
+    const shortStart = { x: tapPoint.x + 60, y: tapPoint.y };
+    await page.mouse.move(shortStart.x, shortStart.y);
+    await page.mouse.down();
+    await page.mouse.move(shortStart.x + 4, shortStart.y, { steps: 2 });
+    const shortDraft = await compositionDom(page);
+    await page.mouse.up();
+    await page.waitForTimeout(180);
+    const shortDone = await compositionDom(page);
+    check(
+      shortDraft.overlay.sighting?.draft === true && shortDraft.overlay.sighting?.snapped === false && shortDraft.overlay.sighting?.label === null &&
+        shortDone.overlay.sighting?.draft === false && shortDone.overlay.sighting?.snapped === false &&
+        shortDone.overlay.sighting?.line !== null && Math.abs(Math.hypot(shortDone.overlay.sighting.line.x2 - shortDone.overlay.sighting.line.x1, shortDone.overlay.sighting.line.y2 - shortDone.overlay.sighting.line.y1) - 4) <= 0.15 &&
+        shortDone.readout.data.kind === 'sighting' && shortDone.readout.data.snap === 'false' && Math.abs(Number(shortDone.readout.data.lengthPx) - 4) <= 0.2,
+      '23.4в: штрих короче SNAP_MIN_PX=8 px при магните остаётся свободной короткой линией (замер ≈4 px, без привязки)',
+      { draft: shortDraft.overlay.sighting, done: shortDone.overlay.sighting, readout: shortDone.readout },
+    );
+
+    // --- Магнит выключен: обычное ведение сохраняет свободное произвольное измерение ---
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(140);
+    const freeP1 = { x: Math.round(area.left + area.width * 0.25), y: Math.round(area.top + area.height * 0.3) };
+    const freeP2 = { x: freeP1.x + 140, y: freeP1.y + 60 };
+    await page.mouse.move(freeP1.x, freeP1.y);
+    await page.mouse.down();
+    await page.mouse.move(freeP2.x, freeP2.y, { steps: 8 });
+    const freeDraft = await compositionDom(page);
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const freeDone = await compositionDom(page);
+    const stateAfterFree = await readStateAfterSave(page, 240);
+    const freeLine = freeDone.overlay.sighting?.line;
+    const freeAngle = freeLine ? Math.round((Math.atan2(Math.abs(freeLine.x2 - freeLine.x1), Math.abs(freeLine.y2 - freeLine.y1)) * 180) / Math.PI) : -1;
+    const freePct = freeLine ? Math.round((Math.hypot(freeLine.x2 - freeLine.x1, freeLine.y2 - freeLine.y1) / freeDone.overlay.rect.height) * 100) : -1;
+    check(
+      freeDraft.overlay.sighting?.draft === true && freeDraft.overlay.sighting?.snapped === false && freeDraft.overlay.sighting?.label === null &&
+        freeDone.overlay.sighting?.draft === false && freeDone.overlay.sighting?.snapped === false && freeDone.overlay.sighting?.label === null &&
+        freeLine !== null && Math.abs(freeLine.x2 - (freeP2.x - info.overlay.rect.left)) <= 0.05 && Math.abs(freeLine.y2 - (freeP2.y - info.overlay.rect.top)) <= 0.05 &&
+        freeDone.readout.data.kind === 'sighting' && freeDone.readout.data.snap === 'false' && freeDone.readout.data.axis === '' &&
+        Number(freeDone.readout.data.angle) === freeAngle && Number(freeDone.readout.data.lengthPct) === freePct && freeAngle === 67 &&
+        JSON.stringify(stateAfterFree) === JSON.stringify(baseState) && (await page.locator('#undo').isDisabled()) === true,
+      '23.4в: без магнита и Shift линия свободна — произвольный угол ≈23° к горизонтали (67° к вертикали) сохраняется, readout считает фактический отрезок, сцена/история прежние',
+      { line: freeLine, readout: freeDone.readout, expectedAngle: freeAngle, stateSame: JSON.stringify(stateAfterFree) === JSON.stringify(baseState) },
+    );
+
+    // --- Shift зажат ДО pointerdown; Shift можно менять во время ведения и отпускать без движения ---
+    const s1 = { x: Math.round(area.left + area.width * 0.2), y: Math.round(area.top + area.height * 0.62) };
+    const s1Local = { x: +(s1.x - info.overlay.rect.left).toFixed(3), y: +(s1.y - info.overlay.rect.top).toFixed(3) };
+    await page.keyboard.down('Shift');
+    await page.mouse.move(s1.x, s1.y);
+    await page.mouse.down();
+    await page.mouse.move(s1.x + 130, s1.y + 30, { steps: 6 });
+    const shiftDraft = await compositionDom(page);
+    const snapVisual = await page.evaluate(() => {
+      const group = document.querySelector('.composition-sighting');
+      const line = group?.querySelector('.composition-sighting-line');
+      const label = group?.querySelector('.composition-sighting-label');
+      if (!group || !line) return null;
+      const r = label ? label.getBoundingClientRect() : null;
+      return {
+        groupClass: group.getAttribute('class'),
+        stroke: getComputedStyle(line).stroke,
+        labelText: label?.textContent ?? null,
+        labelRect: r ? { width: r.width, height: r.height } : null,
+        labelFill: label ? getComputedStyle(label).fill : null,
+        labelStroke: label ? getComputedStyle(label).stroke : null,
+      };
+    });
+    await fullShot(page, 'stage23-snap-shift-horizontal.png');
+    const shiftLine1 = shiftDraft.overlay.sighting?.line;
+    check(
+      shiftDraft.overlay.sighting?.draft === true && shiftDraft.overlay.sighting?.snapped === true && shiftDraft.overlay.sighting?.label === 'Горизонталь' &&
+        shiftLine1 !== null && Math.abs(shiftLine1.x1 - s1Local.x) <= 0.05 && Math.abs(shiftLine1.y1 - s1Local.y) <= 0.05 &&
+        Math.abs(shiftLine1.x2 - (s1.x + 130 - info.overlay.rect.left)) <= 0.05 && Math.abs(shiftLine1.y2 - s1Local.y) <= 0.05 &&
+        shiftDraft.readout.data.kind === 'sighting-draft' && shiftDraft.readout.data.snap === 'true' && shiftDraft.readout.data.snapSource === 'shift' && shiftDraft.readout.data.axis === 'horizontal',
+      '23.4в: Shift, зажатый до pointerdown, привязывает линию с первого движения: горизонталь, якорь неподвижен, подпись «Горизонталь»',
+      { sighting: shiftDraft.overlay.sighting, readout: shiftDraft.readout.data },
+    );
+    check(
+      snapVisual !== null && /is-snapped/.test(snapVisual.groupClass ?? '') && snapVisual.stroke === 'rgb(125, 220, 255)' &&
+        snapVisual.labelText === 'Горизонталь' && snapVisual.labelRect !== null && snapVisual.labelRect.width > 20 && snapVisual.labelRect.height > 8 &&
+        snapVisual.labelFill === 'rgb(248, 252, 255)' && /rgb\(11, 16, 22\)/.test(snapVisual.labelStroke ?? ''),
+      '23.4в: активная фиксация визуально выделена акцентным штрихом, подпись оси — светлая с тёмной обводкой',
+      snapVisual,
+    );
+    // Длина свободно меняется вдоль того же луча, начальная точка A неподвижна.
+    await page.mouse.move(s1.x + 220, s1.y + 35, { steps: 5 });
+    const shiftLonger = await compositionDom(page);
+    const longerLine = shiftLonger.overlay.sighting?.line;
+    check(
+      longerLine !== null && Math.abs(longerLine.x1 - s1Local.x) <= 0.05 && Math.abs(longerLine.y1 - s1Local.y) <= 0.05 &&
+        Math.abs(longerLine.y2 - s1Local.y) <= 0.05 && Math.abs(longerLine.x2 - (s1.x + 220 - info.overlay.rect.left)) <= 0.05 &&
+        shiftLonger.overlay.sighting?.label === 'Горизонталь',
+      '23.4в: при зафиксированном угле длина свободно растёт вдоль луча, начальная точка линии остаётся на месте',
+      { before: shiftLine1, after: longerLine },
+    );
+    // Смена направления без отпускания: вертикаль, затем диагональ 45°.
+    await page.mouse.move(s1.x + 18, s1.y - 150, { steps: 8 });
+    const shiftVertical = await compositionDom(page);
+    const verticalLine = shiftVertical.overlay.sighting?.line;
+    check(
+      shiftVertical.overlay.sighting?.snapped === true && shiftVertical.overlay.sighting?.label === 'Вертикаль' &&
+        verticalLine !== null && Math.abs(verticalLine.x1 - s1Local.x) <= 0.05 && Math.abs(verticalLine.x2 - s1Local.x) <= 0.05 &&
+        Math.abs(verticalLine.y2 - (s1Local.y - 150)) <= 0.05 && shiftVertical.readout.data.axis === 'vertical' && shiftVertical.readout.data.snapSource === 'shift',
+      '23.4в: не отпуская, можно сменить направление на вертикаль — подпись «Вертикаль» и data-axis=vertical',
+      { sighting: shiftVertical.overlay.sighting, readout: shiftVertical.readout.data },
+    );
+    await page.mouse.move(s1.x + 100, s1.y + 85, { steps: 6 });
+    const shiftDiagonal = await compositionDom(page);
+    const diagonalLine = shiftDiagonal.overlay.sighting?.line;
+    check(
+      shiftDiagonal.overlay.sighting?.snapped === true && shiftDiagonal.overlay.sighting?.label === null &&
+        diagonalLine !== null && Math.abs(diagonalLine.x2 - (s1Local.x + 92.5)) <= 0.08 && Math.abs(diagonalLine.y2 - (s1Local.y + 92.5)) <= 0.08 &&
+        shiftDiagonal.readout.data.axis === '' && shiftDiagonal.readout.data.snap === 'true',
+      '23.4в: диагональ 45° фиксируется без подписи оси (только горизонталь/вертикаль), проекция на луч точная',
+      { sighting: shiftDiagonal.overlay.sighting, readout: shiftDiagonal.readout.data },
+    );
+    // Отпускаем Shift без движения мыши — линия снова свободная ровно из сырой позиции.
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(100);
+    const shiftReleased = await compositionDom(page);
+    const releasedLine = shiftReleased.overlay.sighting?.line;
+    check(
+      shiftReleased.overlay.sighting?.snapped === false && shiftReleased.overlay.sighting?.label === null &&
+        releasedLine !== null && Math.abs(releasedLine.x2 - (s1Local.x + 100)) <= 0.05 && Math.abs(releasedLine.y2 - (s1Local.y + 85)) <= 0.05 &&
+        shiftReleased.readout.data.kind === 'sighting-draft' && shiftReleased.readout.data.snap === 'false' && shiftReleased.readout.data.snapSource === '',
+      '23.4в: при отпускании Shift без движения указателя линия мгновенно становится свободной (конец — сырая позиция)',
+      { sighting: shiftReleased.overlay.sighting, readout: shiftReleased.readout.data },
+    );
+    // Shift снова зажат без движения — фиксация возвращается из той же сырой точки.
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(100);
+    const shiftAgain = await compositionDom(page);
+    const againLine = shiftAgain.overlay.sighting?.line;
+    check(
+      shiftAgain.overlay.sighting?.snapped === true && shiftAgain.overlay.sighting?.label === null &&
+        againLine !== null && Math.abs(againLine.x2 - (s1Local.x + 92.5)) <= 0.08 && Math.abs(againLine.y2 - (s1Local.y + 92.5)) <= 0.08 &&
+        shiftAgain.readout.data.snap === 'true' && shiftAgain.readout.data.snapSource === 'shift',
+      '23.4в: Shift, нажатый посреди ведения без движения мыши, снова фиксирует линию по лучу 45°',
+      { sighting: shiftAgain.overlay.sighting, readout: shiftAgain.readout.data },
+    );
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(80);
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const freeCommitted = await compositionDom(page);
+    const afterShiftState = await readStateAfterSave(page, 240);
+    const committedFreeLine = freeCommitted.overlay.sighting?.line;
+    check(
+      freeCommitted.overlay.sighting?.draft === false && freeCommitted.overlay.sighting?.snapped === false && freeCommitted.overlay.sighting?.label === null &&
+        committedFreeLine !== null && Math.abs(committedFreeLine.x2 - (s1Local.x + 100)) <= 0.05 && Math.abs(committedFreeLine.y2 - (s1Local.y + 85)) <= 0.05 &&
+        freeCommitted.readout.data.kind === 'sighting' && freeCommitted.readout.data.snap === 'false' &&
+        JSON.stringify(afterShiftState) === JSON.stringify(baseState) && (await page.locator('#undo').isDisabled()) === true,
+      '23.4в: отпущенный до конца Shift сохраняет свободный произвольный замер (≈40°), сцена и история не меняются',
+      { sighting: freeCommitted.overlay.sighting, readout: freeCommitted.readout },
+    );
+    // После завершения черновика временные слушатели сняты: Shift после pointerup ничего не меняет.
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(90);
+    const afterLooseShift = await compositionDom(page);
+    await page.keyboard.up('Shift');
+    check(
+      JSON.stringify(afterLooseShift.overlay.sighting) === JSON.stringify(freeCommitted.overlay.sighting) && afterLooseShift.readout.text === freeCommitted.readout.text,
+      '23.4в: после pointerup Shift не влияет на уже завершённый замер (временные слушатели сняты)',
+      { sighting: afterLooseShift.overlay.sighting, readout: afterLooseShift.readout.text },
+    );
+
+    // --- Shift удерживается в момент отпускания: замер идёт по фактической зафиксированной линии ---
+    const s2 = { x: Math.round(area.left + area.width * 0.32), y: Math.round(area.top + area.height * 0.55) };
+    await page.keyboard.down('Shift');
+    await page.mouse.move(s2.x, s2.y);
+    await page.mouse.down();
+    await page.mouse.move(s2.x + 150, s2.y - 40, { steps: 7 });
+    const shiftCommitDraft = await compositionDom(page);
+    await page.mouse.up();
+    await page.waitForTimeout(180);
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(90);
+    const shiftCommitted = await compositionDom(page);
+    const shiftCommittedLine = shiftCommitted.overlay.sighting?.line;
+    const snappedDx = shiftCommittedLine ? shiftCommittedLine.x2 - shiftCommittedLine.x1 : 0;
+    const snappedDy = shiftCommittedLine ? shiftCommittedLine.y2 - shiftCommittedLine.y1 : 0;
+    const snappedLen = Math.hypot(snappedDx, snappedDy);
+    const snappedPct = Math.round((snappedLen / shiftCommitted.overlay.rect.height) * 100);
+    const rawLen = Math.hypot(150, -40);
+    await fullShot(page, 'stage23-snap-shift-committed.png');
+    check(
+      shiftCommitDraft.overlay.sighting?.snapped === true && shiftCommitDraft.overlay.sighting?.label === 'Горизонталь' &&
+        shiftCommitted.overlay.sighting?.draft === false && shiftCommitted.overlay.sighting?.snapped === true && shiftCommitted.overlay.sighting?.label === 'Горизонталь' &&
+        shiftCommitted.overlay.sighting?.dataSnapped === 'true' && shiftCommittedLine !== null &&
+        Math.abs(snappedDx - 150) <= 0.05 && Math.abs(snappedDy) <= 0.05 &&
+        shiftCommitted.readout.data.kind === 'sighting' && shiftCommitted.readout.data.snap === 'true' && shiftCommitted.readout.data.snapSource === 'shift' &&
+        shiftCommitted.readout.data.axis === 'horizontal' && Number(shiftCommitted.readout.data.angle) === 90 &&
+        Math.abs(Number(shiftCommitted.readout.data.lengthPx) - 150) <= 0.15 && Number(shiftCommitted.readout.data.lengthPct) === snappedPct &&
+        shiftCommitted.readout.text === `90° к вертикали · ${snappedPct}% высоты · ∞:1`,
+      '23.4в: при отпускании с Shift замер и readout считаются по фактической зафиксированной линии (150 px, 90°, ∞:1), а не по сырому смещению указателя',
+      { line: shiftCommittedLine, readout: shiftCommitted.readout, rawLen, snappedLen, snappedPct },
+    );
+    const afterSnapState = await readStateAfterSave(page, 240);
+    check(
+      JSON.stringify(afterSnapState) === JSON.stringify(baseState) && (await page.locator('#undo').isDisabled()) === true,
+      '23.4в: зафиксированный замер Shift не меняет сцену и не создаёт шаг истории',
+      { stateSame: JSON.stringify(afterSnapState) === JSON.stringify(baseState) },
+    );
+    // Отпущенный после pointerup Shift не снимает фиксацию уже сохранённого замера.
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(70);
+    await page.keyboard.up('Shift');
+    const committedAfterShift = await compositionDom(page);
+    check(
+      JSON.stringify(committedAfterShift.overlay.sighting) === JSON.stringify(shiftCommitted.overlay.sighting) &&
+        committedAfterShift.readout.text === shiftCommitted.readout.text,
+      '23.4в: завершённая зафиксированная линия остаётся на месте после последующих нажатий Shift',
+      { sighting: committedAfterShift.overlay.sighting },
+    );
+
+    // --- Магнит: постоянная привязка, не сбрасывается при выключении инструмента ---
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(140);
+    const magnetOnResult = await compositionDom(page);
+    check(
+      magnetOnResult.tools.snap.ariaPressed === 'true' && magnetOnResult.overlay.sighting?.snapped === true &&
+        magnetOnResult.readout.text === shiftCommitted.readout.text,
+      '23.4в: включение магнита после завершённого замера не пересчитывает старую линию задним числом',
+      { pressed: magnetOnResult.tools.snap.ariaPressed, sighting: magnetOnResult.overlay.sighting },
+    );
+    const m1 = { x: Math.round(area.left + area.width * 0.35), y: Math.round(area.top + area.height * 0.34) };
+    await page.mouse.move(m1.x, m1.y);
+    await page.mouse.down();
+    await page.mouse.move(m1.x + 140, m1.y + 50, { steps: 7 });
+    const magnetDraft = await compositionDom(page);
+    const magnetDraftLine = magnetDraft.overlay.sighting?.line;
+    await fullShot(page, 'stage23-snap-magnet.png');
+    await page.mouse.up();
+    await page.waitForTimeout(180);
+    const magnetCommitted = await compositionDom(page);
+    const magnetFinalLine = magnetCommitted.overlay.sighting?.line;
+    check(
+      magnetDraft.overlay.sighting?.snapped === true && magnetDraft.overlay.sighting?.label === 'Горизонталь' &&
+        magnetDraftLine !== null && Math.abs(magnetDraftLine.y2 - magnetDraftLine.y1) <= 0.05 && Math.abs(magnetDraftLine.x2 - magnetDraftLine.x1 - 140) <= 0.05 &&
+        magnetDraft.readout.data.snapSource === 'magnet' && magnetDraft.readout.data.axis === 'horizontal' &&
+        magnetCommitted.overlay.sighting?.draft === false && magnetCommitted.overlay.sighting?.snapped === true && magnetCommitted.overlay.sighting?.label === 'Горизонталь' &&
+        magnetFinalLine !== null && Math.abs(magnetFinalLine.x2 - magnetFinalLine.x1 - 140) <= 0.05 && Math.abs(magnetFinalLine.y2 - magnetFinalLine.y1) <= 0.05 &&
+        magnetCommitted.readout.data.kind === 'sighting' && magnetCommitted.readout.data.snap === 'true' && magnetCommitted.readout.data.snapSource === 'magnet' &&
+        magnetCommitted.readout.data.axis === 'horizontal' && Math.abs(Number(magnetCommitted.readout.data.lengthPx) - 140) <= 0.15,
+      '23.4в: с магнитом линия без Shift/удержания привязывается к горизонтали (проекция 140 px), источник magnet, подпись «Горизонталь»',
+      { draft: magnetDraft.overlay.sighting, committed: magnetCommitted.overlay.sighting, readout: magnetCommitted.readout },
+    );
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(140);
+    const m2 = { x: Math.round(area.left + area.width * 0.42), y: Math.round(area.top + area.height * 0.44) };
+    await page.mouse.move(m2.x, m2.y);
+    await page.mouse.down();
+    await page.mouse.move(m2.x + 135, m2.y - 50, { steps: 7 });
+    const freeAgainDraft = await compositionDom(page);
+    await page.mouse.up();
+    await page.waitForTimeout(180);
+    const freeAgainCommitted = await compositionDom(page);
+    const freeAgainLine = freeAgainCommitted.overlay.sighting?.line;
+    check(
+      freeAgainDraft.overlay.sighting?.snapped === false && freeAgainDraft.overlay.sighting?.label === null &&
+        freeAgainCommitted.overlay.sighting?.draft === false && freeAgainCommitted.overlay.sighting?.snapped === false && freeAgainCommitted.overlay.sighting?.label === null &&
+        freeAgainLine !== null && Math.abs(freeAgainLine.x2 - (m2.x + 135 - info.overlay.rect.left)) <= 0.05 && Math.abs(freeAgainLine.y2 - (m2.y - 50 - info.overlay.rect.top)) <= 0.05 &&
+        freeAgainCommitted.readout.data.snap === 'false' && freeAgainCommitted.readout.data.snapSource === '' && freeAgainCommitted.readout.data.axis === '' &&
+        Number(freeAgainCommitted.readout.data.lengthPx) === Math.round(Math.hypot(135, 50) * 10) / 10,
+      '23.4в: после выключения магнита линия снова свободная — произвольный угол ≈20° не привязывается',
+      { draft: freeAgainDraft.overlay.sighting, committed: freeAgainCommitted.overlay.sighting, readout: freeAgainCommitted.readout },
+    );
+    // Магнит — настройка инструмента, а не черновика: переживает выключение/включение «Визира».
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(120);
+    await compositionToggle(page, 'sighting');
+    const toolOff = await compositionDom(page);
+    await compositionToggle(page, 'sighting');
+    const toolOn = await compositionDom(page);
+    check(
+      toolOff.tools.snap.ariaPressed === 'true' && toolOn.tools.snap.ariaPressed === 'true' &&
+        toolOn.readout.data.kind === 'sighting-prompt' && toolOn.readout.data.snap === 'true' && toolOn.overlay.classes.includes('is-capturing'),
+      '23.4в: магнит не сбрасывается при выключении «Визира»; при повторном включении подсказка сразу помечает привязку',
+      { off: toolOff.tools.snap.ariaPressed, on: toolOn.tools.snap.ariaPressed, readout: toolOn.readout.data },
+    );
+    const finalMagnetState = await readStateAfterSave(page, 240);
+    check(
+      JSON.stringify(finalMagnetState) === JSON.stringify(baseState) && (await page.locator('#undo').isDisabled()) === true,
+      '23.4в: весь сценарий с Shift и магнитом на компьютере не меняет состояние сцены и историю',
+      { stateSame: JSON.stringify(finalMagnetState) === JSON.stringify(baseState) },
+    );
+    await page.locator('#composition-snap').click();
+    await page.waitForTimeout(120);
+    await compositionToggle(page, 'sighting');
+  });
+
+  /* --- 23.4в (планшет/телефон): длительное удержание и передача второго пальца камере --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const cdpSession = await newCdp(page);
+    const touch = makeTouch(cdpSession);
+    try {
+      await compositionOpen(page, { tap: true });
+      await compositionTab(page, 'composition', { tap: true });
+      await compositionToggle(page, 'sighting', { tap: true });
+      const info = await compositionDom(page);
+      const area = compositionPlayArea(info);
+      const overlayRect = info.overlay.rect;
+      const viewport = page.viewportSize();
+      const baseState = await readStateAfterSave(page, 260);
+
+      // Сначала обычная линия пальцем — прежний завершённый замер для восстановления readout.
+      const quickFrom = { x: Math.round(area.left + area.width * 0.3), y: Math.round(area.top + area.height * 0.5) };
+      const quickTo = { x: quickFrom.x + 90, y: quickFrom.y + 55 };
+      // Виртуальные метки: жест длится 128 мс, даже если планировщик Node задержал отправку.
+      const quickStart = (await pageEpochNow(page)) + 30;
+      await touch.start([{ ...quickFrom, id: 1 }], quickStart);
+      for (let i = 1; i <= 6; i += 1) {
+        await wait(18);
+        const t = i / 6;
+        await touch.move(
+          [{ x: lerp(quickFrom.x, quickTo.x, t), y: lerp(quickFrom.y, quickTo.y, t), id: 1 }],
+          quickStart + 18 * i,
+        );
+      }
+      await wait(20);
+      await touch.end([], quickStart + 128);
+      await page.waitForTimeout(260);
+      const previous = await compositionDom(page);
+      check(
+        previous.overlay.sighting?.draft === false && previous.overlay.sighting?.snapped === false && previous.readout.data.kind === 'sighting',
+        '23.4в: подготовительная линия пальцем без удержания свободна и сохранена как прежний замер',
+        { sighting: previous.overlay.sighting, readout: previous.readout },
+      );
+      const prevText = previous.readout.text;
+
+      // --- Длительное удержание (QuickShape): дрожание в пределах допуска, затем смена длины/направления ---
+      const holdFrom = { x: Math.round(area.left + area.width * 0.28), y: Math.round(area.top + area.height * 0.32) };
+      const holdRaw = { x: holdFrom.x + 120, y: holdFrom.y + 42 }; // угол ≈19,3° → ближайшая горизонталь 0°
+      // Проведение линии — виртуальные метки (жест 112 мс), чтобы задержка отправки
+      // отдельных move не превращалась в настоящую паузу пальца. Дрожание ниже идёт
+      // с реальными метками: удержание должно сработать по-настоящему, через таймер.
+      const holdStart = (await pageEpochNow(page)) + 30;
+      await touch.start([{ ...holdFrom, id: 1 }], holdStart);
+      for (let i = 1; i <= 8; i += 1) {
+        await wait(14);
+        const t = i / 8;
+        await touch.move(
+          [{ x: lerp(holdFrom.x, holdRaw.x, t), y: lerp(holdFrom.y, holdRaw.y, t), id: 1 }],
+          holdStart + 14 * i,
+        );
+      }
+      // Сразу после проведения линии фиксации ещё нет (окно 500 мс не прошло).
+      const beforeHold = await compositionDom(page);
+      // Естественное дрожание ±2 px в пределах SNAP_JITTER_PX=6 не должно сбрасывать окно удержания.
+      const jitter = [
+        { dx: 2, dy: 1, delay: 110 },
+        { dx: 0, dy: 0, delay: 120 },
+        { dx: -2, dy: -1, delay: 110 },
+        { dx: 0, dy: 0, delay: 120 },
+      ];
+      for (const step of jitter) {
+        await wait(step.delay);
+        await touch.move([{ x: holdRaw.x + step.dx, y: holdRaw.y + step.dy, id: 1 }]);
+      }
+      await page.waitForTimeout(420);
+      const held = await compositionDom(page);
+      const holdDraftLine = held.overlay.sighting?.line;
+      const holdLocalA = { x: holdFrom.x - overlayRect.left, y: holdFrom.y - overlayRect.top };
+      // Оверлей перерисовывается в rAF: под нагрузкой 70 мс ожидания может не хватить.
+      // Ждём, пока конец черновика в DOM действительно станет ожидаемой точкой (≤ 3 с).
+      const waitDraftEnd = async (x, y) => {
+        await page.waitForFunction(
+          ({ ex, ey }) => {
+            const line = document.querySelector('#composition-overlay .composition-sighting.is-draft .composition-sighting-line');
+            if (!line) return false;
+            return Math.abs(Number(line.getAttribute('x2')) - ex) <= 0.2 && Math.abs(Number(line.getAttribute('y2')) - ey) <= 0.2;
+          },
+          { ex: x, ey: y },
+          { timeout: 3000 },
+        );
+      };
+      check(
+        beforeHold.overlay.sighting?.draft === true,
+        '23.4в: после проведения пальцем черновик активен (свободный или уже зафиксированный удержанием при задержке планировщика)',
+        { sighting: beforeHold.overlay.sighting },
+      );
+      await fullShot(page, 'stage23-snap-hold-horizontal.png');
+      check(
+        held.overlay.sighting?.draft === true && held.overlay.sighting?.snapped === true && held.overlay.sighting?.label === 'Горизонталь' &&
+          holdDraftLine !== null && Math.abs(holdDraftLine.x1 - holdLocalA.x) <= 0.06 && Math.abs(holdDraftLine.y1 - holdLocalA.y) <= 0.06 &&
+          Math.abs(holdDraftLine.x2 - (holdRaw.x - overlayRect.left)) <= 0.06 && Math.abs(holdDraftLine.y2 - holdLocalA.y) <= 0.06 &&
+          held.readout.data.kind === 'sighting-draft' && held.readout.data.snap === 'true' && held.readout.data.snapSource === 'hold' && held.readout.data.axis === 'horizontal',
+        '23.4в: удержание пальца ~0,5 с с дрожанием ±2 px включает фиксацию: горизонталь, проекция 120 px, подпись «Горизонталь», источник hold',
+        { sighting: held.overlay.sighting, readout: held.readout.data, before: beforeHold.overlay.sighting },
+      );
+      await wait(40);
+      await touch.move([{ x: holdRaw.x + 70, y: holdRaw.y + 6, id: 1 }]);
+      await wait(70);
+      await waitDraftEnd(holdRaw.x + 70 - overlayRect.left, holdLocalA.y);
+      const holdLonger = await compositionDom(page);
+      const holdLongerLine = holdLonger.overlay.sighting?.line;
+      check(
+        holdLonger.overlay.sighting?.draft === true && holdLonger.overlay.sighting?.snapped === true && holdLonger.overlay.sighting?.label === 'Горизонталь' &&
+          holdLongerLine !== null && Math.abs(holdLongerLine.x1 - holdLocalA.x) <= 0.06 && Math.abs(holdLongerLine.y1 - holdLocalA.y) <= 0.06 &&
+          Math.abs(holdLongerLine.y2 - holdLocalA.y) <= 0.06 && Math.abs(holdLongerLine.x2 - (holdRaw.x + 70 - overlayRect.left)) <= 0.06,
+        '23.4в: после срабатывания удержания, не отпуская палец, можно менять длину вдоль зафиксированного луча (190 px), якорь неподвижен',
+        { before: holdDraftLine, after: holdLongerLine },
+      );
+      await touch.move([{ x: holdFrom.x + 26, y: holdFrom.y - 160, id: 1 }]);
+      await wait(70);
+      await waitDraftEnd(holdLocalA.x, holdLocalA.y - 160);
+      const holdVertical = await compositionDom(page);
+      const holdVerticalLine = holdVertical.overlay.sighting?.line;
+      await fullShot(page, 'stage23-snap-hold-vertical.png');
+      check(
+        holdVertical.overlay.sighting?.snapped === true && holdVertical.overlay.sighting?.label === 'Вертикаль' &&
+          holdVerticalLine !== null && Math.abs(holdVerticalLine.x1 - holdLocalA.x) <= 0.06 && Math.abs(holdVerticalLine.x2 - holdLocalA.x) <= 0.06 &&
+          Math.abs(holdVerticalLine.y2 - (holdLocalA.y - 160)) <= 0.06 && holdVertical.readout.data.axis === 'vertical' && holdVertical.readout.data.snapSource === 'hold',
+        '23.4в: не отрывая палец, направление переключается на вертикаль — подпись «Вертикаль», длина 160 px по лучу',
+        { sighting: holdVertical.overlay.sighting, readout: holdVertical.readout.data },
+      );
+      // Диагональ 45° и отпускание: линия сохраняется по фактическому положению.
+      await touch.move([{ x: holdFrom.x + 130, y: holdFrom.y + 130, id: 1 }]);
+      await wait(70);
+      await waitDraftEnd(holdLocalA.x + 130, holdLocalA.y + 130);
+      const holdDiagonal = await compositionDom(page);
+      await touch.end([]);
+      await page.waitForTimeout(260);
+      const holdCommitted = await compositionDom(page);
+      const holdCommittedLine = holdCommitted.overlay.sighting?.line;
+      const holdAngle = holdCommittedLine
+        ? Math.round((Math.atan2(Math.abs(holdCommittedLine.x2 - holdCommittedLine.x1), Math.abs(holdCommittedLine.y2 - holdCommittedLine.y1)) * 180) / Math.PI)
+        : -1;
+      check(
+        holdDiagonal.overlay.sighting?.snapped === true && holdDiagonal.overlay.sighting?.label === null && holdDiagonal.readout.data.axis === '' &&
+          holdCommitted.overlay.sighting?.draft === false && holdCommitted.overlay.sighting?.snapped === true && holdCommitted.overlay.sighting?.label === null &&
+          holdCommittedLine !== null && Math.abs(holdCommittedLine.x1 - holdLocalA.x) <= 0.06 && Math.abs(holdCommittedLine.y1 - holdLocalA.y) <= 0.06 &&
+          Math.abs(holdCommittedLine.x2 - (holdLocalA.x + 130)) <= 0.08 && Math.abs(holdCommittedLine.y2 - (holdLocalA.y + 130)) <= 0.08 &&
+          holdCommitted.readout.data.kind === 'sighting' && holdCommitted.readout.data.snap === 'true' && holdCommitted.readout.data.snapSource === 'hold' &&
+          holdCommitted.readout.data.axis === '' && Number(holdCommitted.readout.data.angle) === 45 && holdAngle === 45 &&
+          Math.abs(Number(holdCommitted.readout.data.lengthPx) - Math.round(Math.hypot(130, 130) * 10) / 10) <= 0.2 &&
+          (await page.locator('#undo').isDisabled()) === true,
+        '23.4в: диагональ 45° после удержания сохраняется при отпускании; замер и readout — по зафиксированной линии (45°, ≈184 px), без шага истории',
+        { diagonal: holdDiagonal.overlay.sighting, committed: holdCommitted.overlay.sighting, readout: holdCommitted.readout },
+      );
+      const stateAfterHold = await readStateAfterSave(page, 260);
+      check(
+        JSON.stringify(stateAfterHold) === JSON.stringify(baseState),
+        '23.4в: удержание и ведение линии пальцем не меняют позу/масштаб/кадр и не вращают модель',
+        { yaw: stateAfterHold.yaw, pitch: stateAfterHold.pitch, zoom: stateAfterHold.zoom },
+      );
+      const holdResultText = holdCommitted.readout.text;
+      const holdResultLine = holdCommitted.overlay.sighting?.line;
+
+      // --- Второй палец ВНЕ свободной области (нижняя панель): перехват на window, черновик отменяется, оба пальца — камере ---
+      const draftFrom = { x: Math.round(area.left + area.width * 0.18), y: Math.round(area.top + area.height * 0.62) };
+      const draftTo = { x: draftFrom.x + 64, y: draftFrom.y - 38 };
+      const draftStart = (await pageEpochNow(page)) + 30;
+      await touch.start([{ ...draftFrom, id: 1 }], draftStart);
+      for (let i = 1; i <= 6; i += 1) {
+        await wait(14);
+        const t = i / 6;
+        await touch.move(
+          [{ x: lerp(draftFrom.x, draftTo.x, t), y: lerp(draftFrom.y, draftTo.y, t), id: 1 }],
+          draftStart + 14 * i,
+        );
+      }
+      await page.waitForTimeout(80);
+      const beforeHandoff = await compositionDom(page);
+      check(
+        beforeHandoff.overlay.sighting?.draft === true,
+        '23.4в: перед постановкой второго пальца идёт незавершённый черновик (свободный или уже зафиксированный удержанием)',
+        { sighting: beforeHandoff.overlay.sighting },
+      );
+      // Журнал изменений readout. Под нагрузкой планировщик Node может задержать
+      // отправку второго пальца больше чем на 500 мс после последнего движения:
+      // тогда удержание успевает законно сработать (readout становится
+      // sighting-draft с source=hold), а хендоф возвращает прежний результат.
+      // Поэтому проверяем не число мутаций, а инвариант: прежний завершённый
+      // замер возвращается ровно один раз и последним, до него — только черновик.
+      await page.evaluate(() => {
+        const readout = document.querySelector('#composition-readout');
+        window.__snapReadoutLog = [];
+        window.__snapReadoutObserver?.disconnect();
+        window.__snapReadoutObserver = new MutationObserver(() => {
+          window.__snapReadoutLog.push({
+            text: readout.textContent,
+            kind: readout.dataset.kind ?? '',
+            snap: readout.dataset.snap ?? '',
+            snapSource: readout.dataset.snapSource ?? '',
+            axis: readout.dataset.axis ?? '',
+          });
+        });
+        window.__snapReadoutObserver.observe(readout, { childList: true, characterData: true, subtree: true });
+      });
+      const outsidePoint = { x: Math.round(viewport.width * 0.5), y: Math.round(overlayRect.bottom + 24) };
+      const secondIsOutside = outsidePoint.y > overlayRect.bottom && outsidePoint.x > 0 && outsidePoint.x < viewport.width;
+      check(
+        secondIsOutside,
+        '23.4в: точка второго пальца выбрана вне оверлея (на нижней панели), а не в свободной области',
+        { outsidePoint, overlayRect },
+      );
+      await touch.start([{ ...draftTo, id: 1 }, { ...outsidePoint, id: 2 }]);
+      await page.waitForTimeout(150);
+      const handoff = await compositionDom(page);
+      const handoffReadoutLog = await page.evaluate(() => window.__snapReadoutLog);
+      const handoffLast = handoffReadoutLog[handoffReadoutLog.length - 1] ?? null;
+      const handoffRestores = handoffReadoutLog.filter(
+        (entry) => entry.kind === 'sighting' && entry.text === holdResultText,
+      ).length;
+      check(
+        handoff.overlay.sighting?.draft === false && handoff.overlay.sighting?.snapped === true &&
+          handoff.overlay.sighting?.line !== null && JSON.stringify(handoff.overlay.sighting.line) === JSON.stringify(holdResultLine) &&
+          handoff.readout.text === holdResultText && handoff.readout.data.kind === 'sighting' &&
+          handoffReadoutLog.length >= 1 && handoffLast?.text === holdResultText && handoffLast?.kind === 'sighting' &&
+          handoffRestores === 1 && handoffReadoutLog.slice(0, -1).every((entry) => entry.kind === 'sighting-draft'),
+        '23.4в: второй палец на панели вне оверлея отменяет черновик ровно один раз, возвращает прежний замер в readout; линия не коммитится',
+        { sighting: handoff.overlay.sighting, readout: handoff.readout, expected: holdResultText, transitions: handoffReadoutLog },
+      );
+      check(
+        handoff.overlay.classes.includes('is-capturing') === false && handoff.overlay.pointerEvents === 'none',
+        '23.4в: на время хендофа оверлей снимает захват (is-capturing снят, pointer-events: none) и не мешает жесту камеры',
+        { classes: handoff.overlay.classes, pointerEvents: handoff.overlay.pointerEvents },
+      );
+      // Pinch: сначала раздвигаем пальцы вокруг середины (масштаб), затем сдвигаем оба вместе (кадр).
+      const pinchStart1 = { ...draftTo };
+      const pinchStart2 = { ...outsidePoint };
+      const spread = 8;
+      for (let i = 1; i <= spread; i += 1) {
+        await wait(22);
+        const t = i / spread;
+        await touch.move([
+          { x: pinchStart1.x - 36 * t, y: pinchStart1.y - 18 * t, id: 1 },
+          { x: pinchStart2.x + 36 * t, y: pinchStart2.y + 18 * t, id: 2 },
+        ]);
+      }
+      await page.waitForTimeout(140);
+      const statePinchedSpread = await readStateAfterSave(page, 240);
+      for (let i = 1; i <= spread; i += 1) {
+        await wait(22);
+        const t = i / spread;
+        await touch.move([
+          { x: pinchStart1.x - 36 + 24 * t, y: pinchStart1.y - 18 - 12 * t, id: 1 },
+          { x: pinchStart2.x + 36 + 24 * t, y: pinchStart2.y + 18 - 12 * t, id: 2 },
+        ]);
+      }
+      await page.waitForTimeout(160);
+      const duringHandoff = await compositionDom(page);
+      const statePinched = await readStateAfterSave(page, 260);
+      check(
+        duringHandoff.overlay.classes.includes('is-capturing') === false &&
+          Math.abs(statePinchedSpread.yaw - baseState.yaw) <= 0.001 && Math.abs(statePinchedSpread.pitch - baseState.pitch) <= 0.001 &&
+          statePinchedSpread.zoom > baseState.zoom + 0.05 &&
+          Math.abs(statePinched.yaw - statePinchedSpread.yaw) <= 0.001 && Math.abs(statePinched.pitch - statePinchedSpread.pitch) <= 0.001 &&
+          (Math.abs(statePinched.panX - statePinchedSpread.panX) > 0.02 || Math.abs(statePinched.panY - statePinchedSpread.panY) > 0.02),
+        '23.4в: после хендофа два пальца управляют камерой: pinch меняет zoom, совместный сдвиг — pan; yaw/pitch не меняются',
+        {
+          base: { zoom: baseState.zoom, panX: baseState.panX, panY: baseState.panY, yaw: baseState.yaw, pitch: baseState.pitch },
+          spread: { zoom: statePinchedSpread.zoom, yaw: statePinchedSpread.yaw, pitch: statePinchedSpread.pitch },
+          after: { zoom: statePinched.zoom, panX: statePinched.panX, panY: statePinched.panY, yaw: statePinched.yaw, pitch: statePinched.pitch },
+        },
+      );
+      await touch.end([]);
+      await page.waitForTimeout(320);
+      const afterHandoff = await compositionDom(page);
+      const stateAfterHandoff = await readStateAfterSave(page, 260);
+      check(
+        afterHandoff.overlay.classes.includes('is-capturing') === true && afterHandoff.overlay.pointerEvents === 'auto' &&
+          afterHandoff.readout.text === holdResultText && afterHandoff.readout.data.kind === 'sighting' &&
+          afterHandoff.overlay.sighting?.draft === false && JSON.stringify(afterHandoff.overlay.sighting.line) === JSON.stringify(holdResultLine),
+        '23.4в: после отпускания всех пальцев оверлей снова захватывает указатель, readout и прежний замер восстановлены',
+        { classes: afterHandoff.overlay.classes, pointerEvents: afterHandoff.overlay.pointerEvents, readout: afterHandoff.readout.text },
+      );
+      check(
+        Math.abs(stateAfterHandoff.yaw - statePinched.yaw) <= 0.001 && Math.abs(stateAfterHandoff.pitch - statePinched.pitch) <= 0.001 &&
+          Math.abs(stateAfterHandoff.zoom - statePinched.zoom) <= 0.001,
+        '23.4в: отпускание пальцев без движения оставшегося не вращает модель (yaw/pitch/zoom прежние)',
+        { yaw: stateAfterHandoff.yaw, pitch: stateAfterHandoff.pitch },
+      );
+      const undoEnabledAfterHandoff = await page.locator('#undo').isEnabled();
+      await page.evaluate(() => document.querySelector('#undo')?.click());
+      await page.waitForTimeout(220);
+      const stateAfterUndo = await readStateAfterSave(page, 240);
+      check(
+        undoEnabledAfterHandoff === true && Math.abs(stateAfterUndo.zoom - baseState.zoom) <= 0.001 &&
+          Math.abs(stateAfterUndo.panX - baseState.panX) <= 0.001 && Math.abs(stateAfterUndo.panY - baseState.panY) <= 0.001 &&
+          Math.abs(stateAfterUndo.yaw - baseState.yaw) <= 0.001 && Math.abs(stateAfterUndo.pitch - baseState.pitch) <= 0.001,
+        '23.4в: жест камеры после хендофа — ровно один шаг истории: одна «Отменить» возвращает исходные zoom/pan/yaw/pitch',
+        {
+          enabled: undoEnabledAfterHandoff,
+          before: { zoom: stateAfterHandoff.zoom, panX: stateAfterHandoff.panX, panY: stateAfterHandoff.panY },
+          afterUndo: { zoom: stateAfterUndo.zoom, panX: stateAfterUndo.panX, panY: stateAfterUndo.panY },
+          base: { zoom: baseState.zoom, panX: baseState.panX, panY: baseState.panY },
+        },
+      );
+      // Захват оверлея реально вернулся: новый штрих пальцем снова создаёт черновик и замер.
+      const againFrom = { x: Math.round(area.left + area.width * 0.55), y: Math.round(area.top + area.height * 0.3) };
+      const againStart = (await pageEpochNow(page)) + 30;
+      await touch.start([{ ...againFrom, id: 1 }], againStart);
+      for (let i = 1; i <= 5; i += 1) {
+        await wait(16);
+        const t = i / 5;
+        await touch.move([{ x: againFrom.x + 54 * t, y: againFrom.y + 36 * t, id: 1 }], againStart + 16 * i);
+      }
+      const afterHandoffDraft = await compositionDom(page);
+      await touch.end([], againStart + 16 * 5 + 20);
+      await page.waitForTimeout(260);
+      const newResult = await compositionDom(page);
+      check(
+        afterHandoffDraft.overlay.sighting?.draft === true && afterHandoffDraft.readout.data.kind === 'sighting-draft' &&
+          newResult.overlay.sighting?.draft === false && newResult.readout.text !== holdResultText && newResult.readout.data.kind === 'sighting' &&
+          newResult.overlay.sighting?.line != null && Math.abs(newResult.overlay.sighting.line.x1 - againFrom.x + overlayRect.left) <= 0.06,
+        '23.4в: после завершения хендофа новый штрих пальцем снова рисует черновик и сохраняет новый замер (оверлей вернул захват)',
+        { draft: afterHandoffDraft.overlay.sighting, result: newResult.readout.text },
+      );
+      const newResultText = newResult.readout.text;
+
+      // --- Второй палец ВНУТРИ оверлея: ожидание удержания отменяется, черновик не фиксируется ---
+      const innerDraftFrom = { x: Math.round(area.left + area.width * 0.6), y: Math.round(area.top + area.height * 0.55) };
+      const innerDraftRaw = { x: innerDraftFrom.x + 70, y: innerDraftFrom.y + 30 };
+      const innerStart = (await pageEpochNow(page)) + 30;
+      await touch.start([{ ...innerDraftFrom, id: 1 }], innerStart);
+      for (let i = 1; i <= 6; i += 1) {
+        await wait(12);
+        const t = i / 6;
+        await touch.move(
+          [{ x: lerp(innerDraftFrom.x, innerDraftRaw.x, t), y: lerp(innerDraftFrom.y, innerDraftRaw.y, t), id: 1 }],
+          innerStart + 12 * i,
+        );
+      }
+      // Даём ожиданию удержания пойти. В обычном прогоне не доходим до 500 мс; под
+      // нагрузкой удержание может законно сработать до второго пальца — оба случая
+      // допустимы, хендоф всё равно отменяет черновик и возвращает прежний замер.
+      await page.waitForTimeout(210);
+      const innerWaiting = await compositionDom(page);
+      const innerSecond = { x: Math.round(area.left + area.width * 0.84), y: Math.round(area.top + area.height * 0.2) };
+      check(
+        innerWaiting.overlay.sighting?.draft === true && compositionInside(innerSecond, overlayRect, 4),
+        '23.4в: второй палец внутри свободной области ставится при активном черновике (свободном или уже зафиксированном удержанием)',
+        { sighting: innerWaiting.overlay.sighting, innerSecond },
+      );
+      await page.evaluate(() => {
+        const readout = document.querySelector('#composition-readout');
+        window.__snapReadoutLog = [];
+        window.__snapReadoutObserver?.disconnect();
+        window.__snapReadoutObserver = new MutationObserver(() => {
+          window.__snapReadoutLog.push({
+            text: readout.textContent,
+            kind: readout.dataset.kind ?? '',
+            snap: readout.dataset.snap ?? '',
+            snapSource: readout.dataset.snapSource ?? '',
+            axis: readout.dataset.axis ?? '',
+          });
+        });
+        window.__snapReadoutObserver.observe(readout, { childList: true, characterData: true, subtree: true });
+      });
+      await touch.start([{ ...innerDraftRaw, id: 1 }, { ...innerSecond, id: 2 }]);
+      await page.waitForTimeout(160);
+      const innerHandoff = await compositionDom(page);
+      const innerReadoutLog = await page.evaluate(() => window.__snapReadoutLog);
+      const innerLast = innerReadoutLog[innerReadoutLog.length - 1] ?? null;
+      const innerRestores = innerReadoutLog.filter(
+        (entry) => entry.kind === 'sighting' && entry.text === newResultText,
+      ).length;
+      check(
+        innerHandoff.overlay.sighting?.draft === false && innerHandoff.readout.text === newResultText &&
+          innerHandoff.overlay.classes.includes('is-capturing') === false && innerReadoutLog.length >= 1 &&
+          innerLast?.text === newResultText && innerLast?.kind === 'sighting' && innerRestores === 1 &&
+          innerReadoutLog.slice(0, -1).every((entry) => entry.kind === 'sighting-draft'),
+        '23.4в: второй палец внутри оверлея отменяет черновик (ожидание удержания или уже сработавшую фиксацию) ровно один раз; readout — прежний замер',
+        { sighting: innerHandoff.overlay.sighting, readout: innerHandoff.readout, transitions: innerReadoutLog },
+      );
+      // Короткий pinch сведением пальцев (zoom уменьшается) и подъём обоих без движения.
+      const innerMid = { x: innerDraftRaw.x + 22, y: innerDraftRaw.y + 20 };
+      for (let i = 1; i <= 5; i += 1) {
+        await wait(20);
+        const t = i / 5;
+        await touch.move([
+          { x: innerDraftRaw.x + (innerMid.x - innerDraftRaw.x) * 0.6 * t, y: innerDraftRaw.y + (innerMid.y - innerDraftRaw.y) * 0.6 * t, id: 1 },
+          { x: innerSecond.x - (innerSecond.x - innerMid.x) * 0.5 * t, y: innerSecond.y - (innerSecond.y - innerMid.y) * 0.5 * t, id: 2 },
+        ]);
+      }
+      await page.waitForTimeout(140);
+      const stateInnerPinch = await readStateAfterSave(page, 260);
+      await touch.end([]);
+      // Ждём дольше исходного окна удержания: после подъёма пальцев таймер не должен ничего «довзвести».
+      await page.waitForTimeout(700);
+      const innerAfter = await compositionDom(page);
+      const stateInnerAfter = await readStateAfterSave(page, 240);
+      check(
+        stateInnerPinch.zoom < stateAfterUndo.zoom - 0.02 &&
+          Math.abs(stateInnerPinch.yaw - stateAfterUndo.yaw) <= 0.001 && Math.abs(stateInnerPinch.pitch - stateAfterUndo.pitch) <= 0.001 &&
+          Math.abs(stateInnerAfter.yaw - stateInnerPinch.yaw) <= 0.001 && Math.abs(stateInnerAfter.pitch - stateInnerPinch.pitch) <= 0.001,
+        '23.4в: второй хендоф (палец внутри оверлея) продолжает управлять камерой без вращения модели; отпускание — без скачка',
+        {
+          zoomBefore: stateAfterUndo.zoom,
+          zoomAfter: stateInnerPinch.zoom,
+          yaw: [stateAfterUndo.yaw, stateInnerPinch.yaw, stateInnerAfter.yaw],
+          pitch: [stateAfterUndo.pitch, stateInnerPinch.pitch, stateInnerAfter.pitch],
+        },
+      );
+      check(
+        innerAfter.overlay.classes.includes('is-capturing') === true && innerAfter.readout.text === newResultText &&
+          innerAfter.readout.data.kind === 'sighting' && innerAfter.overlay.sighting?.draft === false,
+        '23.4в: после второго хендофа и ожидания 700 мс readout и оверлей остаются в исходном состоянии (ожидание удержания отменено)',
+        { classes: innerAfter.overlay.classes, readout: innerAfter.readout.text, sighting: innerAfter.overlay.sighting },
+      );
+      const stateFinal = await readStateAfterSave(page, 240);
+      check(
+        stateFinal.version === baseState.version && stateFinal.composition && JSON.stringify(stateFinal.composition) === JSON.stringify(baseState.composition),
+        '23.4в: настройки композиции и версия состояния не изменились за весь планшетный сценарий',
+        { version: stateFinal.version, composition: stateFinal.composition },
+      );
+    } finally {
+      await cdpSession.detach().catch(() => {});
+    }
+  });
+
+  /* --- 23.4в (регрессия задержки обработки): события возникли до дедлайна, а обработаны после --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const cdpSession = await newCdp(page);
+    const touch = makeTouch(cdpSession);
+    try {
+      await compositionOpen(page, { tap: true });
+      await compositionTab(page, 'composition', { tap: true });
+      await compositionToggle(page, 'sighting', { tap: true });
+      const info = await compositionDom(page);
+      const area = compositionPlayArea(info);
+      const baseState = await readStateAfterSave(page, 260);
+      const from = { x: Math.round(area.left + area.width * 0.25), y: Math.round(area.top + area.height * 0.42) };
+      const delta = { x: 96, y: 41 }; // ≈23,1° — не ось и не диагональ 45°
+      const to = { x: from.x + delta.x, y: from.y + delta.y };
+
+      // Жест пальцем с виртуальными метками: 6 move по 18 мс, отпускание на 128-й мс.
+      // Первое движение обрабатывается сразу — линия начата (луч > SNAP_MIN_PX=8) и
+      // таймер удержания взведён на 500 мс от опоры. Затем main thread блокируется на
+      // busyMs, а остальные события шлются с метками возникновения base+36…base+108 и
+      // отпусканием base+128: к моменту обработки очереди таймер либо успевает
+      // сработать (опоздание ≤ 200 мс), либо опаздывает сильнее допуска. В обоих
+      // случаях линия должна остаться свободной: события датированы временем
+      // возникновения раньше дедлайна удержания.
+      async function stalledQuickDrag(busyMs) {
+        const base = (await pageEpochNow(page)) + 40;
+        // pointerdown: линия нулевой длины — таймер удержания ещё не взведён.
+        await touch.start([{ ...from, id: 1 }], base);
+        // Первое движение (1/6 пути ≈ 17 px > SNAP_MIN_PX): опора перенесена, таймер взведён.
+        await touch.move([{ x: from.x + delta.x / 6, y: from.y + delta.y / 6, id: 1 }], base + 18);
+        await wait(30);
+        // Блокируем main thread из отдельной задачи страницы; пока он занят, шлём остальные события.
+        const busy = page.evaluate((ms) => {
+          window.__stallDone = false;
+          const end = performance.now() + ms;
+          while (performance.now() < end) {
+            // Занятый main thread: ни таймеры, ни очередь ввода не обрабатываются.
+          }
+          window.__stallDone = true;
+        }, busyMs);
+        await wait(12);
+        const pending = [];
+        for (let i = 2; i <= 6; i += 1) {
+          await wait(12);
+          const t = i / 6;
+          pending.push(
+            touch.move([{ x: from.x + delta.x * t, y: from.y + delta.y * t, id: 1 }], base + 18 * i),
+          );
+        }
+        pending.push(touch.end([], base + 128));
+        await Promise.allSettled([busy, ...pending]);
+        await page.waitForFunction(() => window.__stallDone === true, null, { timeout: 5000 });
+        await page.waitForTimeout(320);
+        return compositionDom(page);
+      }
+
+      // Вариант 1: main thread занят 560 мс. Таймер (500 мс) срабатывает с опозданием
+      // ~100 мс ≤ SNAP_TIMER_LATE_MS=200 и может успеть зафиксировать линию, но
+      // запоздавшие события движения со временем раньше дедлайна снимают фиксацию.
+      const revokeCase = await stalledQuickDrag(560);
+      const revokeLine = revokeCase.overlay.sighting?.line;
+      check(
+        revokeCase.overlay.sighting?.draft === false && revokeCase.overlay.sighting?.snapped === false &&
+          revokeCase.readout.data.kind === 'sighting' && revokeCase.readout.data.snap === 'false' &&
+          revokeCase.readout.data.snapSource === '' && revokeLine != null &&
+          Math.abs(revokeLine.x1 - (from.x - info.overlay.rect.left)) <= 0.06 &&
+          Math.abs(revokeLine.y1 - (from.y - info.overlay.rect.top)) <= 0.06 &&
+          Math.abs(revokeLine.x2 - (to.x - info.overlay.rect.left)) <= 0.08 &&
+          Math.abs(revokeLine.y2 - (to.y - info.overlay.rect.top)) <= 0.08,
+        '23.4в: занятость main thread 560 мс после начала линии — таймер удержания не фиксирует запоздавший быстрый штрих: линия свободна, источник фиксации пуст',
+        { sighting: revokeCase.overlay.sighting, readout: revokeCase.readout },
+      );
+      // Вариант 2: main thread занят 820 мс. Таймер опаздывает больше чем на 200 мс:
+      // по опоздавшему таймеру фиксация не включается, очередь движения обрабатывается свободно.
+      const lateTimerCase = await stalledQuickDrag(820);
+      const lateTimerLine = lateTimerCase.overlay.sighting?.line;
+      check(
+        lateTimerCase.overlay.sighting?.draft === false && lateTimerCase.overlay.sighting?.snapped === false &&
+          lateTimerCase.readout.data.kind === 'sighting' && lateTimerCase.readout.data.snap === 'false' &&
+          lateTimerCase.readout.data.snapSource === '' && lateTimerLine != null &&
+          Math.abs(lateTimerLine.x1 - (from.x - info.overlay.rect.left)) <= 0.06 &&
+          Math.abs(lateTimerLine.y1 - (from.y - info.overlay.rect.top)) <= 0.06 &&
+          Math.abs(lateTimerLine.x2 - (to.x - info.overlay.rect.left)) <= 0.08 &&
+          Math.abs(lateTimerLine.y2 - (to.y - info.overlay.rect.top)) <= 0.08,
+        '23.4в: занятость main thread 820 мс после начала линии — опоздавший таймер удержания не фиксирует быстрый штрих, линия свободна',
+        { sighting: lateTimerCase.overlay.sighting, readout: lateTimerCase.readout },
+      );
+      const stateAfter = await readStateAfterSave(page, 260);
+      const undoDisabled = await page.locator('#undo').isDisabled();
+      check(
+        JSON.stringify(stateAfter) === JSON.stringify(baseState) && undoDisabled === true,
+        '23.4в: задержка обработки и оба запоздавших штриха не меняют сцену, камеру и историю',
+        { yaw: stateAfter.yaw, pitch: stateAfter.pitch, zoom: stateAfter.zoom, undoDisabled },
+      );
+    } finally {
+      await cdpSession.detach().catch(() => {});
+    }
+  });
+
+  /* --- 23.4в (зеркало/масштаб/сдвиг кадра): привязка и замеры в экранных CSS px --- */
+  await withSession(
+    {
+      viewport: { width: 1024, height: 768 },
+      desktop: true,
+      seed: {
+        ...DEFAULT_STATE,
+        hasRotated: true,
+        zoom: 1.6,
+        panX: 0.6,
+        panY: -0.4,
+        analysis: { ...DEFAULT_ANALYSIS, mirrored: true },
+      },
+    },
+    async ({ page }) => {
+      await compositionOpen(page);
+      await compositionTab(page, 'composition');
+      await compositionToggle(page, 'sighting');
+      const info = await compositionDom(page);
+      const baseState = await readStateAfterSave(page, 260);
+      check(
+        baseState.zoom === 1.6 && baseState.panX === 0.6 && baseState.panY === -0.4 && baseState.analysis.mirrored === true,
+        '23.4в: исходный кадр для проверки — зеркальный, увеличен 1,6× и сдвинут (panX=0.6, panY=-0.4)',
+        { zoom: baseState.zoom, panX: baseState.panX, panY: baseState.panY, mirrored: baseState.analysis.mirrored },
+      );
+      const area = compositionPlayArea(info);
+      const p1 = { x: Math.round(area.left + area.width * 0.25), y: Math.round(area.top + area.height * 0.45) };
+      await page.keyboard.down('Shift');
+      await page.mouse.move(p1.x, p1.y);
+      await page.mouse.down();
+      await page.mouse.move(p1.x + 110, p1.y + 40, { steps: 6 });
+      const draft = await compositionDom(page);
+      const line = draft.overlay.sighting?.line;
+      const pct = Math.round((110 / info.overlay.rect.height) * 100);
+      await fullShot(page, 'stage23-snap-mirror-zoom.png');
+      await page.mouse.up();
+      await page.waitForTimeout(180);
+      await page.keyboard.up('Shift');
+      await page.waitForTimeout(80);
+      const committed = await compositionDom(page);
+      const stateAfter = await readStateAfterSave(page, 260);
+      const committedLine = committed.overlay.sighting?.line;
+      check(
+        draft.overlay.sighting?.snapped === true && draft.overlay.sighting?.label === 'Горизонталь' &&
+          line !== null && Math.abs(line.x1 - (p1.x - info.overlay.rect.left)) <= 0.05 && Math.abs(line.y1 - (p1.y - info.overlay.rect.top)) <= 0.05 &&
+          Math.abs(line.x2 - (p1.x + 110 - info.overlay.rect.left)) <= 0.05 && Math.abs(line.y2 - line.y1) <= 0.05,
+        '23.4в: при включённом зеркале и увеличенном/сдвинутом кадре фиксация Shift идёт по экранным CSS px оверлея (горизонталь, 110 px)',
+        { line, overlay: info.overlay.rect, p1 },
+      );
+      check(
+        committed.overlay.sighting?.draft === false && committed.overlay.sighting?.snapped === true && committed.overlay.sighting?.label === 'Горизонталь' &&
+          committedLine !== null && Math.abs(committedLine.x2 - committedLine.x1 - 110) <= 0.05 && Math.abs(committedLine.y2 - committedLine.y1) <= 0.05 &&
+          committed.readout.data.kind === 'sighting' && committed.readout.data.snap === 'true' && committed.readout.data.axis === 'horizontal' &&
+          Number(committed.readout.data.angle) === 90 && Math.abs(Number(committed.readout.data.lengthPx) - 110) <= 0.15 &&
+          Number(committed.readout.data.lengthPct) === pct && committed.readout.text === `90° к вертикали · ${pct}% высоты · ∞:1` &&
+          JSON.stringify(stateAfter) === JSON.stringify(baseState),
+        '23.4в: замер после фиксации при зеркале/зуме/сдвиге совпадает с экранной линией; зеркало, zoom, pan, yaw, pitch и история не изменились',
+        { line: committedLine, readout: committed.readout, stateSame: JSON.stringify(stateAfter) === JSON.stringify(baseState) },
+      );
+      // Свободная линия при зеркале/зуме тоже измеряется по фактическому экранному отрезку.
+      const f1 = { x: Math.round(area.left + area.width * 0.45), y: Math.round(area.top + area.height * 0.35) };
+      const f2 = { x: f1.x + 120, y: f1.y + 25 };
+      await page.mouse.move(f1.x, f1.y);
+      await page.mouse.down();
+      await page.mouse.move(f2.x, f2.y, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForTimeout(180);
+      const free = await compositionDom(page);
+      const freeLine = free.overlay.sighting?.line;
+      const freeLen = freeLine ? Math.round(Math.hypot(freeLine.x2 - freeLine.x1, freeLine.y2 - freeLine.y1) * 10) / 10 : -1;
+      const stateFinal = await readStateAfterSave(page, 240);
+      check(
+        free.overlay.sighting?.draft === false && free.overlay.sighting?.snapped === false && free.overlay.sighting?.label === null &&
+          freeLine !== null && Math.abs(freeLine.x2 - (f2.x - info.overlay.rect.left)) <= 0.05 && Math.abs(freeLine.y2 - (f2.y - info.overlay.rect.top)) <= 0.05 &&
+          Math.abs(Number(free.readout.data.lengthPx) - freeLen) <= 0.15 && Number(free.readout.data.angle) === 78 &&
+          JSON.stringify(stateFinal) === JSON.stringify(baseState),
+        '23.4в: свободная линия при зеркале/зуме/сдвиге кадра измеряется по фактическому экранному отрезку (≈13° к горизонтали, 78° к вертикали), состояние сцены прежнее',
+        { line: freeLine, readout: free.readout, stateSame: JSON.stringify(stateFinal) === JSON.stringify(baseState) },
+      );
+      await compositionToggle(page, 'sighting');
+    },
+  );
 
   /* --- 23.5 Пипетка: точность цвета/светлоты, фон, силуэт, тональный режим --- */
   await withSession({ viewport: { width: 1024, height: 768 }, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
@@ -16341,6 +17339,1453 @@ async function sectionComposition() {
   log(section, `готово: снимков stage23-*.png — ${artifacts.length}`);
 }
 
+/* ------------------------------------------------------------------ */
+/* 24. Свободное кадрирование и управление камерой (этап 24)            */
+/* ------------------------------------------------------------------ */
+
+/** Кнопки кадрирования в панели «Композиция»: состояние, подписи, геометрия. */
+async function cam24Buttons(page) {
+  return page.evaluate(() => {
+    const read = (id) => {
+      const el = document.getElementById(id);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return {
+        disabled: el.disabled === true,
+        ariaDisabled: el.getAttribute('aria-disabled'),
+        text: el.innerText.trim().replace(/\s+/g, ' '),
+        ariaLabel: el.getAttribute('aria-label') || '',
+        rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+        display: cs.display,
+        visibility: cs.visibility,
+        opacity: Number(cs.opacity),
+        cursor: cs.cursor,
+        inActions: Boolean(el.closest('.composition-actions')),
+        insidePanel: Boolean(el.closest('#analysis-panel')),
+        inTopControls: Boolean(el.closest('#top-controls')),
+      };
+    };
+    const hint = document.getElementById('composition-controls-hint');
+    const hr = hint ? hint.getBoundingClientRect() : null;
+    return {
+      center: read('composition-center'),
+      zoomReset: read('composition-zoom-reset'),
+      reset: read('composition-reset'),
+      hintText: hint ? hint.textContent.trim().replace(/\s+/g, ' ') : '',
+      hintRect: hr ? { left: hr.left, right: hr.right, width: hr.width, height: hr.height } : null,
+    };
+  });
+}
+
+/** Геометрия направляющих и рамки формата: атрибуты SVG + экранные прямоугольники. */
+async function cam24OverlayGeometry(page) {
+  return page.evaluate(() => {
+    const overlay = document.getElementById('composition-overlay');
+    const r = overlay.getBoundingClientRect();
+    const frame = overlay.querySelector('.composition-frame');
+    const fr = frame ? frame.getBoundingClientRect() : null;
+    const nodes = Array.from(
+      overlay.querySelectorAll('.composition-frame, .composition-frame-underlay, .composition-frame-mask, .composition-guide, .composition-guide-underlay'),
+    );
+    return {
+      overlayRect: [r.left, r.top, r.width, r.height].map((n) => +n.toFixed(2)).join('|'),
+      frameRect: fr ? [fr.left, fr.top, fr.width, fr.height].map((n) => +n.toFixed(2)).join('|') : null,
+      markup: nodes.map(
+        (el) =>
+          `${el.tagName}:${Array.from(el.attributes)
+            .map((a) => `${a.name}=${a.value}`)
+            .join(',')}`,
+      ),
+      lines: nodes
+        .filter((el) => el.classList.contains('composition-guide'))
+        .map((el) => {
+          const b = el.getBoundingClientRect();
+          return [b.left, b.top, b.width, b.height].map((n) => +n.toFixed(2)).join('|');
+        }),
+      capturing: overlay.classList.contains('is-capturing'),
+      pointerEvents: getComputedStyle(overlay).pointerEvents,
+      hidden: overlay.hasAttribute('hidden'),
+    };
+  });
+}
+
+/** Снимок состояния пипетки/визира на оверлее (для проверок после жестов). */
+async function cam24ToolDom(page) {
+  return page.evaluate(() => {
+    const overlay = document.getElementById('composition-overlay');
+    const readout = document.getElementById('composition-readout');
+    const nodes = Array.from(overlay.querySelectorAll('.composition-sighting'));
+    const line = nodes[0]?.querySelector('.composition-sighting-line') ?? null;
+    return {
+      capturing: overlay.classList.contains('is-capturing'),
+      pointerEvents: getComputedStyle(overlay).pointerEvents,
+      sightingCount: nodes.length,
+      sightingDrafts: nodes.filter((n) => n.classList.contains('is-draft')).length,
+      sightingLine: line ? ['x1', 'y1', 'x2', 'y2'].map((k) => line.getAttribute(k)).join(',') : null,
+      sightingAnchors: nodes[0]?.querySelectorAll('.composition-sighting-anchor').length ?? 0,
+      sampleCount: overlay.querySelectorAll('.composition-sample').length,
+      sightingPressed: document.getElementById('composition-sighting').getAttribute('aria-pressed'),
+      pickerPressed: document.getElementById('composition-picker').getAttribute('aria-pressed'),
+      readoutKind: readout?.dataset.kind ?? null,
+      tab: document.getElementById('analysis-panel')?.dataset.analysisTab ?? null,
+    };
+  });
+}
+
+async function sectionCameraFraming() {
+  const section = '24. Свободное кадрирование и управление камерой (этап 24)';
+  log(section, '— камера, жесты, кнопки, зеркало, экспорт, матрица разрешений');
+
+  /* ------------------------------------------------------------------ */
+  /* 24.1 Компьютер 1440×900: подсказки, ПКМ, Пробел + ЛКМ, кнопки,     */
+  /* колесо, «Для рисования», сброс Пробела диалогами                    */
+  /* ------------------------------------------------------------------ */
+  await withSession({ viewport: { width: 1440, height: 900 }, desktop: true }, async ({ page }) => {
+    const fresh = await domInfo(page);
+    check(
+      fresh.attrs.hintText === 'Проведите мышью, чтобы повернуть модель' && fresh.visible.hint === true,
+      '24.1: на компьютере подсказка первого запуска — про мышь',
+      { text: fresh.attrs.hintText, visible: fresh.visible.hint },
+    );
+    const topButtons24 = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#top-controls button'))
+        .filter((b) => b.offsetParent !== null)
+        .map((b) => b.id),
+    );
+    check(
+      topButtons24.length === 6 &&
+        !topButtons24.includes('composition-center') &&
+        !topButtons24.includes('composition-zoom-reset'),
+      '24.1: на главном экране по-прежнему 6 кнопок — новых кнопок кадрирования там нет',
+      { topButtons: topButtons24 },
+    );
+    await compositionOpen(page);
+    await compositionTab(page, 'composition');
+    const initial = await cam24Buttons(page);
+    check(
+      initial.center &&
+        initial.zoomReset &&
+        initial.center.text === 'По центру' &&
+        initial.zoomReset.text === 'Сброс масштаба' &&
+        /По центру/.test(initial.center.ariaLabel) &&
+        /ракурс/.test(initial.center.ariaLabel) &&
+        /Сброс масштаба/.test(initial.zoomReset.ariaLabel) &&
+        initial.center.inActions &&
+        initial.zoomReset.inActions &&
+        initial.center.insidePanel &&
+        initial.zoomReset.insidePanel &&
+        !initial.center.inTopControls &&
+        !initial.zoomReset.inTopControls,
+      '24.1: «По центру» и «Сброс масштаба» — компактные русские кнопки в ряду действий вкладки «Композиция», не на главном экране',
+      { center: initial.center, zoomReset: initial.zoomReset },
+    );
+    check(
+      initial.center.rect.width >= 44 &&
+        initial.center.rect.height >= 44 &&
+        initial.zoomReset.rect.width >= 44 &&
+        initial.zoomReset.rect.height >= 44,
+      '24.1: обе кнопки — цель касания не меньше 44×44 CSS px',
+      { center: initial.center.rect, zoomReset: initial.zoomReset.rect },
+    );
+    check(
+      initial.center.disabled === true &&
+        initial.center.ariaDisabled === 'true' &&
+        initial.zoomReset.disabled === true &&
+        initial.zoomReset.ariaDisabled === 'true',
+      '24.1: в исходном кадре (pan = 0, zoom = 1) обе кнопки неактивны',
+      { center: initial.center.disabled, zoomReset: initial.zoomReset.disabled },
+    );
+    check(
+      /правая кнопка мыши/.test(initial.hintText) &&
+        /Пробел \+ левая кнопка/.test(initial.hintText) &&
+        /Колесо/.test(initial.hintText),
+      '24.1: подсказка на вкладке «Композиция» для компьютера называет ПКМ, Пробел + ЛКМ и колесо',
+      { hint: initial.hintText },
+    );
+    await compositionChooseGuide(page, 'thirds', { wait: 260 });
+    await compositionChooseFrame(page, '4:5', { wait: 260 });
+    const geometry0 = await cam24OverlayGeometry(page);
+    const overlay0 = await photoOverlayInfo(page);
+    const sceneBefore = await sceneShot(page);
+    const singleBefore = await analyzeSingle(sceneBefore, 1440, 900);
+    const stateBefore = await readStateAfterSave(page, 260);
+    const info = await compositionDom(page);
+    const area = compositionPlayArea(info);
+    const cx = Math.round((area.left + area.right) / 2);
+    const cy = Math.round((area.top + area.bottom) / 2);
+    check(
+      area.width > 140 && area.height > 140 && cx > 40 && cy > 40,
+      '24.1: для жестов есть свободная область кадра',
+      { area, cx, cy },
+    );
+
+    // ПКМ при zoom = 1 — свободное перемещение кадра.
+    await page.mouse.move(cx, cy);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(cx - 100, cy - 60, { steps: 8 });
+    await page.mouse.up({ button: 'right' });
+    const panned = await readStateAfterSave(page, 340);
+    check(
+      panned.zoom === 1 && panned.panX < -0.8 && panned.panY < -0.4,
+      '24.1: правая кнопка мыши перемещает кадр при zoom = 1',
+      { zoom: panned.zoom, panX: panned.panX, panY: panned.panY },
+    );
+    check(
+      panned.yaw === stateBefore.yaw &&
+        panned.pitch === stateBefore.pitch &&
+        panned.azimuth === stateBefore.azimuth &&
+        panned.elevation === stateBefore.elevation &&
+        JSON.stringify(panned.primaryLight) === JSON.stringify(stateBefore.primaryLight) &&
+        panned.subject === stateBefore.subject &&
+        panned.surface === stateBefore.surface &&
+        panned.backdrop === stateBefore.backdrop,
+      '24.1: перемещение кадра не меняет ракурс, освещение, модель, фон и поверхность',
+      { yaw: panned.yaw, pitch: panned.pitch },
+    );
+    const geometry1 = await cam24OverlayGeometry(page);
+    const overlay1 = await photoOverlayInfo(page);
+    check(
+      JSON.stringify(geometry1) === JSON.stringify(geometry0) &&
+        overlay1.free.left === overlay0.free.left &&
+        overlay1.free.top === overlay0.free.top &&
+        overlay1.free.width === overlay0.free.width &&
+        overlay1.free.height === overlay0.free.height &&
+        overlay1.frame.left === overlay0.frame.left &&
+        overlay1.frame.top === overlay0.frame.top &&
+        overlay1.frame.width === overlay0.frame.width &&
+        overlay1.frame.height === overlay0.frame.height,
+      '24.1: направляющие и рамка формата остаются неподвижными относительно рамки кадра при перемещении модели (атрибуты и экранные прямоугольники совпадают)',
+      { nodes: geometry0.markup.length, lines: geometry0.lines.length },
+    );
+    const singleAfter = await analyzeSingle(await sceneShot(page), 1440, 900);
+    check(
+      singleAfter.alpha.bboxCss[0] < singleBefore.alpha.bboxCss[0] - 70 &&
+        singleAfter.alpha.bboxCss[1] < singleBefore.alpha.bboxCss[1] - 35,
+      '24.1: модель действительно сместилась влево-вверх в кадре (силуэт по пикселям)',
+      { before: singleBefore.alpha.bboxCss, after: singleAfter.alpha.bboxCss },
+    );
+    const b1 = await cam24Buttons(page);
+    check(
+      b1.center.disabled === false &&
+        b1.center.ariaDisabled === 'false' &&
+        b1.zoomReset.disabled === true,
+      '24.1: после ПКМ-перемещения при zoom = 1 кнопка «По центру» активна сразу, «Сброс масштаба» ещё неактивна',
+      { center: b1.center.disabled, zoomReset: b1.zoomReset.disabled },
+    );
+    await fullShot(page, 'stage24-desktop-composition.png');
+    await page.keyboard.press('Control+z');
+    const undone = await readStateAfterSave(page, 300);
+    const b2 = await cam24Buttons(page);
+    check(
+      Math.abs(undone.panX) < 1e-9 &&
+        Math.abs(undone.panY) < 1e-9 &&
+        undone.zoom === 1 &&
+        b2.center.disabled === true &&
+        b2.center.ariaDisabled === 'true',
+      '24.1: одна отмена возвращает кадр в центр и снова гасит «По центру»',
+      { panX: undone.panX, panY: undone.panY, center: b2.center.disabled },
+    );
+
+    // Пробел на сфокусированной кнопке без перетаскивания сохраняет нативное действие.
+    await page.locator('#analysis-tab-tone').focus();
+    await page.keyboard.press(' ');
+    await page.waitForTimeout(260);
+    const tabAfterSpace = await page.evaluate(
+      () => document.getElementById('analysis-panel').dataset.analysisTab,
+    );
+    check(
+      tabAfterSpace === 'tone',
+      '24.1: Пробел на сфокусированной вкладке без перетаскивания по-прежнему переключает её (нативная доступность)',
+      { tabAfterSpace },
+    );
+    await compositionTab(page, 'composition');
+    await page.locator('#analysis-tab-composition').focus();
+    await page.mouse.move(cx, cy);
+    await page.keyboard.down(' ');
+    const spaceClass = await page.evaluate(() => document.getElementById('app').classList.contains('is-space-pan'));
+    await page.mouse.down();
+    await page.mouse.move(cx + 90, cy + 50, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up(' ');
+    const spacePanned = await readStateAfterSave(page, 340);
+    const afterSpace = await cam24Buttons(page);
+    const afterSpaceTab = await page.evaluate(
+      () => document.getElementById('analysis-panel').dataset.analysisTab,
+    );
+    check(spaceClass === true, '24.1: зажатый Пробел включает режим перемещения (класс is-space-pan на #app)');
+    check(
+      spacePanned.zoom === 1 &&
+        spacePanned.panX > 0.8 &&
+        spacePanned.panY > 0.4 &&
+        spacePanned.yaw === stateBefore.yaw &&
+        spacePanned.pitch === stateBefore.pitch,
+      '24.1: Пробел + левая кнопка мыши перемещает кадр при zoom = 1, не вращая модель',
+      { panX: spacePanned.panX, panY: spacePanned.panY, yaw: spacePanned.yaw },
+    );
+    check(
+      afterSpaceTab === 'composition' &&
+        afterSpace.center.disabled === false &&
+        (await page.evaluate(() => document.getElementById('app').classList.contains('is-space-pan'))) === false,
+      '24.1: отпущенный после перетаскивания Пробел не «нажал» сфокусированную вкладку; «По центру» активна сразу',
+      { tab: afterSpaceTab, center: afterSpace.center.disabled },
+    );
+    await page.keyboard.press('Control+z');
+    await readStateAfterSave(page, 300);
+
+    // Колесо: плавное масштабирование, затем «Сброс масштаба» и «По центру».
+    // Сначала сдвигаем кадр при zoom = 1, чтобы проверить сохранение pan колесом и кнопками.
+    await page.mouse.move(cx, cy);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(cx + 80, cy + 45, { steps: 8 });
+    await page.mouse.up({ button: 'right' });
+    const beforeWheel = await readStateAfterSave(page, 340);
+    check(
+      beforeWheel.zoom === 1 && beforeWheel.panX > 0.7 && beforeWheel.panY > 0.35,
+      '24.1: перед колесом кадр сдвинут при zoom = 1 (ПКМ вправо-вниз)',
+      { panX: beforeWheel.panX, panY: beforeWheel.panY, zoom: beforeWheel.zoom },
+    );
+    await page.mouse.move(cx, cy);
+    await page.mouse.wheel(0, -240);
+    const zoomed = await readStateAfterSave(page, 380);
+    check(
+      zoomed.zoom > 1.15 &&
+        zoomed.panX === beforeWheel.panX &&
+        zoomed.panY === beforeWheel.panY &&
+        zoomed.zoom <= 1.901,
+      '24.1: колесо плавно приближает кадр (1 < zoom ≤ 1.9) и сохраняет его сдвиг',
+      { zoom: zoomed.zoom, panX: zoomed.panX, panY: zoomed.panY },
+    );
+    const b4 = await cam24Buttons(page);
+    check(
+      b4.center.disabled === false && b4.zoomReset.disabled === false,
+      '24.1: после колеса активны обе кнопки кадрирования',
+      { center: b4.center.disabled, zoomReset: b4.zoomReset.disabled },
+    );
+    await page.locator('#composition-zoom-reset').click();
+    const resetZoom = await readStateAfterSave(page, 320);
+    check(
+      resetZoom.zoom === 1 &&
+        resetZoom.panX === zoomed.panX &&
+        resetZoom.panY === zoomed.panY &&
+        resetZoom.yaw === zoomed.yaw &&
+        JSON.stringify(resetZoom.primaryLight) === JSON.stringify(zoomed.primaryLight),
+      '24.1: «Сброс масштаба» возвращает zoom = 1, сохраняя сдвиг кадра, ракурс и свет',
+      { zoom: resetZoom.zoom, panX: resetZoom.panX },
+    );
+    const b5 = await cam24Buttons(page);
+    check(
+      b5.zoomReset.disabled === true && b5.center.disabled === false,
+      '24.1: после сброса масштаба «Сброс масштаба» гаснет, «По центру» остаётся активной',
+      { center: b5.center.disabled, zoomReset: b5.zoomReset.disabled },
+    );
+    await page.keyboard.press('Control+z');
+    const zoomBack = await readStateAfterSave(page, 300);
+    check(
+      Math.abs(zoomBack.zoom - zoomed.zoom) < 0.001 && zoomBack.panX === zoomed.panX,
+      '24.1: отмена сброса масштаба возвращает прежний масштаб с тем же кадром',
+      { zoom: zoomBack.zoom },
+    );
+    await page.locator('#composition-center').click();
+    const centered = await readStateAfterSave(page, 320);
+    check(
+      centered.panX === 0 &&
+        centered.panY === 0 &&
+        centered.zoom === zoomBack.zoom &&
+        centered.yaw === zoomed.yaw &&
+        centered.pitch === zoomed.pitch &&
+        centered.azimuth === zoomed.azimuth &&
+        centered.elevation === zoomed.elevation &&
+        JSON.stringify(centered.primaryLight) === JSON.stringify(zoomed.primaryLight),
+      '24.1: «По центру» обнуляет сдвиг и сохраняет текущий масштаб, ракурс и освещение',
+      { zoom: centered.zoom, panX: centered.panX, panY: centered.panY },
+    );
+    const b6 = await cam24Buttons(page);
+    check(
+      b6.center.disabled === true && b6.zoomReset.disabled === false,
+      '24.1: после «По центру» гаснет только эта кнопка',
+      { center: b6.center.disabled, zoomReset: b6.zoomReset.disabled },
+    );
+    await page.keyboard.press('Control+z');
+    const centerUndone = await readStateAfterSave(page, 300);
+    check(
+      Math.abs(centerUndone.panX - zoomed.panX) < 0.001 && centerUndone.zoom === centered.zoom,
+      '24.1: одна отмена возвращает кадр после «По центру», не трогая масштаб',
+      { panX: centerUndone.panX, zoom: centerUndone.zoom },
+    );
+    await page.locator('#composition-center').click();
+    await page.waitForTimeout(260);
+    await page.locator('#composition-zoom-reset').click();
+    await page.waitForTimeout(260);
+    const cleaned = await readStateAfterSave(page, 200);
+    check(
+      cleaned.zoom === 1 && cleaned.panX === 0 && cleaned.panY === 0,
+      '24.1: обе кнопки вместе возвращают исходный кадр',
+      { zoom: cleaned.zoom, panX: cleaned.panX, panY: cleaned.panY },
+    );
+
+    // «Для рисования» блокирует все способы управления камерой.
+    await page.locator('#analysis-done').click();
+    await page.waitForFunction(() => document.getElementById('app').dataset.panel === 'closed', null, { timeout: 4000 });
+    await page.waitForTimeout(280);
+    const beforeDraw = await readStateAfterSave(page, 200);
+    await page.locator('#drawing-start').click();
+    await page.waitForFunction(() => document.getElementById('app').dataset.mode === 'drawing', null, { timeout: 4000 });
+    await page.waitForTimeout(240);
+    await page.mouse.move(cx, cy);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(cx - 70, cy - 40, { steps: 5 });
+    await page.mouse.up({ button: 'right' });
+    await page.keyboard.down(' ');
+    const drawingSpaceClass = await page.evaluate(() => document.getElementById('app').classList.contains('is-space-pan'));
+    await page.mouse.down();
+    await page.mouse.move(cx + 70, cy + 40, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.up(' ');
+    await page.mouse.move(cx, cy);
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(460);
+    const afterDrawAttempts = await readStateAfterSave(page, 220);
+    check(
+      drawingSpaceClass === false &&
+        afterDrawAttempts.zoom === beforeDraw.zoom &&
+        afterDrawAttempts.panX === beforeDraw.panX &&
+        afterDrawAttempts.panY === beforeDraw.panY &&
+        afterDrawAttempts.yaw === beforeDraw.yaw &&
+        afterDrawAttempts.pitch === beforeDraw.pitch,
+      '24.1: режим «Для рисования» блокирует ПКМ, Пробел + ЛКМ, колесо и вращение — кадр не меняется',
+      {
+        before: { zoom: beforeDraw.zoom, panX: beforeDraw.panX, panY: beforeDraw.panY },
+        after: { zoom: afterDrawAttempts.zoom, panX: afterDrawAttempts.panX, panY: afterDrawAttempts.panY },
+        drawingSpaceClass,
+      },
+    );
+    await page.locator('#drawing-return').click();
+    await page.waitForFunction(() => document.getElementById('app').dataset.mode === 'normal', null, { timeout: 4000 });
+    await page.waitForTimeout(360);
+
+    // Пробел, зажатый при открытии окна «В Фото», сбрасывается после закрытия.
+    await page.keyboard.down(' ');
+    await page.locator('#photo-save').click();
+    await page.waitForFunction(() => document.getElementById('photo-format').open === true, null, { timeout: 4000 });
+    const pressedOpen = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#photo-format [data-ratio][aria-pressed="true"]')).map((b) => b.dataset.ratio),
+    );
+    await page.keyboard.up(' ');
+    await page.waitForTimeout(260);
+    const afterSpaceRelease = await page.evaluate(() => ({
+      open: document.getElementById('photo-format').open,
+      pressed: Array.from(document.querySelectorAll('#photo-format [data-ratio][aria-pressed="true"]')).map((b) => b.dataset.ratio),
+      noticeHidden: document.getElementById('save-notice').hidden,
+    }));
+    check(
+      afterSpaceRelease.open === true &&
+        JSON.stringify(afterSpaceRelease.pressed) === JSON.stringify(pressedOpen) &&
+        afterSpaceRelease.noticeHidden === true,
+      '24.1: Пробел, отпущенный после открытия окна «В Фото», не нажимает кнопку формата — окно остаётся открытым с прежним выбором',
+      { open: afterSpaceRelease.open, pressed: afterSpaceRelease.pressed, pressedOpen },
+    );
+    await page.locator('#photo-format-cancel').click();
+    await page.waitForFunction(() => document.getElementById('photo-format').open === false, null, { timeout: 4000 });
+    await page.waitForTimeout(240);
+    const preRotate = await readStateAfterSave(page, 200);
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + 70, cy + 25, { steps: 6 });
+    await page.mouse.up();
+    const rotated = await readStateAfterSave(page, 320);
+    check(
+      rotated.yaw !== preRotate.yaw &&
+        rotated.pitch !== preRotate.pitch &&
+        Math.abs(rotated.panX - preRotate.panX) < 1e-9 &&
+        Math.abs(rotated.panY - preRotate.panY) < 1e-9 &&
+        rotated.zoom === preRotate.zoom,
+      '24.1: после закрытия окна обычная ЛКМ снова вращает модель, а не перемещает кадр',
+      { beforeYaw: preRotate.yaw, afterYaw: rotated.yaw, panX: rotated.panX },
+    );
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 24.2 Оверлей «Визира» и «Пипетки»: ПКМ, Пробел + ЛКМ, два пальца,   */
+  /* один шаг отмены, защита от случайного вращения, подсказки касаний    */
+  /* ------------------------------------------------------------------ */
+  const overlaySeed = {
+    ...DEFAULT_STATE,
+    hasRotated: true,
+    composition: { guide: 'thirds', frame: '4:5', silhouette: false },
+  };
+  await withSession({ viewport: PORTRAIT, seed: overlaySeed }, async ({ page }) => {
+    const hintInfo = await page.evaluate(() => ({
+      first: document.getElementById('hint').textContent.trim().replace(/\s+/g, ' '),
+      comp: document.getElementById('composition-controls-hint').textContent.trim().replace(/\s+/g, ' '),
+    }));
+    check(
+      hintInfo.first === 'Проведи пальцем, чтобы повернуть модель',
+      '24.2: на сенсорном устройстве подсказка первого запуска — про палец',
+      hintInfo,
+    );
+    check(
+      /Два пальца/.test(hintInfo.comp) && /сдвиг/.test(hintInfo.comp) && /масштаб/.test(hintInfo.comp) && !/Пробел|колесо/i.test(hintInfo.comp),
+      '24.2: подсказка вкладки «Композиция» для касаний говорит о двух пальцах, сдвиге и масштабе',
+      hintInfo,
+    );
+    await compositionOpen(page, { tap: true });
+    await compositionTab(page, 'composition', { tap: true });
+    const base = await readStateAfterSave(page, 220);
+    const geom0 = await cam24OverlayGeometry(page);
+    check(
+      geom0.hidden === false && geom0.frameRect !== null && geom0.lines.length >= 4,
+      '24.2: направляющие и рамка формата видны на оверлее',
+      { frame: geom0.frameRect, lines: geom0.lines.length },
+    );
+
+    await compositionToggle(page, 'sighting', { tap: true });
+    const sightingOn = await cam24ToolDom(page);
+    check(
+      sightingOn.sightingPressed === 'true' && sightingOn.capturing === true && sightingOn.pointerEvents === 'auto',
+      '24.2: активный «Визир» захватывает указатель на оверлее',
+      sightingOn,
+    );
+    const geo = await page.evaluate(() => {
+      const r = document.getElementById('composition-overlay').getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    });
+    const ox = Math.round(geo.left + geo.width * 0.45);
+    const oy = Math.round(geo.top + geo.height * 0.42);
+    await page.evaluate(() => {
+      window.__ctx24 = [];
+      window.addEventListener('contextmenu', (event) => window.__ctx24.push(event.defaultPrevented));
+    });
+
+    // ПКМ на оверлее с активным визиром.
+    await page.mouse.move(ox, oy);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(ox - 70, oy - 30, { steps: 7 });
+    await page.mouse.up({ button: 'right' });
+    const afterRmb = await readStateAfterSave(page, 340);
+    const rmbDom = await cam24ToolDom(page);
+    const ctx24 = await page.evaluate(() => window.__ctx24.slice());
+    check(
+      afterRmb.zoom === 1 &&
+        afterRmb.panX < base.panX - 0.8 &&
+        afterRmb.panY < base.panY - 0.3 &&
+        afterRmb.yaw === base.yaw &&
+        afterRmb.pitch === base.pitch,
+      '24.2: ПКМ с перетаскиванием на оверлее активного «Визира» перемещает кадр при zoom = 1, не вращая модель',
+      { panX: afterRmb.panX, panY: afterRmb.panY, zoom: afterRmb.zoom },
+    );
+    check(
+      rmbDom.sightingCount === 0 &&
+        rmbDom.sightingPressed === 'true' &&
+        rmbDom.capturing === true &&
+        rmbDom.pointerEvents === 'auto' &&
+        rmbDom.readoutKind === 'sighting-prompt',
+      '24.2: ПКМ на оверлее не начинает замер; инструмент остаётся активным и снова захватывает ввод',
+      rmbDom,
+    );
+    check(
+      ctx24.length > 0 && ctx24.every(Boolean),
+      '24.2: системное контекстное меню на оверлее подавлено (defaultPrevented)',
+      { ctx: ctx24 },
+    );
+    const geomAfterRmb = await cam24OverlayGeometry(page);
+    check(
+      geomAfterRmb.capturing === true &&
+        JSON.stringify(geomAfterRmb.markup) === JSON.stringify(geom0.markup) &&
+        JSON.stringify(geomAfterRmb.lines) === JSON.stringify(geom0.lines) &&
+        geomAfterRmb.overlayRect === geom0.overlayRect &&
+        geomAfterRmb.frameRect === geom0.frameRect,
+      '24.2: ПКМ-панорамирование на оверлее не сдвигает направляющие и рамку',
+      { overlay: geomAfterRmb.overlayRect, frame: geomAfterRmb.frameRect },
+    );
+
+    // Пробел + ЛКМ на оверлее — панорамирование, а не линия визира.
+    await page.locator('#composition-sighting').focus();
+    await page.mouse.move(ox, oy);
+    await page.keyboard.down(' ');
+    await page.mouse.down();
+    await page.mouse.move(ox + 70, oy + 28, { steps: 7 });
+    await page.mouse.up();
+    await page.keyboard.up(' ');
+    const afterSpace = await readStateAfterSave(page, 340);
+    const spaceDom = await cam24ToolDom(page);
+    check(
+      afterSpace.zoom === 1 &&
+        afterSpace.panX > afterRmb.panX + 0.8 &&
+        afterSpace.panY > afterRmb.panY + 0.3 &&
+        afterSpace.yaw === base.yaw &&
+        afterSpace.pitch === base.pitch,
+      '24.2: Пробел + ЛКМ на оверлее перемещает кадр, а не ведёт линию визира',
+      { panX: afterSpace.panX, panY: afterSpace.panY, yaw: afterSpace.yaw },
+    );
+    check(
+      spaceDom.sightingCount === 0 &&
+        spaceDom.sightingPressed === 'true' &&
+        spaceDom.capturing === true &&
+        spaceDom.tab === 'composition',
+      '24.2: Пробел + ЛКМ на оверлее не начинает замер и не переключает вкладку/инструмент',
+      spaceDom,
+    );
+
+    // Замер визира мышью после панорамирования по-прежнему работает.
+    await page.mouse.move(ox - 50, oy - 40);
+    await page.mouse.down();
+    await page.mouse.move(ox + 50, oy + 30, { steps: 7 });
+    await page.mouse.up();
+    await page.waitForTimeout(260);
+    const completed = await cam24ToolDom(page);
+    check(
+      completed.sightingCount === 1 &&
+        completed.sightingDrafts === 0 &&
+        completed.sightingAnchors === 2 &&
+        completed.readoutKind === 'sighting',
+      '24.2: после панорамирования «Визир» по-прежнему измеряет линию',
+      completed,
+    );
+    await fullShot(page, 'stage24-overlay-sighting.png');
+
+    // «Пипетка»: проба и два пальца на оверлее.
+    await compositionToggle(page, 'picker', { tap: true });
+    const pickerOn = await cam24ToolDom(page);
+    check(
+      pickerOn.pickerPressed === 'true' && pickerOn.sightingCount === 0 && pickerOn.capturing === true,
+      '24.2: переключение на «Пипетку» снимает прошлый замер и оставляет оверлей захваченным',
+      pickerOn,
+    );
+    await page.mouse.click(ox - 30, oy + 10);
+    await page.waitForTimeout(200);
+    const pick1 = await cam24ToolDom(page);
+    check(
+      pick1.sampleCount === 1 && pick1.readoutKind === 'picker' && pick1.pickerPressed === 'true',
+      '24.2: «Пипетка» берёт пробу с первого касания',
+      pick1,
+    );
+    const beforeDrag = await readStateAfterSave(page, 280);
+    await touchTwoDrag(
+      page,
+      { x: 320, y: 300 },
+      { x: 480, y: 300 },
+      { x: 320, y: 412 },
+      { x: 480, y: 412 },
+      { steps: 10, hold: 16 },
+    );
+    const afterDrag = await readStateAfterSave(page, 380);
+    const dragDom = await cam24ToolDom(page);
+    check(
+      Math.abs(afterDrag.panX - beforeDrag.panX) < 0.05 &&
+        afterDrag.panY > beforeDrag.panY + 1.4 &&
+        Math.abs(afterDrag.zoom - beforeDrag.zoom) < 0.003 &&
+        afterDrag.yaw === base.yaw &&
+        afterDrag.pitch === base.pitch,
+      '24.2: два пальца на оверлее с активной «Пипеткой» свободно перемещают кадр (panY ≈ +112 px / 62), не вращая модель',
+      {
+        before: { panX: beforeDrag.panX, panY: beforeDrag.panY, zoom: beforeDrag.zoom },
+        after: { panX: afterDrag.panX, panY: afterDrag.panY, zoom: afterDrag.zoom },
+      },
+    );
+    check(
+      dragDom.pickerPressed === 'true' &&
+        dragDom.capturing === true &&
+        dragDom.sampleCount === 1 &&
+        dragDom.readoutKind === 'picker',
+      '24.2: после двухпальцевого жеста «Пипетка» остаётся активной, проба и захват оверлея возвращаются',
+      dragDom,
+    );
+    await page.keyboard.press('Control+z');
+    const undoDrag = await readStateAfterSave(page, 340);
+    check(
+      Math.abs(undoDrag.panX - beforeDrag.panX) < 0.003 &&
+        Math.abs(undoDrag.panY - beforeDrag.panY) < 0.003 &&
+        Math.abs(undoDrag.zoom - beforeDrag.zoom) < 0.003 &&
+        undoDrag.yaw === base.yaw,
+      '24.2: после двухпальцевого перемещения при активной «Пипетке» ровно одна «Отменить» возвращает кадр',
+      { panX: undoDrag.panX, panY: undoDrag.panY, zoom: undoDrag.zoom },
+    );
+
+    // Одновременное перемещение и масштабирование (щипок со сдвигом середины).
+    const beforePinch = await readStateAfterSave(page, 240);
+    await touchPinch(
+      page,
+      { x: 390, y: 330 },
+      { x: 450, y: 330 },
+      { x: 350, y: 360 },
+      { x: 530, y: 390 },
+      { steps: 12, hold: 16 },
+    );
+    const afterPinch = await readStateAfterSave(page, 380);
+    const pinchDom = await cam24ToolDom(page);
+    check(
+      afterPinch.zoom > 1.8 &&
+        afterPinch.zoom <= 1.901 &&
+        (Math.abs(afterPinch.panX - beforePinch.panX) > 0.02 || Math.abs(afterPinch.panY - beforePinch.panY) > 0.02) &&
+        afterPinch.yaw === base.yaw &&
+        afterPinch.pitch === base.pitch,
+      '24.2: разведение двух пальцев на оверлее одновременно масштабирует и перемещает кадр (zoom → 1.9), не вращая модель',
+      {
+        before: { panX: beforePinch.panX, panY: beforePinch.panY, zoom: beforePinch.zoom },
+        after: { panX: afterPinch.panX, panY: afterPinch.panY, zoom: afterPinch.zoom },
+      },
+    );
+    check(
+      pinchDom.pickerPressed === 'true' && pinchDom.capturing === true && pinchDom.sampleCount === 1,
+      '24.2: после масштабирования «Пипетка» остаётся активной и готова к новой пробе',
+      pinchDom,
+    );
+    await fullShot(page, 'stage24-overlay-picker-pinch.png');
+    await page.keyboard.press('Control+z');
+    const undoPinch = await readStateAfterSave(page, 340);
+    check(
+      Math.abs(undoPinch.zoom - 1) < 0.004 &&
+        Math.abs(undoPinch.panX - beforePinch.panX) < 0.004 &&
+        Math.abs(undoPinch.panY - beforePinch.panY) < 0.004,
+      '24.2: одно отменяющее действие возвращает и масштаб, и кадр двухпальцевого щипка',
+      { zoom: undoPinch.zoom, panX: undoPinch.panX, panY: undoPinch.panY },
+    );
+
+    // Колесо над оверлеем активного инструмента по-прежнему не масштабирует кадр.
+    const beforeWheelOverlay = await readStateAfterSave(page, 240);
+    await page.mouse.move(ox, oy);
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(420);
+    const afterWheelOverlay = await readStateAfterSave(page, 160);
+    check(
+      afterWheelOverlay.zoom === beforeWheelOverlay.zoom &&
+        afterWheelOverlay.panX === beforeWheelOverlay.panX &&
+        afterWheelOverlay.panY === beforeWheelOverlay.panY,
+      '24.2: колесо над оверлеем активного инструмента не масштабирует кадр',
+      { before: beforeWheelOverlay.zoom, after: afterWheelOverlay.zoom },
+    );
+
+    // Визир: готовый замер, затем второй палец во время нового черновика.
+    await compositionToggle(page, 'sighting', { tap: true });
+    await page.waitForTimeout(180);
+    await page.mouse.move(ox - 45, oy - 35);
+    await page.mouse.down();
+    await page.mouse.move(ox + 45, oy + 25, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(260);
+    const completed2 = await cam24ToolDom(page);
+    check(
+      completed2.sightingCount === 1 && completed2.sightingDrafts === 0 && completed2.readoutKind === 'sighting',
+      '24.2: перед двухпальцевым жестом есть готовый замер визира',
+      completed2,
+    );
+    const beforeHandoff = await readStateAfterSave(page, 280);
+    await touchTwoDrag(
+      page,
+      { x: 330, y: 300 },
+      { x: 490, y: 300 },
+      { x: 330, y: 422 },
+      { x: 490, y: 422 },
+      { steps: 10, hold: 16 },
+    );
+    const afterHandoff = await readStateAfterSave(page, 380);
+    const handoffDom = await cam24ToolDom(page);
+    check(
+      Math.abs(afterHandoff.zoom - beforeHandoff.zoom) < 0.003 &&
+        afterHandoff.panY > beforeHandoff.panY + 1.6 &&
+        Math.abs(afterHandoff.panX - beforeHandoff.panX) < 0.06 &&
+        afterHandoff.yaw === base.yaw &&
+        afterHandoff.pitch === base.pitch,
+      '24.2: второй палец во время ведения линии отменяет черновик и передаёт оба пальца камере — кадр едет вниз, модель не вращается',
+      {
+        before: { panX: beforeHandoff.panX, panY: beforeHandoff.panY, zoom: beforeHandoff.zoom },
+        after: { panX: afterHandoff.panX, panY: afterHandoff.panY, zoom: afterHandoff.zoom },
+      },
+    );
+    check(
+      handoffDom.sightingCount === 1 &&
+        handoffDom.sightingDrafts === 0 &&
+        handoffDom.sightingLine === completed2.sightingLine &&
+        handoffDom.sightingAnchors === 2 &&
+        handoffDom.readoutKind === 'sighting' &&
+        handoffDom.sightingPressed === 'true' &&
+        handoffDom.capturing === true &&
+        handoffDom.sampleCount === 0,
+      '24.2: после жеста прошлый замер визира цел, черновик отменён, инструмент снова готов и захватывает оверлей',
+      { after: handoffDom, beforeLine: completed2.sightingLine },
+    );
+    await page.keyboard.press('Control+z');
+    const undoHandoff = await readStateAfterSave(page, 340);
+    check(
+      Math.abs(undoHandoff.panX - beforeHandoff.panX) < 0.003 &&
+        Math.abs(undoHandoff.panY - beforeHandoff.panY) < 0.003 &&
+        Math.abs(undoHandoff.zoom - beforeHandoff.zoom) < 0.003 &&
+        undoHandoff.yaw === base.yaw,
+      '24.2: двухпальцевый жест при активном визире — ровно один шаг отмены',
+      { panX: undoHandoff.panX, panY: undoHandoff.panY, zoom: undoHandoff.zoom },
+    );
+    const geomEnd = await cam24OverlayGeometry(page);
+    check(
+      JSON.stringify(geomEnd.markup) === JSON.stringify(geom0.markup) &&
+        JSON.stringify(geomEnd.lines) === JSON.stringify(geom0.lines) &&
+        geomEnd.overlayRect === geom0.overlayRect &&
+        geomEnd.frameRect === geom0.frameRect,
+      '24.2: за все жесты оверлея направляющие и рамка ни разу не сдвинулись',
+    );
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 24.3 Зеркальное отражение: панорамирование следует за курсором и    */
+  /* пальцами, отмена возвращает пиксельно исходный кадр                 */
+  /* ------------------------------------------------------------------ */
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      seed: { ...DEFAULT_STATE, hasRotated: true, analysis: { ...DEFAULT_ANALYSIS, mirrored: true } },
+    },
+    async ({ page }) => {
+      const s0 = await readStateAfterSave(page, 220);
+      const before = await compositionSilhouetteBox(page);
+      await page.mouse.move(410, 420);
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.move(510, 420, { steps: 8 });
+      await page.mouse.up({ button: 'right' });
+      const s1 = await readStateAfterSave(page, 340);
+      const after = await compositionSilhouetteBox(page);
+      check(
+        s1.analysis.mirrored === true &&
+          s1.zoom === 1 &&
+          s1.panX < -1.2 &&
+          s1.panY === 0 &&
+          s1.yaw === s0.yaw,
+        '24.3: в зеркальном отражении ПКМ вправо при zoom = 1 даёт panX < 0 (до отражения), не трогая ракурс',
+        { panX: s1.panX, zoom: s1.zoom },
+      );
+      check(
+        after.bbox[0] > before.bbox[0] + 80 && Math.abs(after.bbox[1] - before.bbox[1]) < 3,
+        '24.3: на экране модель движется за курсором вправо (зеркало отражает кадр, направление жеста верное)',
+        { before: before.bbox, after: after.bbox },
+      );
+      await fullShot(page, 'stage24-mirror-pan.png');
+      await page.locator('#undo').tap();
+      const s2 = await readStateAfterSave(page, 320);
+      const undoDiff = await diffShots(before.buffer, await sceneShot(page));
+      check(
+        s2.panX === 0 && undoDiff.diffPixels === 0 && undoDiff.maxDiff === 0,
+        '24.3: одна отмена возвращает зеркальный кадр попиксельно',
+        undoDiff,
+      );
+      await touchTwoDrag(
+        page,
+        { x: 360, y: 320 },
+        { x: 460, y: 320 },
+        { x: 430, y: 320 },
+        { x: 530, y: 320 },
+        { steps: 10, hold: 16 },
+      );
+      const s3 = await readStateAfterSave(page, 360);
+      const afterTouch = await compositionSilhouetteBox(page);
+      check(
+        Math.abs(s3.zoom - 1) < 0.003 &&
+          s3.panX < -0.6 &&
+          s3.panX > -2 &&
+          s3.yaw === s0.yaw &&
+          afterTouch.bbox[0] > before.bbox[0] + 40,
+        '24.3: двухпальцевое перемещение в зеркале тоже ведёт изображение вправо за пальцами (panX < 0, силуэт сдвинут вправо)',
+        { panX: s3.panX, zoom: s3.zoom, before: before.bbox, after: afterTouch.bbox },
+      );
+    },
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* 24.4 «В Фото» при zoom = 1 и pan ≠ 0: PNG повторяет сдвинутый кадр,  */
+  /* без пустых краёв; экспорт не меняет состояние                        */
+  /* ------------------------------------------------------------------ */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    // Пробел, зажатый при открытии запасного окна «Файлы»: отказ «Поделиться»
+    // открывает окно, а отпущенный Пробел не должен нажать в нём «Сохранить в Файлы».
+    await installShareStub(page, 'denied');
+    await page.keyboard.down(' ');
+    await page.locator('#photo-save').tap();
+    await page.waitForFunction(() => document.getElementById('photo-format').open === true, null, { timeout: 5000 });
+    await page.locator('#photo-format-save').tap();
+    await page.waitForFunction(() => document.getElementById('save-fallback').open === true, null, { timeout: 25000 });
+    await page.keyboard.up(' ');
+    await page.waitForTimeout(320);
+    const fallback24 = await page.evaluate(() => ({
+      open: document.getElementById('save-fallback').open,
+      spaceClass: document.getElementById('app').classList.contains('is-space-pan'),
+      shareCalls: window.__shareCalls?.length ?? 0,
+    }));
+    await page.waitForTimeout(500);
+    const fallbackAfterWait = await page.evaluate(() => ({ open: document.getElementById('save-fallback').open }));
+    check(
+      fallback24.open === true &&
+        fallbackAfterWait.open === true &&
+        fallback24.spaceClass === false &&
+        fallback24.shareCalls === 1,
+      '24.4: Пробел, зажатый при открытии запасного окна «Файлы», сбрасывается; его отпускание не нажимает «Сохранить в Файлы» — окно остаётся открытым',
+      { fallback24, fallbackAfterWait },
+    );
+    await page.locator('#save-fallback-close').tap();
+    await page.waitForFunction(() => document.getElementById('save-fallback').open === false, null, { timeout: 5000 });
+    await page.waitForTimeout(260);
+    const preRotateFallback = await readStateAfterSave(page, 200);
+    await page.mouse.move(410, 420);
+    await page.mouse.down();
+    await page.mouse.move(480, 440, { steps: 6 });
+    await page.mouse.up();
+    const rotatedFallback = await readStateAfterSave(page, 340);
+    check(
+      rotatedFallback.yaw !== preRotateFallback.yaw &&
+        Math.abs(rotatedFallback.panX - preRotateFallback.panX) < 1e-9 &&
+        Math.abs(rotatedFallback.panY - preRotateFallback.panY) < 1e-9,
+      '24.4: после закрытия запасного окна обычная ЛКМ снова вращает модель, а не перемещает кадр',
+      { beforeYaw: preRotateFallback.yaw, afterYaw: rotatedFallback.yaw },
+    );
+
+    await installShareStub(page, 'resolve');
+    const dom0 = await compositionDom(page);
+    const free = dom0.expectedFree;
+    const crop = { x: free.left, y: free.top, width: free.width, height: free.height };
+    const clean0 = await cleanPageShot(page);
+    const single0 = await analyzeSingle(await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    const state0 = await readStateAfterSave(page, 180);
+    check(
+      state0.zoom === 1 && state0.panX === 0 && state0.panY === 0,
+      '24.4: исходный кадр для экспорта центрирован при zoom = 1',
+      { zoom: state0.zoom, panX: state0.panX, panY: state0.panY },
+    );
+    await openPhotoFormat(page);
+    const centered = await shareViaFormat(page, 'free', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(260);
+    const centeredPng = pngInfo(centered.buffer);
+    const centeredTargetH = Math.max(40, Math.round((240 * centeredPng.height) / centeredPng.width));
+    const cmpCentered = await compareRegion(centered.buffer, clean0, {
+      shotCssWidth: PORTRAIT.width,
+      shotCssHeight: PORTRAIT.height,
+      crop,
+      targetWidth: 240,
+      targetHeight: centeredTargetH,
+    });
+    check(
+      centeredPng.isPng && Math.abs(Math.max(centeredPng.width, centeredPng.height) - 2360) <= 1,
+      '24.4: свободный снимок при zoom = 1 — PNG с длинной стороной 2360 px',
+      centeredPng,
+    );
+    check(
+      cmpCentered.meanAbs <= 10 && cmpCentered.over32 <= 0.04 && cmpCentered.lumaCorr >= 0.97,
+      '24.4: базовый PNG при zoom = 1 совпадает с экранным кадром',
+      cmpCentered,
+    );
+
+    // Сдвиг кадра при zoom = 1 правой кнопкой мыши (вправо-вниз на 80×58 px).
+    await page.mouse.move(410, 420);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(490, 478, { steps: 8 });
+    await page.mouse.up({ button: 'right' });
+    const panned = await readStateAfterSave(page, 360);
+    check(
+      panned.zoom === 1 && panned.panX > 1 && panned.panY > 0.7 && panned.yaw === state0.yaw,
+      '24.4: при zoom = 1 кадр сдвинут ПКМ вправо-вниз',
+      { panX: panned.panX, panY: panned.panY, zoom: panned.zoom },
+    );
+    const rawBefore = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const cleanPanned = await cleanPageShot(page, 'stage24-export-pan-screen.png');
+    const singlePanned = await analyzeSingle(await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    check(
+      singlePanned.alpha.bboxCss[0] > single0.alpha.bboxCss[0] + 60 &&
+        singlePanned.alpha.bboxCss[1] > single0.alpha.bboxCss[1] + 40,
+      '24.4: экранный силуэт сместился вправо-вниз примерно на 80×58 px',
+      { before: single0.alpha.bboxCss, after: singlePanned.alpha.bboxCss },
+    );
+    await openPhotoFormat(page);
+    const pannedExport = await shareViaFormat(page, 'free', 2);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(260);
+    const pannedPng = pngInfo(pannedExport.buffer);
+    check(
+      pannedPng.isPng && pannedPng.width === centeredPng.width && pannedPng.height === centeredPng.height,
+      '24.4: свободный PNG сохраняет размеры кадра при сдвиге',
+      { panned: { w: pannedPng.width, h: pannedPng.height }, centered: { w: centeredPng.width, h: centeredPng.height } },
+    );
+    const pannedTargetH = Math.max(40, Math.round((240 * pannedPng.height) / pannedPng.width));
+    const cmpRight = await compareRegion(pannedExport.buffer, cleanPanned, {
+      shotCssWidth: PORTRAIT.width,
+      shotCssHeight: PORTRAIT.height,
+      crop,
+      targetWidth: 240,
+      targetHeight: pannedTargetH,
+    });
+    check(
+      cmpRight.meanAbs <= 10 && cmpRight.over32 <= 0.04 && cmpRight.lumaCorr >= 0.97,
+      '24.4: PNG «В Фото» при zoom = 1 и pan ≠ 0 повторяет сдвинутый экранный кадр (смещение силуэта в PNG соответствует экрану)',
+      cmpRight,
+    );
+    const cmpWrong = await compareRegion(pannedExport.buffer, clean0, {
+      shotCssWidth: PORTRAIT.width,
+      shotCssHeight: PORTRAIT.height,
+      crop,
+      targetWidth: 240,
+      targetHeight: pannedTargetH,
+    });
+    check(
+      cmpWrong.meanAbs > cmpRight.meanAbs + 1.5 || cmpWrong.lumaCorr < cmpRight.lumaCorr - 0.02,
+      '24.4: сдвинутый PNG достоверно отличается от центрированного кадра (экспорт не игнорирует pan)',
+      {
+        rightMeanAbs: cmpRight.meanAbs,
+        wrongMeanAbs: cmpWrong.meanAbs,
+        rightCorr: cmpRight.lumaCorr,
+        wrongCorr: cmpWrong.lumaCorr,
+      },
+    );
+    const opaquePan = await opaqueStats(pannedExport.buffer);
+    check(
+      opaquePan.nonOpaque === 0,
+      '24.4: PNG со сдвинутым кадром полностью непрозрачный — без пустых краёв',
+      opaquePan,
+    );
+    const rawAfter = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(
+      rawAfter === rawBefore,
+      '24.4: экспорт «В Фото» не меняет сохранённое состояние кадрирования',
+      { same: rawAfter === rawBefore },
+    );
+
+    // Сильный сдвиг к границе: часть модели выходит за кадр, PNG без пустых полей.
+    await page.mouse.move(410, 420);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(780, 760, { steps: 10 });
+    await page.mouse.up({ button: 'right' });
+    const far = await readStateAfterSave(page, 360);
+    const farSingle = await analyzeSingle(await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    check(
+      Math.abs(far.panX - 4) < 0.06 &&
+        Math.abs(far.panY - 4) < 0.06 &&
+        far.zoom === 1 &&
+        farSingle.alpha.bboxCss[3] > free.top + free.height,
+      '24.4: кадр уводится до границы +4,+4 при zoom = 1, нижняя часть модели выходит за свободную область (крупный фрагмент)',
+      { panX: far.panX, panY: far.panY, bboxBottom: farSingle.alpha.bboxCss[3], freeBottom: free.top + free.height },
+    );
+    const cleanFar = await cleanPageShot(page, 'stage24-export-pan-far.png');
+    await openPhotoFormat(page);
+    const farExport = await shareViaFormat(page, 'free', 3);
+    await waitNoticeShown(page);
+    const farPng = pngInfo(farExport.buffer);
+    const farTargetH = Math.max(40, Math.round((240 * farPng.height) / farPng.width));
+    const opaqueFar = await opaqueStats(farExport.buffer);
+    check(
+      opaqueFar.nonOpaque === 0,
+      '24.4: PNG у границы сдвига полностью непрозрачный — нет пустых краёв',
+      opaqueFar,
+    );
+    const cmpFar = await compareRegion(farExport.buffer, cleanFar, {
+      shotCssWidth: PORTRAIT.width,
+      shotCssHeight: PORTRAIT.height,
+      crop,
+      targetWidth: 240,
+      targetHeight: farTargetH,
+    });
+    check(
+      cmpFar.meanAbs <= 12 && cmpFar.over32 <= 0.05 && cmpFar.lumaCorr >= 0.96,
+      '24.4: PNG у границы сдвига повторяет экранный кадр: модель частично вне кадра, фон без дыр',
+      cmpFar,
+    );
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 24.5 Касания при zoom = 1 (портрет 820×1180): два пальца — кадр,    */
+  /* щипок — масштаб с якорем и одновременным сдвигом, отмена по шагам   */
+  /* ------------------------------------------------------------------ */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const s0 = await readStateAfterSave(page, 220);
+    const scene0 = await sceneShot(page);
+    const single0 = await analyzeSingle(scene0, PORTRAIT.width, PORTRAIT.height);
+    await touchTwoDrag(
+      page,
+      { x: 360, y: 300 },
+      { x: 460, y: 300 },
+      { x: 360, y: 410 },
+      { x: 460, y: 410 },
+      { steps: 10, hold: 16 },
+    );
+    const dragged = await readStateAfterSave(page, 360);
+    const singleDrag = await analyzeSingle(await sceneShot(page), PORTRAIT.width, PORTRAIT.height);
+    check(
+      Math.abs(dragged.zoom - 1) < 0.002 &&
+        Math.abs(dragged.panX) < 0.04 &&
+        dragged.panY > 1.4 &&
+        dragged.panY < 2.1 &&
+        dragged.yaw === s0.yaw &&
+        dragged.pitch === s0.pitch,
+      '24.5: два пальца вместе при zoom = 1 свободно перемещают кадр вниз (panY ≈ 110 px / 62), не меняя масштаб и ракурс',
+      { zoom: dragged.zoom, panX: dragged.panX, panY: dragged.panY },
+    );
+    check(
+      singleDrag.alpha.bboxCss[1] > single0.alpha.bboxCss[1] + 90,
+      '24.5: силуэт на экране опустился вслед за пальцами',
+      { before: single0.alpha.bboxCss, after: singleDrag.alpha.bboxCss },
+    );
+    await page.locator('#undo').tap();
+    const undoDrag = await readStateAfterSave(page, 320);
+    const undoDragDiff = await diffShots(scene0, await sceneShot(page));
+    check(
+      undoDrag.panX === 0 && undoDrag.panY === 0 && undoDrag.zoom === 1 && undoDragDiff.diffPixels === 0,
+      '24.5: одно касание «Отменить» возвращает кадр при zoom = 1 попиксельно',
+      undoDragDiff,
+    );
+
+    // Щипок вокруг точки (420,330) с одновременным сдвигом середины к (440,375).
+    await touchPinch(
+      page,
+      { x: 390, y: 330 },
+      { x: 450, y: 330 },
+      { x: 350, y: 360 },
+      { x: 530, y: 390 },
+      { steps: 12, hold: 16 },
+    );
+    const pinched = await readStateAfterSave(page, 380);
+    const pxNew = 62 * pinched.zoom;
+    const projectedX = 410 + (pinched.panX + (420 - 410) / 62) * pxNew;
+    const projectedY = 426 + (pinched.panY + (330 - 426) / 62) * pxNew;
+    check(
+      pinched.zoom > 1.8 &&
+        pinched.zoom <= 1.901 &&
+        pinched.panY > 0.8 &&
+        pinched.yaw === s0.yaw &&
+        pinched.pitch === s0.pitch,
+      '24.5: разведение пальцев при zoom = 1 одновременно приближает кадр до 1.9 и сдвигает его (середина пальцев едет вниз-вправо)',
+      { zoom: pinched.zoom, panX: pinched.panX, panY: pinched.panY },
+    );
+    assertNear(projectedX, 440, 5, '24.5: точка под серединой пальцев остаётся под пальцами по x после одновременного сдвига и приближения');
+    assertNear(projectedY, 375, 5, '24.5: точка под серединой пальцев остаётся под пальцами по y после одновременного сдвига и приближения');
+    await page.locator('#undo').tap();
+    const undoPinch = await readStateAfterSave(page, 320);
+    const undoPinchDiff = await diffShots(scene0, await sceneShot(page));
+    check(
+      Math.abs(undoPinch.zoom - 1) < 0.003 &&
+        Math.abs(undoPinch.panX) < 0.003 &&
+        Math.abs(undoPinch.panY) < 0.003 &&
+        undoPinchDiff.diffPixels === 0,
+      '24.5: один шаг отмены возвращает исходный кадр после одновременного масштаба и перемещения',
+      undoPinchDiff,
+    );
+
+    // Сдвинутый кадр (panY ≈ 1), затем сильное сведение до 0.55: сдвиг не сбрасывается.
+    await touchTwoDrag(
+      page,
+      { x: 360, y: 300 },
+      { x: 460, y: 300 },
+      { x: 360, y: 362 },
+      { x: 460, y: 362 },
+      { steps: 8, hold: 14 },
+    );
+    const lowBase = await readStateAfterSave(page, 320);
+    check(
+      Math.abs(lowBase.zoom - 1) < 0.003 && lowBase.panY > 0.8,
+      '24.5: подготовлен сдвинутый кадр при zoom = 1 (panY ≈ 1)',
+      { panY: lowBase.panY, zoom: lowBase.zoom },
+    );
+    await touchPinch(
+      page,
+      { x: 300, y: 426 },
+      { x: 520, y: 426 },
+      { x: 402, y: 426 },
+      { x: 418, y: 426 },
+      { steps: 8, hold: 12 },
+    );
+    const shrunk = await readStateAfterSave(page, 340);
+    check(
+      Math.abs(shrunk.zoom - 0.55) < 0.002 &&
+        Math.abs(shrunk.panX - lowBase.panX) < 0.04 &&
+        Math.abs(shrunk.panY - lowBase.panY) < 0.04 &&
+        shrunk.yaw === s0.yaw,
+      '24.5: сведение пальцев до 0.55 при сдвинутом кадре уменьшает масштаб, сохраняя pan',
+      { zoom: shrunk.zoom, panX: shrunk.panX, panY: shrunk.panY, before: lowBase.panY },
+    );
+    // При уменьшенном масштабе два пальца по-прежнему двигают кадр (шаг в мировых единицах).
+    const lowPx = 62 * shrunk.zoom;
+    await touchTwoDrag(
+      page,
+      { x: 340, y: 300 },
+      { x: 440, y: 300 },
+      { x: 400, y: 300 },
+      { x: 500, y: 300 },
+      { steps: 8, hold: 14 },
+    );
+    const lowDragged = await readStateAfterSave(page, 360);
+    check(
+      Math.abs(lowDragged.zoom - 0.55) < 0.002 &&
+        lowDragged.panX > shrunk.panX + 40 / lowPx - 0.15 &&
+        Math.abs(lowDragged.panY - shrunk.panY) < 0.05,
+      '24.5: при zoom = 0.55 два пальца тоже свободно перемещают кадр (panX растёт на ≈60 px / pxPerUnit)',
+      { panX: lowDragged.panX, before: shrunk.panX, zoom: lowDragged.zoom },
+    );
+    await page.locator('#undo').tap();
+    await readStateAfterSave(page, 300);
+    // «Сброс масштаба» при zoom = 0.55: масштаб → 1, сдвиг сохраняется.
+    await compositionOpen(page, { tap: true });
+    await compositionTab(page, 'composition', { tap: true });
+    const lowButtons = await cam24Buttons(page);
+    check(
+      lowButtons.center.disabled === false && lowButtons.zoomReset.disabled === false,
+      '24.5: при zoom = 0.55 и pan ≠ 0 обе кнопки кадрирования активны',
+      { center: lowButtons.center.disabled, zoomReset: lowButtons.zoomReset.disabled },
+    );
+    await page.locator('#composition-zoom-reset').tap();
+    const resetLow = await readStateAfterSave(page, 340);
+    check(
+      resetLow.zoom === 1 &&
+        Math.abs(resetLow.panX - shrunk.panX) < 0.004 &&
+        Math.abs(resetLow.panY - shrunk.panY) < 0.004,
+      '24.5: «Сброс масштаба» из 0.55 возвращает zoom = 1, сохраняя сдвиг кадра',
+      { zoom: resetLow.zoom, panX: resetLow.panX, panY: resetLow.panY },
+    );
+    await page.keyboard.press('Control+z');
+    const undoReset = await readStateAfterSave(page, 320);
+    check(
+      Math.abs(undoReset.zoom - 0.55) < 0.002 &&
+        Math.abs(undoReset.panX - shrunk.panX) < 0.004 &&
+        Math.abs(undoReset.panY - shrunk.panY) < 0.004,
+      '24.5: отмена «Сброса масштаба» возвращает zoom = 0.55 с тем же кадром',
+      { zoom: undoReset.zoom },
+    );
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 24.6 Матрица разрешений: все 9 размеров в обеих ориентациях и       */
+  /* увеличенный текст 200%: кнопки, цель 44 px, отсутствие переполнения, */
+  /* панорамирование при zoom = 1 и возврат «По центру»                   */
+  /* ------------------------------------------------------------------ */
+  const baseSizes24 = [
+    [320, 568],
+    [390, 844],
+    [430, 932],
+    [844, 390],
+    [768, 1024],
+    [820, 1180],
+    [1024, 1366],
+    [1440, 900],
+    [1920, 1080],
+  ];
+  const views24 = [];
+  const seen24 = new Set();
+  const addView24 = (width, height, text = false) => {
+    const key = `${width}x${height}${text ? '-text200' : ''}`;
+    if (seen24.has(key)) return;
+    seen24.add(key);
+    views24.push({ key, width, height, text });
+  };
+  for (const [width, height] of baseSizes24) {
+    addView24(width, height, false);
+    addView24(height, width, false);
+  }
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+    [390, 844],
+    [844, 390],
+    [430, 932],
+    [932, 430],
+    [768, 1024],
+    [1024, 768],
+    [820, 1180],
+    [1180, 820],
+  ]) {
+    addView24(width, height, true);
+  }
+  const shot24Keys = new Set([
+    '320x568',
+    '390x844',
+    '844x390',
+    '820x1180',
+    '1440x900',
+    '1920x1080',
+    '390x844-text200',
+    '320x568-text200',
+    '568x320-text200',
+  ]);
+  const matrix24 = [];
+  for (const view of views24) {
+    const label = `${view.key}${view.text ? ' (текст 200%)' : ''}`;
+    const desktop = !view.text && view.width >= 900 && view.height >= 600;
+    await withSession({ viewport: { width: view.width, height: view.height }, desktop }, async ({ page }) => {
+      if (view.text) await applyLargeText(page);
+      const top24 = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('#top-controls button'))
+          .filter((b) => b.offsetParent !== null)
+          .map((b) => b.id),
+      );
+      check(
+        top24.length === 6 && !top24.includes('composition-center') && !top24.includes('composition-zoom-reset'),
+        `${label}: главный экран — те же 6 кнопок, кнопки кадрирования только в панели «Анализ»`,
+        { top24 },
+      );
+      await compositionOpen(page, { tap: !desktop });
+      await compositionTab(page, 'composition', { tap: !desktop });
+      await page.locator('#composition-center').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(140);
+      const btns = await cam24Buttons(page);
+      const panel = await page.evaluate(() => {
+        const el = document.getElementById('analysis-panel');
+        const r = el.getBoundingClientRect();
+        return {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+          scrollW: el.scrollWidth,
+          clientW: el.clientWidth,
+          overflowX: el.scrollWidth > el.clientWidth + 1,
+        };
+      });
+      const vw = view.width;
+      const vh = view.height;
+      const insideViewport = (r) => r.left >= -0.5 && r.top >= -0.5 && r.right <= vw + 0.5 && r.bottom <= vh + 0.5;
+      const insidePanelX = (r) => r.left >= panel.left - 0.5 && r.right <= panel.right + 0.5;
+      check(
+        btns.center.text === 'По центру' &&
+          btns.zoomReset.text === 'Сброс масштаба' &&
+          btns.center.rect.width >= 44 &&
+          btns.center.rect.height >= 44 &&
+          btns.zoomReset.rect.width >= 44 &&
+          btns.zoomReset.rect.height >= 44 &&
+          insideViewport(btns.center.rect) &&
+          insideViewport(btns.zoomReset.rect) &&
+          insidePanelX(btns.center.rect) &&
+          insidePanelX(btns.zoomReset.rect),
+        `${label}: «По центру» и «Сброс масштаба» видны, цели ≥44×44 CSS px, не выходят за панель и экран`,
+        { center: btns.center.rect, zoomReset: btns.zoomReset.rect, panel, viewport: { w: vw, h: vh } },
+      );
+      check(
+        panel.overflowX === false,
+        `${label}: содержимое вкладки «Композиция» не создаёт горизонтальной прокрутки панели`,
+        { scrollW: panel.scrollW, clientW: panel.clientW },
+      );
+      const expectTouch = !desktop;
+      check(
+        expectTouch
+          ? /Два пальца/.test(btns.hintText) && /масштаб/.test(btns.hintText)
+          : /правая кнопка мыши/.test(btns.hintText) && /Пробел \+ левая кнопка/.test(btns.hintText) && /Колесо/.test(btns.hintText),
+        `${label}: подсказка управления соответствует типу устройства (${expectTouch ? 'касания' : 'мышь'})`,
+        { hint: btns.hintText, desktop },
+      );
+      check(
+        btns.center.disabled === true &&
+          btns.zoomReset.disabled === true &&
+          btns.center.ariaDisabled === 'true' &&
+          btns.zoomReset.ariaDisabled === 'true',
+        `${label}: в исходном кадре обе кнопки неактивны (aria-disabled="true")`,
+        { center: btns.center.disabled, zoomReset: btns.zoomReset.disabled },
+      );
+
+      // Панорамирование при zoom = 1 правой кнопкой мыши и возврат «По центру».
+      const openDom = await compositionDom(page);
+      const free = openDom.expectedFree;
+      const px = Math.round(free.left + free.width / 2);
+      const py = Math.round(free.top + free.height / 2);
+      await page.mouse.move(px, py);
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.move(px - 36, py - 18, { steps: 5 });
+      await page.mouse.up({ button: 'right' });
+      // Под нагрузкой SwiftShader сохранение (таймер 140 мс) может задержаться,
+      // поэтому ждём фактическую запись сдвинутого кадра, а не фиксированную паузу.
+      await page
+        .waitForFunction(
+          (key) => {
+            const raw = localStorage.getItem(key);
+            if (!raw) return false;
+            try {
+              const saved = JSON.parse(raw);
+              return saved.panX < -0.05 || saved.panY < -0.05;
+            } catch {
+              return false;
+            }
+          },
+          KEY,
+          { timeout: 5000, polling: 60 },
+        )
+        .catch(() => {});
+      const panned = await readState(page);
+      const afterPanBtns = await cam24Buttons(page);
+      check(
+        panned !== null &&
+          panned.zoom === 1 &&
+          panned.panX < -0.05 &&
+          panned.yaw === DEFAULT_STATE.yaw &&
+          panned.pitch === DEFAULT_STATE.pitch &&
+          afterPanBtns.center.disabled === false &&
+          afterPanBtns.zoomReset.disabled === true,
+        `${label}: ПКМ перемещает кадр при zoom = 1; «По центру» сразу активна, «Сброс масштаба» остаётся неактивной`,
+        { panX: panned?.panX, panY: panned?.panY, zoom: panned?.zoom, center: afterPanBtns.center.disabled },
+      );
+      await page.locator('#composition-center').scrollIntoViewIfNeeded();
+      if (desktop) await page.locator('#composition-center').click();
+      else await page.locator('#composition-center').tap();
+      await page
+        .waitForFunction(
+          (key) => {
+            const raw = localStorage.getItem(key);
+            if (!raw) return false;
+            try {
+              const saved = JSON.parse(raw);
+              return Math.abs(saved.panX) < 1e-9 && Math.abs(saved.panY) < 1e-9;
+            } catch {
+              return false;
+            }
+          },
+          KEY,
+          { timeout: 5000, polling: 60 },
+        )
+        .catch(() => {});
+      await page.waitForTimeout(140);
+      const centered = await readState(page);
+      const afterCenterBtns = await cam24Buttons(page);
+      check(
+        centered !== null &&
+          centered.panX === 0 &&
+          centered.panY === 0 &&
+          centered.zoom === 1 &&
+          centered.yaw === DEFAULT_STATE.yaw &&
+          afterCenterBtns.center.disabled === true,
+        `${label}: «По центру» возвращает кадр в центр, сохраняя zoom = 1 и ракурс; кнопка снова неактивна`,
+        { panX: centered?.panX, panY: centered?.panY, zoom: centered?.zoom, center: afterCenterBtns.center.disabled },
+      );
+      if (shot24Keys.has(view.key)) {
+        await fullShot(page, `stage24-view-${view.key}.png`);
+      }
+      matrix24.push({
+        key: view.key,
+        text: view.text,
+        desktop,
+        center: [Math.round(btns.center.rect.width), Math.round(btns.center.rect.height)],
+        zoomReset: [Math.round(btns.zoomReset.rect.width), Math.round(btns.zoomReset.rect.height)],
+        panelOverflowX: panel.overflowX,
+        panX: round(panned?.panX ?? 0, 3),
+      });
+    });
+  }
+  record(section, 'matrix', matrix24);
+  check(
+    matrix24.length === views24.length && matrix24.length === 26,
+    '24.6: матрица разрешений пройдена полностью (9 размеров × 2 ориентации = 16 уникальных раскладок + 10 видов с текстом 200% = 26)',
+    { count: matrix24.length, views: views24.map((v) => v.key) },
+  );
+
+  /* --- Итог раздела --- */
+  const artifacts = fs
+    .readdirSync(OUT)
+    .filter((file) => file.startsWith('stage24-') && file.endsWith('.png'))
+    .sort();
+  record(section, 'artifacts', artifacts);
+  check(
+    artifacts.includes('stage24-desktop-composition.png') &&
+      artifacts.includes('stage24-overlay-sighting.png') &&
+      artifacts.includes('stage24-overlay-picker-pinch.png') &&
+      artifacts.includes('stage24-mirror-pan.png') &&
+      artifacts.includes('stage24-export-pan-screen.png') &&
+      artifacts.includes('stage24-export-pan-far.png') &&
+      artifacts.includes('stage24-view-390x844.png'),
+    '24: артефакты stage24-*.png созданы (панель, визир, пипетка, зеркало, экспорт, матрица)',
+    { count: artifacts.length, artifacts },
+  );
+  log(section, `готово: проверок матрицы ${matrix24.length}, снимков stage24-*.png — ${artifacts.length}`);
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   log('START', `LAN URL: ${BASE_URL}; Edge: ${EDGE}`);
@@ -16384,6 +18829,7 @@ async function main() {
     ['21. Загрузка модели: «Для рисования» и «В Фото» ждут (ишак 3)', sectionModelLoadingGate],
     ['22. Режим «Анализ»: 7 отображений, граница, прищур, зеркало (этап 22)', sectionAnalysis],
     ['23. Композиция и визирование (этап 23)', sectionComposition],
+    ['24. Свободное кадрирование и управление камерой (этап 24)', sectionCameraFraming],
   ];
   // Для отладки можно прогнать только часть разделов: E2E_ONLY="7,8" (метрики тогда неполные).
   const only = (process.env.E2E_ONLY || '')

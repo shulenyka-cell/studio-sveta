@@ -23,6 +23,7 @@ import {
   type Rect,
 } from '../src/composition';
 import { SceneHistory, sceneValues, sceneValuesEqual, withSceneValues } from '../src/history';
+import { viewControlsDisabled } from '../src/compositionPanel';
 import { EXPORT_BACKGROUND, PHOTO_RATIOS, SILHOUETTE_BACKGROUND_COLOR, composeExportCanvas } from '../src/photoExport';
 import {
   DESKTOP_QUALITY,
@@ -878,5 +879,76 @@ describe('D-08: профиль мишеней анализа и пиксельн
     expect(odd.height).toBeGreaterThanOrEqual(1);
     expect(odd.width * odd.height).toBeLessThanOrEqual(1_000_000);
     expect(fitAnalysisTargetSize(0, 0)).toEqual({ width: 1, height: 1 });
+  });
+});
+
+describe('кнопки кадрирования «По центру» и «Сброс масштаба»', () => {
+  const viewState = (panX: number, panY: number, zoom: number): SceneState => ({
+    ...createDefaultState(),
+    panX,
+    panY,
+    zoom,
+  });
+
+  it('в исходном кадре обе кнопки неактивны', () => {
+    expect(viewControlsDisabled(viewState(0, 0, 1))).toEqual({
+      centerDisabled: true,
+      zoomResetDisabled: true,
+    });
+  });
+
+  it('«По центру» активна при любом ненулевом сдвиге и любом масштабе', () => {
+    for (const zoom of [0.55, 1, 1.4, 1.9]) {
+      expect(viewControlsDisabled(viewState(0.01, 0, zoom))).toEqual({
+        centerDisabled: false,
+        zoomResetDisabled: zoom === 1,
+      });
+      expect(viewControlsDisabled(viewState(0, -0.01, zoom))).toEqual({
+        centerDisabled: false,
+        zoomResetDisabled: zoom === 1,
+      });
+      expect(viewControlsDisabled(viewState(-2, 3, zoom)).centerDisabled).toBe(false);
+    }
+  });
+
+  it('«Сброс масштаба» активна при приближении и уменьшении, даже если кадр в центре', () => {
+    expect(viewControlsDisabled(viewState(0, 0, 0.55))).toEqual({
+      centerDisabled: true,
+      zoomResetDisabled: false,
+    });
+    expect(viewControlsDisabled(viewState(0, 0, 1.9))).toEqual({
+      centerDisabled: true,
+      zoomResetDisabled: false,
+    });
+    expect(viewControlsDisabled(viewState(-1.5, 2.25, 1.9))).toEqual({
+      centerDisabled: false,
+      zoomResetDisabled: false,
+    });
+  });
+
+  it('предикат не зависит от ракурса, света и настроек композиции', () => {
+    const base = viewState(1.25, -0.5, 1.6);
+    const changed: SceneState = {
+      ...base,
+      yaw: 123,
+      pitch: 18,
+      azimuth: 42,
+      elevation: 60,
+      hasRotated: true,
+      analysis: { ...base.analysis, mirrored: true, mode: 'tones5' },
+      composition: { ...base.composition, guide: 'thirds', frame: '4:5', silhouette: true },
+    };
+    expect(viewControlsDisabled(changed)).toEqual(viewControlsDisabled(base));
+  });
+
+  it('после «По центру» гаснет только эта кнопка, после «Сброса масштаба» — только та', () => {
+    const before = viewState(-2.25, 1.5, 1.9);
+    expect(viewControlsDisabled(before)).toEqual({ centerDisabled: false, zoomResetDisabled: false });
+    const centered = { ...before, panX: 0, panY: 0 };
+    expect(viewControlsDisabled(centered)).toEqual({ centerDisabled: true, zoomResetDisabled: false });
+    const reset = { ...before, zoom: 1 };
+    expect(viewControlsDisabled(reset)).toEqual({ centerDisabled: false, zoomResetDisabled: true });
+    const both = { ...before, panX: 0, panY: 0, zoom: 1 };
+    expect(viewControlsDisabled(both)).toEqual({ centerDisabled: true, zoomResetDisabled: true });
   });
 });

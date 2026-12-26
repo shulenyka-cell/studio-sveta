@@ -575,22 +575,25 @@ describe('верхний отступ кадра для крупного тек�
   });
 });
 
-describe('увеличенный кадр можно перемещать (исправление проверки на iPad)', () => {
+describe('свободное кадрирование: кадр можно перемещать при любом масштабе', () => {
   const IPAD = [820, 1180] as const;
 
-  it('при zoom ≤ 1 сдвиг всегда нулевой, а при приближении ограничен', () => {
-    for (const zoom of [LIMITS.zoomMin, 0.8, 1]) {
-      expect(clampViewPan(...IPAD, zoom, 2, -3)).toEqual({ x: 0, y: 0 });
+  it('clampViewPan ограничивает сдвиг ±panMax одинаково при любом масштабе и не зависит от размера окна', () => {
+    for (const zoom of [LIMITS.zoomMin, 0.8, 1, 1.2, LIMITS.zoomMax]) {
+      // Сдвиг достижим при любом масштабе, включая исходный и уменьшенный.
+      expect(clampViewPan(...IPAD, zoom, 2, -3)).toEqual({ x: 2, y: -3 });
+      // Граница одна для всех масштабов — ±panMax.
+      expect(clampViewPan(...IPAD, zoom, 99, -99)).toEqual({ x: LIMITS.panMax, y: -LIMITS.panMax });
+      expect(clampViewPan(320, 568, zoom, -99, 99)).toEqual({ x: -LIMITS.panMax, y: LIMITS.panMax });
     }
-    const atMax = clampViewPan(...IPAD, LIMITS.zoomMax, 99, -99);
-    expect(atMax.x).toBeGreaterThan(0);
-    expect(atMax.y).toBeLessThan(0);
-    expect(Math.abs(atMax.x)).toBeLessThan(LIMITS.panMax);
-    expect(Math.abs(atMax.y)).toBeLessThan(LIMITS.panMax);
-    // Глубже в масштабе — больше свободы перемещения.
-    const shallow = clampViewPan(...IPAD, 1.2, 99, 99);
-    expect(shallow.x).toBeLessThan(atMax.x);
-    expect(shallow.y).toBeLessThan(Math.abs(atMax.y));
+    // Мусорные значения не ломают сдвиг: нечисловое и бесконечность → 0.
+    expect(clampViewPan(...IPAD, 1, Number.NaN, Number.POSITIVE_INFINITY)).toEqual({ x: 0, y: 0 });
+    expect(clampViewPan(Number.NaN, Number.POSITIVE_INFINITY, 1, 99, -99)).toEqual({
+      x: LIMITS.panMax,
+      y: -LIMITS.panMax,
+    });
+    // Прежний зум-зависимый бюджет снят.
+    expect(FRAME).not.toHaveProperty('panRange');
   });
 
   it('computeFrame сдвигает камеру так, что центр головы уходит на pan × масштаб', () => {
@@ -602,20 +605,94 @@ describe('увеличенный кадр можно перемещать (ис�
     expect(origin.y).toBeCloseTo(frame.centerY + frame.panY * frame.pxPerUnit, 6);
     // Слишком большой сдвиг молча ограничивается, кадр не улетает.
     const clamped = computeFrame(...IPAD, 1.9, 0, 100, 100);
-    expect(clamped.panX).toBeLessThanOrEqual(LIMITS.panMax);
+    expect(clamped.panX).toBe(LIMITS.panMax);
+    expect(clamped.panY).toBe(LIMITS.panMax);
     expect(Number.isFinite(clamped.cameraX)).toBe(true);
+    // При zoom = 1 сдвиг тоже полноценный.
+    const unit = computeFrame(...IPAD, 1, 0, 1, -1);
+    expect(unit.panX).toBe(1);
+    expect(unit.panY).toBe(-1);
   });
 
-  it('panViewByPixels ведёт кадр за пальцем и не работает без приближения', () => {
-    const base = computeFrame(...IPAD, 1.9);
-    const moved = panViewByPixels(...IPAD, 1.9, 0, 0, 80, -60);
-    expect(moved.x * base.pxPerUnit).toBeCloseTo(80, 6);
-    expect(moved.y * base.pxPerUnit).toBeCloseTo(-60, 6);
-    expect(panViewByPixels(...IPAD, 1, 0, 0, 80, -60)).toEqual({ x: 0, y: 0 });
-    // Упор в границу: повторный сдвиг в ту же сторону не уводит кадр дальше.
-    const edge = panViewByPixels(...IPAD, 1.9, 0, 0, 100000, 100000);
-    const again = panViewByPixels(...IPAD, 1.9, edge.x, edge.y, 1000, 1000);
-    expect(again).toEqual(edge);
+  it('panViewByPixels ведёт кадр за пальцем при любом масштабе, включая zoom = 1 и 0.55', () => {
+    for (const zoom of [LIMITS.zoomMin, 1, LIMITS.zoomMax]) {
+      const base = computeFrame(...IPAD, zoom);
+      const moved = panViewByPixels(...IPAD, zoom, 0, 0, 80, -60);
+      expect(moved.x * base.pxPerUnit).toBeCloseTo(80, 6);
+      expect(moved.y * base.pxPerUnit).toBeCloseTo(-60, 6);
+    }
+    // Упор в границу ±panMax: повторный сдвиг в ту же сторону не уводит кадр дальше.
+    for (const zoom of [LIMITS.zoomMin, 1, LIMITS.zoomMax]) {
+      const edge = panViewByPixels(...IPAD, zoom, 0, 0, 100000, 100000);
+      expect(edge).toEqual({ x: LIMITS.panMax, y: LIMITS.panMax });
+      const again = panViewByPixels(...IPAD, zoom, edge.x, edge.y, 1000, 1000);
+      expect(again).toEqual(edge);
+    }
+  });
+
+  it('при zoom = 1 голова Давида уводится в левую треть кадра без изменения ориентации', () => {
+    const base = computeFrame(...IPAD, 1, 0, 0, 0);
+    const origin = project(base, [0, 0, 0], 0, 0);
+    // Треть ширины кадра левее центра: 820 / 3 ≈ 273.3 px вместо 410 px.
+    const dxPx = IPAD[0] / 3 - base.centerX;
+    const shifted = panViewByPixels(...IPAD, 1, 0, 0, dxPx, 0);
+    const panned = computeFrame(...IPAD, 1, 0, shifted.x, shifted.y);
+    const movedOrigin = project(panned, [0, 0, 0], 0, 0);
+    expect(movedOrigin.x).toBeCloseTo(IPAD[0] / 3, 1);
+    expect(movedOrigin.y).toBeCloseTo(origin.y, 6);
+    expect(movedOrigin.x - origin.x).toBeCloseTo(dxPx, 6);
+    // Сдвиг — чистый перенос: масштаб тот же, ось +X модели по-прежнему смотрит вправо,
+    // а разность проекций точек на плоскости лица не меняется (ориентация не тронута).
+    expect(panned.pxPerUnit).toBe(base.pxPerUnit);
+    expect(panned.cameraZ).toBe(base.cameraZ);
+    expect(panned.cameraY).toBe(base.cameraY);
+    const rightBase = project(base, [1, 0, 0], 0, 0);
+    const rightPanned = project(panned, [1, 0, 0], 0, 0);
+    const upBase = project(base, [0, 1, 0], 0, 0);
+    const upPanned = project(panned, [0, 1, 0], 0, 0);
+    expect(rightPanned.x - rightBase.x).toBeCloseTo(dxPx, 6);
+    expect(rightPanned.y - rightBase.y).toBeCloseTo(0, 6);
+    expect(upPanned.x - upBase.x).toBeCloseTo(dxPx, 6);
+    expect(upPanned.y - upBase.y).toBeCloseTo(0, 6);
+    expect(rightPanned.x - upPanned.x).toBeCloseTo(rightBase.x - upBase.x, 6);
+    // И на уменьшенном масштабе тот же сдвиг тоже достижим (левый край).
+    const small = computeFrame(...IPAD, LIMITS.zoomMin, 0, -LIMITS.panMax, 0);
+    expect(small.panX).toBe(-LIMITS.panMax);
+    expect(project(small, [0, 0, 0], 0, 0).x).toBeLessThan(project(base, [0, 0, 0], 0, 0).x);
+  });
+
+  it('pinch на месте (два пальца вместе) двигает кадр при zoom = 1 и в пределах границ', () => {
+    const px = computeFrame(...IPAD, 1).pxPerUnit;
+    const moved = transformPinchView({
+      width: IPAD[0],
+      height: IPAD[1],
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      factor: 1,
+      fromX: 410,
+      fromY: 500,
+      toX: 470,
+      toY: 560,
+    });
+    expect(moved.zoom).toBe(1);
+    expect(moved.panX * px).toBeCloseTo(60, 6);
+    expect(moved.panY * px).toBeCloseTo(60, 6);
+    // Сдвиг за границу ограничивается ±panMax.
+    const edge = transformPinchView({
+      width: IPAD[0],
+      height: IPAD[1],
+      zoom: 1,
+      panX: 3.9,
+      panY: -3.9,
+      factor: 1,
+      fromX: 0,
+      fromY: 0,
+      toX: 100000,
+      toY: -100000,
+    });
+    expect(edge.panX).toBe(LIMITS.panMax);
+    expect(edge.panY).toBe(-LIMITS.panMax);
   });
 
   it('pinch удерживает точку между пальцами под ними при изменении масштаба', () => {
@@ -647,7 +724,7 @@ describe('увеличенный кадр можно перемещать (ис�
     expect(next.panX).toBeLessThan(0); // приближали справа от центра — кадр ушёл влево
   });
 
-  it('два пальца вместе двигают кадр, а возврат к zoom 1 центрирует его', () => {
+  it('уменьшение масштаба ниже 1 сохраняет накопленный сдвиг кадра', () => {
     const before = transformPinchView({
       width: IPAD[0],
       height: IPAD[1],
@@ -663,6 +740,7 @@ describe('увеличенный кадр можно перемещать (ис�
     const px = computeFrame(...IPAD, 1.9).pxPerUnit;
     expect(before.panX * px).toBeCloseTo(60, 6);
     expect(before.panY * px).toBeCloseTo(60, 6);
+    // Возврат к zoom = 1 вокруг центра кадра (410, 426) не сбрасывает сдвиг.
     const back = transformPinchView({
       width: IPAD[0],
       height: IPAD[1],
@@ -676,8 +754,24 @@ describe('увеличенный кадр можно перемещать (ис�
       toY: 426,
     });
     expect(back.zoom).toBeCloseTo(1, 9);
-    expect(back.panX).toBe(0);
-    expect(back.panY).toBe(0);
+    expect(back.panX).toBeCloseTo(before.panX, 9);
+    expect(back.panY).toBeCloseTo(before.panY, 9);
+    // Дальше вниз до 0.55 — сдвиг тоже сохраняется (в мировых единицах).
+    const smaller = transformPinchView({
+      width: IPAD[0],
+      height: IPAD[1],
+      zoom: back.zoom,
+      panX: back.panX,
+      panY: back.panY,
+      factor: LIMITS.zoomMin / back.zoom,
+      fromX: 410,
+      fromY: 426,
+      toX: 410,
+      toY: 426,
+    });
+    expect(smaller.zoom).toBeCloseTo(LIMITS.zoomMin, 9);
+    expect(smaller.panX).toBeCloseTo(before.panX, 9);
+    expect(smaller.panY).toBeCloseTo(before.panY, 9);
   });
 
   it('мусорные аргументы pinch не ломают кадр', () => {

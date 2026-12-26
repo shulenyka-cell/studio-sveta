@@ -19,7 +19,7 @@
       <canvas
         id="scene"
         class="scene"
-        aria-label="Объёмная гипсовая плоскостная обрубовка: голова с крупными гранями лба, бровных дуг, скул, носа, губ и подбородка, с шеей и основанием. Одним пальцем поверните, двумя пальцами измените масштаб; двигайте ими вместе, чтобы переместить увеличенный кадр. Колесо мыши тоже меняет масштаб, правая кнопка мыши перемещает кадр."
+        aria-label="Объёмная гипсовая плоскостная обрубовка: голова с крупными гранями лба, бровных дуг, скул, носа, губ и подбородка, с шеей и основанием. Одним пальцем поверните модель, двумя пальцами переместите кадр, сведением и разведением пальцев измените масштаб. На компьютере: правая кнопка мыши или пробел с левой кнопкой перемещают кадр, колесо мыши меняет масштаб."
       ></canvas>
 
       <!-- Режим «Для рисования»: прозрачный слой перехватывает касания и колесо,
@@ -1117,6 +1117,12 @@
                 </svg>
                 <span>Визир</span>
               </button>
+              <button id="composition-snap" class="analysis-action composition-snap" type="button" aria-pressed="false" aria-label="Привязка визира к углам 45°" title="Привязка визира к углам 45°: Shift — временно, удержание пальца — до отпускания">
+                <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M6 4h4v7a2 2 0 0 0 4 0V4h4v7a6 6 0 0 1-12 0V4Z" />
+                  <path d="M6 7.5h4M14 7.5h4" />
+                </svg>
+              </button>
               <button id="composition-picker" class="analysis-action composition-tool" type="button" aria-pressed="false">
                 <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                   <path d="M15.5 4.5l4 4M6.5 9.5l8 8M14 3l7 7-8.2 8.2-2 4.3-1.8-1.8-4.5 1 1-4.5-1.8-1.8 4.3-2L14 3Z" />
@@ -1155,6 +1161,34 @@
           </div>
 
           <div class="composition-actions">
+            <button
+              id="composition-center"
+              class="analysis-action composition-camera-action"
+              type="button"
+              aria-label="По центру — вернуть кадр в центр, сохранив ракурс, масштаб и освещение"
+              disabled
+              aria-disabled="true"
+            >
+              <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <circle cx="12" cy="12" r="3.2" />
+                <path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4" />
+              </svg>
+              <span>По центру</span>
+            </button>
+            <button
+              id="composition-zoom-reset"
+              class="analysis-action composition-camera-action"
+              type="button"
+              aria-label="Сброс масштаба — вернуть масштаб 100%, сохранив положение кадра"
+              disabled
+              aria-disabled="true"
+            >
+              <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M9 4.5V9H4.5M15 4.5V9h4.5M19.5 15H15v4.5M4.5 15H9v4.5" />
+                <circle cx="12" cy="12" r="2.2" />
+              </svg>
+              <span>Сброс масштаба</span>
+            </button>
             <button id="composition-reset" class="analysis-action composition-reset" type="button">
               <svg class="analysis-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path d="M4.5 5.5v5h5" />
@@ -1163,6 +1197,9 @@
               <span>Сбросить композицию</span>
             </button>
           </div>
+          <p id="composition-controls-hint" class="composition-controls-hint">
+            Два пальца: сдвиг кадра; сведение и разведение — масштаб.
+          </p>
             </div>
           </div>
         </div>

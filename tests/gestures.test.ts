@@ -4,6 +4,7 @@ import {
   DRAG_YAW_DEG_PER_PX,
   GestureTracker,
   WHEEL_ZOOM_SPEED,
+  pointerIntent,
   wheelZoomFactor,
   type GestureEffect,
 } from '../src/gestures';
@@ -277,5 +278,51 @@ describe('колесо мыши на компьютере', () => {
     expect(state.zoom).toBeGreaterThan(1);
     expect(state.yaw).toBe(26);
     expect(state.pitch).toBe(-3);
+  });
+});
+
+describe('намерение указателя: вращение, перемещение кадра и Пробел + ЛКМ', () => {
+  it('мышь: ЛКМ вращает, ПКМ и СКМ перемещают кадр при любом модификаторе', () => {
+    expect(pointerIntent('mouse', 0, false)).toBe('rotate');
+    expect(pointerIntent('mouse', 0, true)).toBe('pan');
+    expect(pointerIntent('mouse', 1, false)).toBe('pan');
+    expect(pointerIntent('mouse', 1, true)).toBe('pan');
+    expect(pointerIntent('mouse', 2, false)).toBe('pan');
+    expect(pointerIntent('mouse', 2, true)).toBe('pan');
+    // Боковые кнопки мыши камеру не трогают.
+    expect(pointerIntent('mouse', 3, false)).toBeNull();
+    expect(pointerIntent('mouse', 4, true)).toBeNull();
+  });
+
+  it('касание, перо и стилус всегда начинают с вращения: Пробел на них не влияет', () => {
+    expect(pointerIntent('touch', 0, false)).toBe('rotate');
+    expect(pointerIntent('touch', 0, true)).toBe('rotate');
+    expect(pointerIntent('pen', 0, true)).toBe('rotate');
+    expect(pointerIntent('pen', 5, true)).toBe('rotate');
+  });
+
+  it('намерение фиксируется при нажатии: отпущенный посреди жеста Пробел не превращает pan в rotate', () => {
+    let modifierActive = true;
+    const intent = pointerIntent('mouse', 0, modifierActive);
+    expect(intent).toBe('pan');
+    const tracker = new GestureTracker();
+    tracker.down(1, 100, 100, intent!);
+    modifierActive = false;
+    expect(collect(tracker, 1, 80, 110)).toEqual([{ type: 'pan', dx: -20, dy: 10 }]);
+    // Следующее нажатие без модификатора снова вращает.
+    const nextIntent = pointerIntent('mouse', 0, modifierActive);
+    expect(nextIntent).toBe('rotate');
+    tracker.up(1);
+    tracker.down(2, 100, 100, nextIntent!);
+    expect(collect(tracker, 2, 110, 100)).toEqual([{ type: 'rotate', dx: 10, dy: 0 }]);
+  });
+
+  it('Пробел + ЛКМ на мыши эквивалентен перемещению: жест не меняет масштаб и не вращает модель', () => {
+    const tracker = new GestureTracker();
+    tracker.down(7, 200, 200, pointerIntent('mouse', 0, true)!);
+    expect(tracker.activeMode).toBe('pan');
+    expect(collect(tracker, 7, 140, 260)).toEqual([{ type: 'pan', dx: -60, dy: 60 }]);
+    tracker.up(7);
+    expect(tracker.activeMode).toBe('idle');
   });
 });

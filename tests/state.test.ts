@@ -36,7 +36,9 @@ import {
   withRemovedThirdLight,
   withRotation,
   withSubject,
+  withViewCentered,
   withZoomFactor,
+  withZoomReset,
   withAnalysisMode,
   withAnalysisThreshold,
   withAnalysisSquint,
@@ -292,10 +294,15 @@ describe('validateState: границы и типы', () => {
     expect(validateState({ ...createDefaultState(), ...patch })).toBeNull();
   });
 
-  it('при zoom ≤ 1 сохранённый сдвиг кадра обнуляется', () => {
-    const state = validateState(validState({ zoom: 0.8, panX: 0.5, panY: 0.4 }));
-    expect(state?.panX).toBe(0);
-    expect(state?.panY).toBe(0);
+  it('сдвиг кадра при zoom ≤ 1 сохраняется: кадрирование не зависит от масштаба', () => {
+    for (const zoom of [LIMITS.zoomMin, 0.8, 1]) {
+      const state = validateState(validState({ zoom, panX: 0.5, panY: -2.25 }));
+      expect(state?.panX).toBe(0.5);
+      expect(state?.panY).toBe(-2.25);
+    }
+    // Границы сдвига по-прежнему проверяются строго.
+    expect(validateState(validState({ zoom: 1, panX: LIMITS.panMax + 0.01 }))).toBeNull();
+    expect(validateState(validState({ zoom: 0.8, panY: -LIMITS.panMax - 0.01 }))).toBeNull();
   });
 });
 
@@ -876,16 +883,64 @@ describe('масштаб: границы и pinch', () => {
     expect(state.zoom).toBe(LIMITS.zoomMin);
   });
 
-  it('при возврате к zoom ≤ 1 сдвиг увеличенного кадра сбрасывается', () => {
+  it('сдвиг кадра сохраняется при любом изменении масштаба, включая возврат к zoom ≤ 1', () => {
     let state = validState({ zoom: 1.9, panX: 1.2, panY: -0.8 });
     state = withZoomFactor(state, 1 / 1.9);
     expect(state.zoom).toBeCloseTo(1, 9);
-    expect(state.panX).toBe(0);
-    expect(state.panY).toBe(0);
+    expect(state.panX).toBe(1.2);
+    expect(state.panY).toBe(-0.8);
     const shallow = withZoomFactor(validState({ zoom: 1.4, panX: 0.5, panY: 0.4 }), 0.9);
     expect(shallow.zoom).toBeCloseTo(1.26, 9);
     expect(shallow.panX).toBe(0.5);
     expect(shallow.panY).toBe(0.4);
+    const far = withZoomFactor(validState({ zoom: 1, panX: 3, panY: -2 }), 0.1);
+    expect(far.zoom).toBe(LIMITS.zoomMin);
+    expect(far.panX).toBe(3);
+    expect(far.panY).toBe(-2);
+    // Масштаб и сдвиг не трогают ракурс и свет.
+    expect(far.yaw).toBe(state.yaw);
+    expect(far.azimuth).toBe(state.azimuth);
+    expect(far.primaryLight).toEqual(state.primaryLight);
+  });
+
+  it('«По центру» обнуляет только сдвиг кадра, «Сброс масштаба» меняет только масштаб', () => {
+    const base = validState({ zoom: 1.6, panX: 1.2, panY: -0.8, yaw: 41, pitch: 7, azimuth: 120, elevation: 55 });
+    const centered = withViewCentered(base);
+    expect(centered).not.toBe(base);
+    expect(centered.panX).toBe(0);
+    expect(centered.panY).toBe(0);
+    expect(centered.zoom).toBe(1.6);
+    expect(centered.yaw).toBe(41);
+    expect(centered.pitch).toBe(7);
+    expect(centered.azimuth).toBe(120);
+    expect(centered.elevation).toBe(55);
+    expect(centered.primaryLight).toEqual(base.primaryLight);
+    expect(centered.composition).toEqual(base.composition);
+    // Исходный объект не мутирует.
+    expect(base.panX).toBe(1.2);
+    expect(base.panY).toBe(-0.8);
+    // Уже центрированный кадр — no-op (тот же объект, шага истории не будет).
+    expect(withViewCentered(centered)).toBe(centered);
+    const defaultState = createDefaultState();
+    expect(withViewCentered(defaultState)).toBe(defaultState);
+
+    const reset = withZoomReset(base);
+    expect(reset).not.toBe(base);
+    expect(reset.zoom).toBe(1);
+    expect(reset.panX).toBe(1.2);
+    expect(reset.panY).toBe(-0.8);
+    expect(reset.yaw).toBe(41);
+    expect(reset.pitch).toBe(7);
+    expect(reset.azimuth).toBe(120);
+    expect(reset.elevation).toBe(55);
+    expect(reset.primaryLight).toEqual(base.primaryLight);
+    expect(base.zoom).toBe(1.6);
+    // Уже единичный масштаб — no-op.
+    const atOne = withZoomReset(reset);
+    expect(atOne).toBe(reset);
+    expect(withZoomReset(defaultState)).toBe(defaultState);
+    // Сброс масштаба не зависит от того, сдвинут ли кадр.
+    expect(withZoomReset(validState({ zoom: 0.55, panX: 0, panY: 0 })).zoom).toBe(1);
   });
 });
 

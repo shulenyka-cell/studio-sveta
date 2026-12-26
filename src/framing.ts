@@ -50,8 +50,6 @@ export const FRAME = {
    */
   phoneShortPanelShare: 0.38,
   sidePhonePanelWidth: 300,
-  /** Доля свободной области, на которую можно сдвинуть кадр при максимальном приближении. */
-  panRange: 0.5,
 } as const;
 
 /**
@@ -175,31 +173,27 @@ function freeViewMetrics(width: number, height: number, reserveTop = 0) {
 }
 
 /**
- * Допустимый сдвиг увеличенного кадра. При zoom ≤ 1 кадр всегда центрирован;
- * при приближении можно отвести взгляд в сторону тем сильнее, чем крупнее
- * изображение. Возвращает мировые единицы (не пиксели), чтобы сдвиг пережил
- * поворот экрана и изменение раскладки.
+ * Допустимый сдвиг кадра. Свободное кадрирование доступно при любом масштабе:
+ * художник перемещает модель относительно рамки и композиционных направляющих,
+ * не меняя ракурс и свет. Сдвиг хранится в мировых единицах (не в пикселях),
+ * чтобы пережить поворот экрана и изменение раскладки; граница одна для всех
+ * масштабов — ±LIMITS.panMax. Размеры окна, масштаб и reserveTop намеренно не
+ * участвуют в ограничении: при уменьшении кадра сдвиг не сбрасывается.
  */
 export function clampViewPan(
-  width: number,
-  height: number,
-  zoom: number,
+  _width: number,
+  _height: number,
+  _zoom: number,
   panX: number,
   panY: number,
-  reserveTop = 0,
+  _reserveTop = 0,
 ): ViewPan {
-  const m = freeViewMetrics(width, height, reserveTop);
-  const z = Number.isFinite(zoom) ? clamp(zoom, LIMITS.zoomMin, LIMITS.zoomMax) : 1;
-  if (z <= 1) return { x: 0, y: 0 };
-  const pxPerUnit = m.baseScale * z;
-  if (!(pxPerUnit > 0)) return { x: 0, y: 0 };
-  const maxPxX = (z - 1) * (m.usableWidth / 2) * FRAME.panRange;
-  const maxPxY = (z - 1) * (m.usableHeight / 2) * FRAME.panRange;
   const rawX = Number.isFinite(panX) ? panX : 0;
   const rawY = Number.isFinite(panY) ? panY : 0;
-  const maxX = Math.min(LIMITS.panMax, maxPxX / pxPerUnit);
-  const maxY = Math.min(LIMITS.panMax, maxPxY / pxPerUnit);
-  return { x: clamp(rawX, -maxX, maxX), y: clamp(rawY, -maxY, maxY) };
+  return {
+    x: clamp(rawX, -LIMITS.panMax, LIMITS.panMax),
+    y: clamp(rawY, -LIMITS.panMax, LIMITS.panMax),
+  };
 }
 
 /** Сдвигает кадр за пальцем/мышью на dx,dy CSS-пикселей и ограничивает его. */
@@ -215,7 +209,6 @@ export function panViewByPixels(
 ): ViewPan {
   const m = freeViewMetrics(width, height, reserveTop);
   const z = Number.isFinite(zoom) ? clamp(zoom, LIMITS.zoomMin, LIMITS.zoomMax) : 1;
-  if (z <= 1) return { x: 0, y: 0 };
   const pxPerUnit = m.baseScale * z;
   if (!(pxPerUnit > 0)) return { x: 0, y: 0 };
   const current = clampViewPan(width, height, z, panX, panY, reserveTop);
@@ -250,8 +243,9 @@ export interface PinchViewInput {
 /**
  * Двухпальцевый жест: точка между пальцами остаётся под пальцами, а расстояние
  * между ними задаёт новый масштаб. Если пальцы только сдвинулись вместе
- * (factor = 1), это чистое перемещение увеличенного кадра. Результат всегда
- * ограничен допустимыми границами; при zoom ≤ 1 сдвиг равен нулю.
+ * (factor = 1), это чистое перемещение кадра. Результат всегда ограничен
+ * допустимыми границами ±LIMITS.panMax; уменьшение масштаба не обнуляет
+ * накопленный сдвиг — кадр остаётся там, куда его поставил художник.
  */
 export function transformPinchView(input: PinchViewInput): { zoom: number; panX: number; panY: number } {
   const m = freeViewMetrics(input.width, input.height, input.reserveTop ?? 0);
@@ -259,7 +253,6 @@ export function transformPinchView(input: PinchViewInput): { zoom: number; panX:
   const factor = Number.isFinite(input.factor) && input.factor > 0 ? input.factor : 1;
   const z1 = clamp(z0 * factor, LIMITS.zoomMin, LIMITS.zoomMax);
   const current = clampViewPan(input.width, input.height, z0, input.panX, input.panY, input.reserveTop ?? 0);
-  if (z1 <= 1) return { zoom: z1, panX: 0, panY: 0 };
 
   const px0 = m.baseScale * z0;
   const px1 = m.baseScale * z1;
