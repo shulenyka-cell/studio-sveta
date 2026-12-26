@@ -562,7 +562,10 @@ input {
 
 .photo-format-variants {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Колонки не уже 4.4rem: при крупном тексте 200% подписи «Чистый»,
+     «С тоном», «Учебный» не переносятся и не вылезают за окно — сетка
+     сама переходит на две или одну колонку. */
+  grid-template-columns: repeat(auto-fit, minmax(4.4rem, 1fr));
   gap: 8px;
 }
 
@@ -581,6 +584,7 @@ input {
   font-weight: 650;
   line-height: 1.2;
   white-space: normal;
+  overflow-wrap: anywhere;
   text-align: center;
   cursor: pointer;
   touch-action: manipulation;
