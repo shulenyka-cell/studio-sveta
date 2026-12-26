@@ -42,7 +42,7 @@ import {
   TEXTURE_SIZE_LOW,
   type MaterialVariant,
 } from './environmentTextures';
-import { clampViewPan, computeFrame, computePhotoFrame } from './framing';
+import { computeFrame } from './framing';
 import { LAMP_MARKER_SIZE, lampMarkers, type LampMarkerKind } from './lampVisuals';
 import { LIGHT_RADIUS, degToRad, lightPosition } from './lightMath';
 import { resolveLampOptics } from './lightTypes';
@@ -73,8 +73,10 @@ import {
   DEFAULT_COMPOSITION,
   normalizeRgb,
   type CompositionSettings,
+  type Rect,
   type RgbColor,
 } from './composition';
+import type { PhotoTone } from './photoExport';
 
 /** Базовая высота головы в условных единицах сцены; от неё считается общий кадр. */
 export const MODEL_HEIGHT = 8;
@@ -1682,18 +1684,34 @@ export class StudioScene {
   }
 
   /**
-   * Готовит фотографию для «В Фото»: та же выбранная модель в той же позе,
-   * с тем же светом, масштабом zoom и положением увеличенного кадра, но
-   * камера подобрана под выбранные пропорции (модель по центру, целиком при
-   * zoom = 1). Рендер идёт в буфер размера width×height физических пикселей;
-   * готовый прозрачный кадр копируется в обычный 2D-холст, после чего
-   * основной холст и камера на экране тут же возвращаются как были и
-   * перерисовываются. Всё синхронно, поэтому художник не видит промежуточного
-   * кадра и меню «Поделиться» открывается в том же жесте.
+   * Готовит снимок «В Фото» ровно из той камеры, что смотрит на экран.
+   *
+   * Камера экрана клонируется (fov, aspect, позиция с учётом pan и zoom — из
+   * updateCamera), а setViewOffset(this.width, this.height, crop.x, crop.y,
+   * crop.width, crop.height) вырезает из её кадра прямоугольник crop в
+   * CSS-пикселях окна — тот же, что рамка композиции на экране. Отдельного
+   * центрирования модели и другой перспективы нет: каждый пиксель PNG — луч
+   * экранного кадра внутри crop. Рендер идёт в буфер width×height физических
+   * пикселей; после него экранный холст и камера возвращаются как были и
+   * перерисовываются в том же синхронном вызове, поэтому меню «Поделиться»
+   * открывается в жесте нажатия, а художник не видит промежуточного кадра.
+   *
+   * tone управляет только проходом анализа (композиция и силуэт — как на экране):
+   *  - 'auto' — как на экране: активен ли анализ сейчас;
+   *  - 'on'   — применить текущие настройки state.analysis; если художник
+   *             в «Оригинале» (анализ неактивен), пайплайн даёт тот же кадр,
+   *             что и 'off', — отдельного «включённого тона» без настроек
+   *             анализа не существует;
+   *  - 'off'  — оригинал: прямой проход без анализа.
    *
    * Ничего в состоянии сцены, истории или localStorage метод не меняет.
    */
-  renderPhoto(width: number, height: number): HTMLCanvasElement {
+  renderPhoto(
+    width: number,
+    height: number,
+    crop: Rect,
+    tone: PhotoTone = 'auto',
+  ): HTMLCanvasElement {
     // Пока грузится другая выбранная модель, activeSubject — ещё прежняя: снимок
     // по ней молча экспортировал бы не то, что выбрал художник. Ждём готовности.
     if (
@@ -1708,20 +1726,32 @@ export class StudioScene {
     }
     const w = Math.round(width);
     const h = Math.round(height);
-    const frame = computePhotoFrame(w, h, this.state.zoom);
-    // Сохраняем не только масштаб, но и положение увеличенного кадра: если
-    // художник приблизил и сдвинул кадр к макушке, снимок покажет то же место.
-    const pan = clampViewPan(
-      this.width,
-      this.height,
-      this.state.zoom,
-      this.state.panX,
-      this.state.panY,
-      this.topReserve,
-    );
-    const photoCamera = new THREE.PerspectiveCamera(frame.fovDeg, w / h, 0.5, 220);
-    photoCamera.position.set(-pan.x, pan.y, frame.distance);
-    photoCamera.lookAt(-pan.x, pan.y, 0);
+    if (!(w >= 1) || !(h >= 1)) throw new Error('Неверный размер снимка');
+    // Рамка композиции на экране посчитана по текущим clientWidth/clientHeight.
+    // Синхронизируем с ними камеру, чтобы снимок не отстал на кадр ресайза.
+    this.resize();
+    const epsilon = 1e-4;
+    const validCrop =
+      crop !== null &&
+      typeof crop === 'object' &&
+      Number.isFinite(crop.x) &&
+      Number.isFinite(crop.y) &&
+      Number.isFinite(crop.width) &&
+      Number.isFinite(crop.height) &&
+      crop.width > 0 &&
+      crop.height > 0 &&
+      crop.x >= -epsilon &&
+      crop.y >= -epsilon &&
+      crop.x + crop.width <= this.width + epsilon &&
+      crop.y + crop.height <= this.height + epsilon;
+    if (!validCrop) throw new Error('Неверная область снимка');
+
+    // Камера снимка — клон экранной: та же позиция, fov, aspect и pan. View
+    // offset лишь вырезает область crop из её полного кадра, поэтому
+    // перспектива, положение и масштаб модели в PNG совпадают с экраном.
+    const photoCamera = this.camera.clone() as THREE.PerspectiveCamera;
+    photoCamera.setViewOffset(this.width, this.height, crop.x, crop.y, crop.width, crop.height);
+    photoCamera.updateProjectionMatrix();
     photoCamera.updateMatrixWorld();
 
     const snapshot = document.createElement('canvas');
@@ -1731,19 +1761,25 @@ export class StudioScene {
     // него не попадают. Прячем группу на время рендера и возвращаем как было
     // перед перерисовкой экранного кадра.
     const markersWereVisible = this.lampMarkersGroup.visible;
+    const analysisWasActive = this.analysisActive;
+    if (tone === 'on') this.analysisActive = true;
+    else if (tone === 'off') this.analysisActive = false;
     this.lampMarkersGroup.visible = false;
     try {
       this.renderer.setPixelRatio(1);
       this.renderer.setSize(w, h, false);
       // Снимок идёт через тот же путь, что и экран: при активном анализе
-      // применяются режим, порог, прищур и зеркало; иначе — прежний прямой кадр.
+      // применяются текущие режим, порог, прищур и зеркало; иначе — прямой кадр.
       this.renderSceneToCanvas(photoCamera);
       const context = snapshot.getContext('2d');
       if (!context) throw new Error('Браузер не дал скопировать снимок');
-      // Прозрачный кадр WebGL копируем как есть; серый фон добавит сборка PNG.
+      // Прозрачный кадр WebGL копируем как есть; фон добавит сборка PNG.
       context.drawImage(this.renderer.domElement, 0, 0);
     } finally {
-      // Возвращаем экранный холст в исходное состояние при любом исходе.
+      // Возвращаем экранный холст и режим анализа в исходное состояние при
+      // любом исходе (dithering материалов восстановит renderSceneToCanvas по
+      // фактическому analysisActive).
+      this.analysisActive = analysisWasActive;
       this.lampMarkersGroup.visible = markersWereVisible;
       this.renderer.setPixelRatio(this.pixelRatio);
       this.renderer.setSize(this.width, this.height, false);

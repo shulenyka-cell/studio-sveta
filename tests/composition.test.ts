@@ -532,12 +532,19 @@ describe('png в режиме силуэта: светлое нейтральн�
     };
     try {
       const sceneCanvas = fakeCanvas as unknown as HTMLCanvasElement;
-      composeExportCanvas(sceneCanvas, 0, 0, 'silhouette');
+      const placement = { centerXPercent: 50, centerYPercent: 50, radiusXPercent: 112, radiusYPercent: 106 };
+      composeExportCanvas(sceneCanvas, placement, 'silhouette');
       expect(calls).toEqual([`fillRect:0,0,100,80:${SILHOUETTE_BACKGROUND_COLOR}`, 'drawImage:5']);
       calls.length = 0;
-      composeExportCanvas(sceneCanvas, 50, 50);
+      composeExportCanvas(sceneCanvas, placement);
       expect(calls.some((call) => call.startsWith('createRadialGradient') === false && call.startsWith('fillRect:'))).toBe(true);
       expect(calls[calls.length - 1]).toBe('drawImage:5');
+      // Без конечного размещения обычный фон не собирается.
+      calls.length = 0;
+      expect(() =>
+        composeExportCanvas(sceneCanvas, { centerXPercent: Number.NaN, centerYPercent: 50, radiusXPercent: 112, radiusYPercent: 106 }),
+      ).toThrow();
+      expect(calls).toEqual([]);
     } finally {
       if (previousDocument === undefined) delete (globalThis as { document?: unknown }).document;
       else (globalThis as { document?: unknown }).document = previousDocument;

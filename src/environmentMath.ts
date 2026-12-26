@@ -324,6 +324,15 @@ export interface CoverageCamera {
   fovDeg: number;
   /** width / height. */
   aspect: number;
+  /**
+   * Подкадр внутри полного кадра (например, кроп снимка «В Фото»): сдвиг его
+   * центра в NDC полного кадра (−1…1). Нет — центр совпадает с оптической осью.
+   */
+  offsetX?: number;
+  offsetY?: number;
+  /** Полуразмеры подкадра в долях полного кадра (1 — весь кадр). */
+  halfWidth?: number;
+  halfHeight?: number;
 }
 
 export interface CoverageRay {
@@ -337,11 +346,20 @@ export interface CoverageRay {
 export function coverageRays(camera: CoverageCamera, grid = 9): CoverageRay[] {
   const g = Math.max(2, Math.floor(grid));
   const tan = Math.tan((camera.fovDeg * Math.PI) / 360);
+  // Подкадр (кроп) адресуется в NDC полного кадра: центр offset + локальный
+  // NDC × полуразмер. Без этих полей offset = 0, полуразмеры = 1 — прежние
+  // лучи всего кадра от −1 до 1.
+  const offsetX = camera.offsetX ?? 0;
+  const offsetY = camera.offsetY ?? 0;
+  const halfWidth = camera.halfWidth ?? 1;
+  const halfHeight = camera.halfHeight ?? 1;
   const rays: CoverageRay[] = [];
   for (let iy = 0; iy < g; iy += 1) {
     for (let ix = 0; ix < g; ix += 1) {
-      const ndcX = (ix / (g - 1)) * 2 - 1;
-      const ndcY = (iy / (g - 1)) * 2 - 1;
+      const localX = (ix / (g - 1)) * 2 - 1;
+      const localY = (iy / (g - 1)) * 2 - 1;
+      const ndcX = offsetX + localX * halfWidth;
+      const ndcY = offsetY + localY * halfHeight;
       rays.push({
         origin: [camera.x, camera.y, camera.z],
         direction: [ndcX * tan * camera.aspect, ndcY * tan, -1],
@@ -490,6 +508,44 @@ export function screenCoverageCamera(
     z: frame.cameraZ,
     fovDeg: frame.fovDeg,
     aspect: frame.width / frame.height,
+  };
+}
+
+/**
+ * Камера взгляда снимка «В Фото»: та же экранная камера (позиция, fov, aspect
+ * и pan из computeFrame), но лучи идут только по прямоугольнику crop (CSS px
+ * окна) — ровно так setViewOffset вырезает область из полного экранного
+ * кадра. В отличие от photoCoverageCamera (старый центрированный снимок) это
+ * подкадр текущего кадра: перспектива и положение модели те же, что видит
+ * художник. Поля offset/half* — в NDC полного кадра.
+ */
+export function cropCoverageCamera(
+  width: number,
+  height: number,
+  zoom: number,
+  reserveTop = 0,
+  panX = 0,
+  panY = 0,
+  crop: { x: number; y: number; width: number; height: number } = {
+    x: 0,
+    y: 0,
+    width,
+    height,
+  },
+): CoverageCamera {
+  const frame = computeFrame(width, height, zoom, reserveTop, panX, panY);
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  return {
+    x: frame.cameraX,
+    y: frame.cameraY,
+    z: frame.cameraZ,
+    fovDeg: frame.fovDeg,
+    aspect: frame.width / frame.height,
+    offsetX: (2 * (crop.x + crop.width / 2)) / w - 1,
+    offsetY: 1 - (2 * (crop.y + crop.height / 2)) / h,
+    halfWidth: crop.width / w,
+    halfHeight: crop.height / h,
   };
 }
 

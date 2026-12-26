@@ -7,6 +7,7 @@ import {
   computeEnvBounce,
   coverageRays,
   coverageReport,
+  cropCoverageCamera,
   hexToLinearRgb,
   horizontalRadius,
   linearLuminance,
@@ -21,6 +22,7 @@ import {
   type BounceLamp,
   type Bounds3,
 } from '../src/environmentMath';
+import { FRAME_INSET, fitFrameRect, freeStageRect, type FrameFormat, type Rect } from '../src/composition';
 import { PHOTO_RATIOS } from '../src/photoExport';
 
 /** restBounds всех актуальных моделей этапа 7 (и трёх исторических) в системе pivot; вычислены по GLB и targetHeight/offsetY из src/subjects.ts. */
@@ -78,6 +80,125 @@ describe('мировые константы окружения', () => {
     expect(ENV_WORLD.pedestal.capWidth).toBeLessThanOrEqual(5.2);
     expect(ENV_WORLD.pedestal.baseWidth).toBeGreaterThan(ENV_WORLD.pedestal.shaftWidth);
     expect(ENV_WORLD.pedestal.capWidth).toBeGreaterThan(ENV_WORLD.pedestal.shaftWidth);
+  });
+});
+
+describe('кроп снимка «В Фото»: лучи подкадра экранной камеры', () => {
+  it('без кропа cropCoverageCamera совпадает с экранной камерой, лучи — от −1 до 1', () => {
+    const screen = screenCoverageCamera(820, 1180, 1.2, 40, 0.5, -0.75);
+    const crop = cropCoverageCamera(820, 1180, 1.2, 40, 0.5, -0.75);
+    expect(crop).toMatchObject(screen);
+    expect(crop.offsetX).toBe(0);
+    expect(crop.offsetY).toBe(0);
+    expect(crop.halfWidth).toBe(1);
+    expect(crop.halfHeight).toBe(1);
+    const rays = coverageRays(crop, 5);
+    const tan = Math.tan((screen.fovDeg * Math.PI) / 360);
+    expect(Math.max(...rays.map((ray) => Math.abs(ray.direction[0])))).toBeCloseTo(
+      tan * screen.aspect,
+      9,
+    );
+    expect(Math.max(...rays.map((ray) => Math.abs(ray.direction[1])))).toBeCloseTo(tan, 9);
+  });
+
+  it('границы лучей кропа совпадают с прямоугольником crop в NDC полного кадра', () => {
+    const W = 1180;
+    const H = 820;
+    const crop: Rect = { x: 110, y: 60, width: 540, height: 690 };
+    const screen = screenCoverageCamera(W, H, 1.1, 20, 0.4, -0.3);
+    const camera = cropCoverageCamera(W, H, 1.1, 20, 0.4, -0.3, crop);
+    expect(camera.x).toBe(screen.x);
+    expect(camera.y).toBe(screen.y);
+    expect(camera.z).toBe(screen.z);
+    expect(camera.fovDeg).toBe(screen.fovDeg);
+    expect(camera.aspect).toBe(screen.aspect);
+    expect(camera.offsetX).toBeCloseTo((2 * (crop.x + crop.width / 2)) / W - 1, 12);
+    expect(camera.offsetY).toBeCloseTo(1 - (2 * (crop.y + crop.height / 2)) / H, 12);
+    expect(camera.halfWidth).toBeCloseTo(crop.width / W, 12);
+    expect(camera.halfHeight).toBeCloseTo(crop.height / H, 12);
+
+    const g = 5;
+    const rays = coverageRays(camera, g);
+    expect(rays).toHaveLength(g * g);
+    const tan = Math.tan((camera.fovDeg * Math.PI) / 360);
+    const ndcLeft = (2 * crop.x) / W - 1;
+    const ndcRight = (2 * (crop.x + crop.width)) / W - 1;
+    const ndcTop = 1 - (2 * crop.y) / H;
+    const ndcBottom = 1 - (2 * (crop.y + crop.height)) / H;
+    // Первый луч (локальный NDC −1,−1) — левый нижний угол кропа.
+    expect(rays[0].direction[0]).toBeCloseTo(ndcLeft * tan * camera.aspect, 9);
+    expect(rays[0].direction[1]).toBeCloseTo(ndcBottom * tan, 9);
+    expect(rays[0].ndcY).toBeCloseTo(ndcBottom, 12);
+    // Последний луч (локальный NDC +1,+1) — правый верхний угол кропа.
+    const last = rays[rays.length - 1];
+    expect(last.direction[0]).toBeCloseTo(ndcRight * tan * camera.aspect, 9);
+    expect(last.direction[1]).toBeCloseTo(ndcTop * tan, 9);
+    expect(last.ndcY).toBeCloseTo(ndcTop, 12);
+    // Все лучи кропа лежат внутри полного экранного кадра.
+    for (const ray of rays) {
+      const ndcX = ray.direction[0] / (tan * camera.aspect);
+      const ndcY = ray.direction[1] / tan;
+      expect(ndcX).toBeGreaterThanOrEqual(-1 - 1e-9);
+      expect(ndcX).toBeLessThanOrEqual(1 + 1e-9);
+      expect(ndcY).toBeGreaterThanOrEqual(-1 - 1e-9);
+      expect(ndcY).toBeLessThanOrEqual(1 + 1e-9);
+    }
+  });
+
+  it('кадр слота: кроп каждого формата — подмножество лучей полного экрана', () => {
+    for (const [W, H] of [
+      [1180, 820],
+      [820, 1180],
+      [540, 900],
+      [390, 844],
+    ] as const) {
+      const stage = freeStageRect(W, H);
+      const screenRays = coverageRays(screenCoverageCamera(W, H, 0.8, 0, 1.5, -2), 9);
+      const screenTan = Math.tan((28 * Math.PI) / 360);
+      const fullX = screenRays.map((ray) => ray.direction[0] / (screenTan * (W / H)));
+      const fullY = screenRays.map((ray) => ray.direction[1] / screenTan);
+      const formats: FrameFormat[] = ['free', ...PHOTO_RATIOS.map((ratio) => ratio.id as FrameFormat)];
+      for (const format of formats) {
+        const crop = fitFrameRect(format, stage, FRAME_INSET) ?? stage;
+        const rays = coverageRays(cropCoverageCamera(W, H, 0.8, 0, 1.5, -2, crop), 9);
+        for (const ray of rays) {
+          const ndcX = ray.direction[0] / (screenTan * (W / H));
+          const ndcY = ray.direction[1] / screenTan;
+          expect(ndcX).toBeGreaterThanOrEqual(Math.min(...fullX) - 1e-9);
+          expect(ndcX).toBeLessThanOrEqual(Math.max(...fullX) + 1e-9);
+          expect(ndcY).toBeGreaterThanOrEqual(Math.min(...fullY) - 1e-9);
+          expect(ndcY).toBeLessThanOrEqual(Math.max(...fullY) + 1e-9);
+        }
+      }
+    }
+  });
+
+  it('циклорама и столешница закрывают кроп любого формата при zoom 0.55…1.9 и pan ±4', () => {
+    const bounds = MODEL_BOUNDS.david!;
+    const apronZ = surfaceApronZ(bounds);
+    const layouts: Array<[string, number, number, number]> = [
+      ['1180×820', 1180, 820, 0],
+      ['820×1180', 820, 1180, 0],
+      ['540×900', 540, 900, 0],
+      ['390×844 top=140', 390, 844, 140],
+    ];
+    const formats: FrameFormat[] = ['free', '1:1', '4:5', '2:3', '3:4', '16:9'];
+    for (const [name, W, H, reserveTop] of layouts) {
+      const stage = freeStageRect(W, H, reserveTop);
+      for (const format of formats) {
+        const crop = fitFrameRect(format, stage, FRAME_INSET) ?? stage;
+        for (const zoom of [0.55, 1, 1.35, 1.9]) {
+          for (const [panX, panY] of [[0, 0], [4, 4], [-4, -4]] as const) {
+            const camera = cropCoverageCamera(W, H, zoom, reserveTop, panX, panY, crop);
+            const where = `${name} ${format} z=${zoom} pan=${panX},${panY}`;
+            expect(backdropCoverage(camera, { floor: false }), `фон ${where}`).toBe(1);
+            expect(backdropCoverage(camera, { floor: true }), `пол ${where}`).toBe(1);
+            const report = coverageReport(camera, { floor: true, seatY: bounds.minY, apronZ });
+            expect(report.combined, `дыра в кропе ${where}`).toBe(1);
+          }
+        }
+      }
+    }
   });
 });
 

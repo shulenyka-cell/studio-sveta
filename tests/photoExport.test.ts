@@ -4,15 +4,19 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   EXPORT_BACKGROUND,
+  FREE_PNG_LONG_SIDE,
   PNG_MIME_TYPE,
   PHOTO_RATIOS,
+  PHOTO_VARIANTS,
   canSharePngFile,
   canvasToPngBlob,
   classifyShareFailure,
+  cropBackgroundPlacement,
+  findPhotoVariant,
   findPhotoRatio,
   formatPhotoFileName,
+  freePngSize,
   paintSceneBackground,
-  pickDefaultPhotoRatio,
   readPercent,
 } from '../src/photoExport';
 
@@ -106,15 +110,106 @@ describe('форматы снимка «В Фото»', () => {
     }
   });
 
-  it('первый фокус — формат, ближайший к пропорциям окна', () => {
-    expect(pickDefaultPhotoRatio(820, 1180)).toBe('2:3');
-    expect(pickDefaultPhotoRatio(1180, 820)).toBe('16:9');
-    expect(pickDefaultPhotoRatio(540, 900)).toBe('2:3');
-    expect(pickDefaultPhotoRatio(1600, 900)).toBe('16:9');
-    expect(pickDefaultPhotoRatio(1024, 1366)).toBe('3:4');
-    expect(pickDefaultPhotoRatio(1000, 1000)).toBe('1:1');
-    expect(pickDefaultPhotoRatio(0, 0)).toBe('2:3');
-    expect(pickDefaultPhotoRatio(Number.NaN, 900)).toBe('2:3');
+});
+
+describe('формат «Свободно»: размеры PNG по пропорциям области', () => {
+  it('длинная сторона по умолчанию 2360, стороны — чётные целые ≥ 2', () => {
+    expect(FREE_PNG_LONG_SIDE).toBe(2360);
+    const sizes = [
+      freePngSize(1180, 820),
+      freePngSize(820, 1180),
+      freePngSize(540, 900),
+      freePngSize(390, 844),
+      freePngSize(1920, 1080),
+      freePngSize(600, 600),
+      freePngSize(333, 777),
+      freePngSize(2360, 1),
+    ];
+    for (const size of sizes) {
+      expect(Number.isInteger(size.width) && Number.isInteger(size.height)).toBe(true);
+      expect(size.width % 2).toBe(0);
+      expect(size.height % 2).toBe(0);
+      expect(size.width).toBeGreaterThanOrEqual(2);
+      expect(size.height).toBeGreaterThanOrEqual(2);
+      expect(Math.max(size.width, size.height)).toBe(FREE_PNG_LONG_SIDE);
+    }
+  });
+
+  it('относительная ошибка пропорции от чётного округления ≤ 1/(короткая сторона − 1)', () => {
+    const crops: Array<[number, number]> = [
+      [1180, 820],
+      [820, 1180],
+      [540, 900],
+      [390, 844],
+      [1920, 1080],
+      [1013, 777],
+      [777, 1013],
+      [599.5, 901.25],
+      [333, 777],
+      [120, 1000],
+      [1000, 120],
+      [320, 568],
+      [430, 1180],
+    ];
+    for (const [cropW, cropH] of crops) {
+      const { width, height } = freePngSize(cropW, cropH);
+      const relative = Math.abs(width / height / (cropW / cropH) - 1);
+      expect(relative, `${cropW}×${cropH} → ${width}×${height}`).toBeLessThanOrEqual(
+        1 / (Math.min(width, height) - 1) + 1e-12,
+      );
+    }
+  });
+
+  it('портрет/альбом/квадрат и произвольная длинная сторона', () => {
+    const portrait = freePngSize(600, 800);
+    expect(portrait.height).toBe(2360);
+    expect(portrait.width).toBeLessThan(portrait.height);
+    const landscape = freePngSize(800, 600);
+    expect(landscape.width).toBe(2360);
+    expect(landscape.height).toBeLessThan(landscape.width);
+    expect(freePngSize(500, 500)).toEqual({ width: 2360, height: 2360 });
+    expect(freePngSize(600, 800, 1000)).toEqual({ width: 750, height: 1000 });
+    // Нечётная длинная сторона приводится к чётной; стороны остаются ≥ 2.
+    expect(freePngSize(600, 800, 1001)).toEqual({ width: 750, height: 1000 });
+    expect(freePngSize(1, 5000, 2360).width).toBeGreaterThanOrEqual(2);
+  });
+
+  it('отклоняет неположительные и нечисловые размеры области', () => {
+    for (const [w, h] of [
+      [0, 100],
+      [100, 0],
+      [-1, 100],
+      [Number.NaN, 100],
+      [100, Number.POSITIVE_INFINITY],
+    ] as const) {
+      expect(() => freePngSize(w, h)).toThrow();
+    }
+  });
+});
+
+describe('варианты снимка: чистый, с тоном, учебный', () => {
+  it('ровно три варианта в порядке кнопок; тон — off/on/auto', () => {
+    expect(PHOTO_VARIANTS.map((variant) => variant.id)).toEqual(['clean', 'tonal', 'study']);
+    expect(PHOTO_VARIANTS.map((variant) => variant.label)).toEqual(['Чистый', 'С тоном', 'Учебный']);
+    expect(PHOTO_VARIANTS.map((variant) => variant.tone)).toEqual(['off', 'on', 'auto']);
+  });
+
+  it('«С тоном» честно описывает семантику: текущий анализ, в «Оригинале» — как чистый', () => {
+    const tonal = PHOTO_VARIANTS.find((variant) => variant.id === 'tonal')!;
+    expect(tonal.hint).toContain('Оригинал');
+    expect(tonal.hint).toMatch(/совпадает с чистым/i);
+    expect(tonal.ariaLabel).toMatch(/текущ/i);
+    for (const variant of PHOTO_VARIANTS) {
+      expect(variant.hint.length).toBeGreaterThan(10);
+      expect(variant.ariaLabel.length).toBeGreaterThan(10);
+    }
+  });
+
+  it('findPhotoVariant находит вариант и отклоняет чужие значения', () => {
+    expect(findPhotoVariant('study')?.tone).toBe('auto');
+    for (const bad of ['', 'clean ', 'raw', null, undefined]) {
+      expect(findPhotoVariant(bad)).toBeUndefined();
+    }
   });
 });
 
@@ -146,7 +241,12 @@ describe('фон снимка совпадает с фоном страницы'
 
   it('рисует эллипс по центру головы в физических пикселях холста', () => {
     const { context, calls, stops, raw } = fakeContext();
-    paintSceneBackground(context, 1640, 2360, 50, 36);
+    paintSceneBackground(context, 1640, 2360, {
+      centerXPercent: 50,
+      centerYPercent: 36,
+      radiusXPercent: 112,
+      radiusYPercent: 106,
+    });
     const cx = 1640 * 0.5;
     const cy = 2360 * 0.36;
     const rx = 1640 * 1.12;
@@ -175,6 +275,85 @@ describe('фон снимка совпадает с фоном страницы'
     expect(x <= 0 && y <= 0 && x + w >= (1640 - cx) / rx - 1e-9 && y + h >= (2360 - cy) / ry - 1e-9).toBe(true);
     expect(raw.save.mock.invocationCallOrder[0]).toBeLessThan(raw.fillRect.mock.invocationCallOrder[0]);
     expect(raw.fillRect.mock.invocationCallOrder[0]).toBeLessThan(raw.restore.mock.invocationCallOrder[0]);
+  });
+
+  it('отклоняет размещение без конечных центра и радиусов', () => {
+    const { context } = fakeContext();
+    for (const bad of [
+      { centerXPercent: Number.NaN, centerYPercent: 50, radiusXPercent: 112, radiusYPercent: 106 },
+      { centerXPercent: 50, centerYPercent: 50, radiusXPercent: 0, radiusYPercent: 106 },
+      { centerXPercent: 50, centerYPercent: 50, radiusXPercent: 112, radiusYPercent: -1 },
+    ]) {
+      expect(() => paintSceneBackground(context, 100, 100, bad)).toThrow();
+    }
+  });
+});
+
+describe('фон снимка: перенос эллипса окна в координаты кадра', () => {
+  const tick = (value: number): number => Math.round(value * 1000) / 1000;
+
+  it('кроп во всё окно оставляет центр и радиусы как у .app (112% 106%)', () => {
+    const placement = cropBackgroundPlacement(
+      1180,
+      820,
+      { x: 0, y: 0, width: 1180, height: 820 },
+      2360,
+      1640,
+      35.2,
+      61.1,
+    );
+    expect(placement.centerXPercent).toBeCloseTo(35.2, 10);
+    expect(placement.centerYPercent).toBeCloseTo(61.1, 10);
+    expect(placement.radiusXPercent).toBeCloseTo(112, 10);
+    expect(placement.radiusYPercent).toBeCloseTo(106, 10);
+  });
+
+  it('центр и радиусы кропа считаются от окна, а не от размеров PNG', () => {
+    const crop = { x: 110, y: 90, width: 600, height: 500 };
+    const placement = cropBackgroundPlacement(1180, 820, crop, 1888, 1572, 35.2, 61.1);
+    const xs = 0.352 * 1180;
+    const ys = 0.611 * 820;
+    expect(tick(placement.centerXPercent)).toBe(tick(((xs - crop.x) / crop.width) * 100));
+    expect(tick(placement.centerYPercent)).toBe(tick(((ys - crop.y) / crop.height) * 100));
+    expect(tick(placement.radiusXPercent)).toBe(tick((112 * 1180) / crop.width));
+    expect(tick(placement.radiusYPercent)).toBe(tick((106 * 820) / crop.height));
+  });
+
+  it('точка окна и та же точка PNG лежат на одном нормированном расстоянии от центра эллипса', () => {
+    const [W, H] = [1180, 820];
+    const crop = { x: 140, y: 60, width: 520, height: 640 };
+    const [outW, outH] = [2360, 2912];
+    const [sceneX, sceneY] = [35.2, 61.1];
+    const placement = cropBackgroundPlacement(W, H, crop, outW, outH, sceneX, sceneY);
+    for (const [wx, wy] of [
+      [140, 60],
+      [400, 300],
+      [660, 700],
+      [250, 520],
+    ]) {
+      const px = ((wx - crop.x) / crop.width) * outW;
+      const py = ((wy - crop.y) / crop.height) * outH;
+      const nxWindow = (wx - (sceneX / 100) * W) / ((EXPORT_BACKGROUND.radiusXPercent / 100) * W);
+      const nyWindow = (wy - (sceneY / 100) * H) / ((EXPORT_BACKGROUND.radiusYPercent / 100) * H);
+      const nxPng = (px - (placement.centerXPercent / 100) * outW) / ((placement.radiusXPercent / 100) * outW);
+      const nyPng = (py - (placement.centerYPercent / 100) * outH) / ((placement.radiusYPercent / 100) * outH);
+      expect(nxPng).toBeCloseTo(nxWindow, 9);
+      expect(nyPng).toBeCloseTo(nyWindow, 9);
+    }
+  });
+
+  it('по умолчанию центр фона — середина окна; мусор отклоняется', () => {
+    const centered = cropBackgroundPlacement(1000, 800, { x: 0, y: 0, width: 1000, height: 800 }, 1000, 800);
+    expect(centered).toEqual({ centerXPercent: 50, centerYPercent: 50, radiusXPercent: 112, radiusYPercent: 106 });
+    expect(() =>
+      cropBackgroundPlacement(0, 800, { x: 0, y: 0, width: 100, height: 100 }, 100, 100),
+    ).toThrow();
+    expect(() =>
+      cropBackgroundPlacement(1000, 800, { x: 0, y: 0, width: 0, height: 100 }, 100, 100),
+    ).toThrow();
+    expect(() =>
+      cropBackgroundPlacement(1000, 800, { x: 0, y: 0, width: 100, height: 100 }, 100, 100, Number.NaN),
+    ).toThrow();
   });
 });
 
