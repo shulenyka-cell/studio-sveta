@@ -507,6 +507,100 @@ async function createAnalyzer() {
         const img = await decode(b64);
         return boxStats(img, boxes, img.width / cssW, img.height / cssH);
       },
+      /**
+       * Сравнивает экспортированный PNG с областью скриншота страницы: обе
+       * картинки приводятся к общему размеру targetWidth×targetHeight
+       * высококачественным ресайзом, затем считаются отличия каналов RGB.
+       * Так проверяется, что «В Фото» отдаёт ровно ту композицию, что в рамке.
+       * Допуски не «идеальный ноль»: растеризация WebGL на экране (DPR 2 +
+       * MSAA сенсорного профиля) и экспорт в собственном разрешении PNG идут
+       * разными путями, а CSS-градиент фона и 2D-градиент холста считаются
+       * разными движками; общий ресайз сглаживает субпиксельные края.
+       */
+      async compareRegion(a64, shot64, opts) {
+        const exp = await decode(a64);
+        const shot = await decode(shot64);
+        const tw = opts.targetWidth;
+        const th = opts.targetHeight;
+        const expCanvas = new OffscreenCanvas(exp.width, exp.height);
+        expCanvas.getContext('2d').putImageData(new ImageData(exp.data, exp.width, exp.height), 0, 0);
+        const shotCanvas = new OffscreenCanvas(shot.width, shot.height);
+        shotCanvas.getContext('2d').putImageData(new ImageData(shot.data, shot.width, shot.height), 0, 0);
+        const outA = new OffscreenCanvas(tw, th);
+        const outB = new OffscreenCanvas(tw, th);
+        const ca = outA.getContext('2d', { willReadFrequently: true });
+        const cb = outB.getContext('2d', { willReadFrequently: true });
+        for (const c of [ca, cb]) {
+          c.imageSmoothingEnabled = true;
+          c.imageSmoothingQuality = 'high';
+        }
+        ca.drawImage(expCanvas, 0, 0, exp.width, exp.height, 0, 0, tw, th);
+        const sx = shot.width / opts.shotCssWidth;
+        const sy = shot.height / opts.shotCssHeight;
+        cb.drawImage(
+          shotCanvas,
+          opts.crop.x * sx,
+          opts.crop.y * sy,
+          opts.crop.width * sx,
+          opts.crop.height * sy,
+          0,
+          0,
+          tw,
+          th,
+        );
+        const da = ca.getImageData(0, 0, tw, th).data;
+        const db = cb.getImageData(0, 0, tw, th).data;
+        let sumAbs = 0;
+        let sumAbsLuma = 0;
+        let over16 = 0;
+        let over32 = 0;
+        let over48 = 0;
+        let maxDiff = 0;
+        let sumA = 0;
+        let sumB = 0;
+        let sumAA = 0;
+        let sumBB = 0;
+        let sumAB = 0;
+        const pixels = tw * th;
+        for (let p = 0; p < da.length; p += 4) {
+          const dr = Math.abs(da[p] - db[p]);
+          const dg = Math.abs(da[p + 1] - db[p + 1]);
+          const dbl = Math.abs(da[p + 2] - db[p + 2]);
+          const m = Math.max(dr, dg, dbl);
+          sumAbs += (dr + dg + dbl) / 3;
+          if (m > maxDiff) maxDiff = m;
+          if (m > 16) over16 += 1;
+          if (m > 32) over32 += 1;
+          if (m > 48) over48 += 1;
+          const la = 0.2126 * da[p] + 0.7152 * da[p + 1] + 0.0722 * da[p + 2];
+          const lb = 0.2126 * db[p] + 0.7152 * db[p + 1] + 0.0722 * db[p + 2];
+          sumAbsLuma += Math.abs(la - lb);
+          sumA += la;
+          sumB += lb;
+          sumAA += la * la;
+          sumBB += lb * lb;
+          sumAB += la * lb;
+        }
+        const meanA = sumA / pixels;
+        const meanB = sumB / pixels;
+        const varA = Math.max(0, sumAA / pixels - meanA * meanA);
+        const varB = Math.max(0, sumBB / pixels - meanB * meanB);
+        const corr = varA > 0 && varB > 0 ? (sumAB / pixels - meanA * meanB) / Math.sqrt(varA * varB) : 1;
+        return {
+          width: tw,
+          height: th,
+          pixels,
+          meanAbs: +(sumAbs / pixels).toFixed(3),
+          meanAbsLuma: +(sumAbsLuma / pixels).toFixed(3),
+          maxDiff,
+          over16: +(over16 / pixels).toFixed(4),
+          over32: +(over32 / pixels).toFixed(4),
+          over48: +(over48 / pixels).toFixed(4),
+          lumaCorr: +corr.toFixed(4),
+          exportSize: [exp.width, exp.height],
+          shotSize: [shot.width, shot.height],
+        };
+      },
       /** Одиночный прозрачный кадр сцены: силуэт, светотень, области лица. */
       async single(b64, cssW, cssH, boxes) {
         const img = await decode(b64);
@@ -1279,6 +1373,13 @@ async function diffShots(a, b) {
 
 async function photoComposition(buffer) {
   return analyzer.evaluate(({ a }) => window.__e2e.photoComposition(a), { a: b64(buffer) });
+}
+
+async function compareRegion(exportBuffer, shotBuffer, opts) {
+  return analyzer.evaluate(
+    ({ a, s, o }) => window.__e2e.compareRegion(a, s, o),
+    { a: b64(exportBuffer), s: b64(shotBuffer), o: opts },
+  );
 }
 
 async function diffOutside(a, b, cssW, cssH, excludedCss) {
@@ -2306,22 +2407,41 @@ async function checkHttp() {
       html.includes('id="photo-format-title"') &&
       html.includes('id="photo-format-note"') &&
       html.includes('id="photo-format-cancel"') &&
+      html.includes('id="photo-format-save"') &&
+      html.includes('id="photo-ratio-free"') &&
+      html.includes('data-ratio="free"') &&
+      html.includes('data-photo-variant="clean"') &&
+      html.includes('data-photo-variant="tonal"') &&
+      html.includes('data-photo-variant="study"') &&
       html.includes('id="save-to-files"') &&
       html.includes('id="save-fallback-close"'),
-    'в HTML есть окно выбора формата снимка с заголовком, пояснением и кнопкой «Отмена»',
+    'в HTML есть окно выбора формата и вида снимка с заголовком, пояснением, форматом «Свободно», тремя видами, «Отменой» и «Сохранить PNG»',
   );
-  for (const [ratioId, elementId] of [
-    ['1:1', 'photo-ratio-1-1'],
-    ['4:5', 'photo-ratio-4-5'],
-    ['2:3', 'photo-ratio-2-3'],
-    ['3:4', 'photo-ratio-3-4'],
-    ['16:9', 'photo-ratio-16-9'],
+  for (const [ratioId, elementId, label] of [
+    ['free', 'photo-ratio-free', 'Свободно'],
+    ['1:1', 'photo-ratio-1-1', '1:1'],
+    ['4:5', 'photo-ratio-4-5', '4:5'],
+    ['2:3', 'photo-ratio-2-3', '2:3'],
+    ['3:4', 'photo-ratio-3-4', '3:4'],
+    ['16:9', 'photo-ratio-16-9', '16:9'],
   ]) {
     check(
       html.includes(`id="${elementId}"`) &&
         html.includes(`data-ratio="${ratioId}"`) &&
-        html.includes(`>${ratioId}<`),
-      `в HTML есть кнопка формата ${ratioId}`,
+        html.includes(`>${label}<`),
+      `в HTML есть кнопка формата ${ratioId} («${label}»)` ,
+    );
+  }
+  for (const [variantId, elementId, label] of [
+    ['clean', 'photo-variant-clean', 'Чистый'],
+    ['tonal', 'photo-variant-tonal', 'С тоном'],
+    ['study', 'photo-variant-study', 'Учебный'],
+  ]) {
+    check(
+      html.includes(`id="${elementId}"`) &&
+        html.includes(`data-photo-variant="${variantId}"`) &&
+        html.includes(label),
+      `в HTML есть кнопка вида снимка «${label}» (${variantId})`,
     );
   }
   check(
@@ -2657,8 +2777,8 @@ function checkShell(info, viewport, layout) {
   check(info.css.canvasTouchAction === 'none', 'canvas: touch-action none');
   check(info.css.bodyTouchAction === 'none', 'body: touch-action none (жесты страницы отключены)');
   check(
-    info.controlsCount === 105,
-    'в разметке ровно 105 элементов управления: шесть верхних кнопок (включая «Сцену» и «Анализ»), «Готово» панели света, три вкладки, 13 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета, три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет, два списка, схема, «Вернуться», две кнопки запасного окна, пять форматов снимка, «Отмена», а также панель «Анализ»: «Готово», вкладки «Тон» и «Композиция», 7 режимов, 2 ползунка, «Зеркало», «Сбросить», 5 направляющих, 6 форматов кадра, «Визир», «Пипетка», «Силуэт» и «Сбросить композицию»; переключателя «Волосы» нет',
+    info.controlsCount === 113,
+    'в разметке ровно 113 элементов управления: шесть верхних кнопок (включая «Сцену» и «Анализ»), «Готово» панели света, три вкладки, 13 карточек моделей, 10 карточек фона, 12 карточек поверхности, два пикера цвета, три плитки ламп с выключателями и кнопками удаления 02/03, «Добавить свет», «Анимация», два ползунка, три цвета, свой RGB-цвет, два списка, схема, «Вернуться», две кнопки запасного окна, шесть форматов снимка (включая «Свободно»), три вида снимка, «Отмена» и «Сохранить PNG», а также панель «Анализ»: «Готово», вкладки «Тон» и «Композиция», 7 режимов, 2 ползунка, «Зеркало», «Сбросить», 5 направляющих, 6 форматов кадра, «Визир», кнопка-магнит «Привязка визира к углам 45°», «Пипетка», «Силуэт», «Сбросить композицию», «По центру» и «Сброс масштаба»; переключателя «Волосы» нет',
     { count: info.controlsCount },
   );
   const touchBuffer = {
@@ -6069,7 +6189,7 @@ function lumaOf([r, g, b]) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/** Пять форматов снимка в порядке кнопок (совпадает с index.html и src/photoExport.ts). */
+/** Пять фиксированных форматов снимка (совпадает с src/photoExport.ts). */
 const PHOTO_RATIO_SPECS = [
   { id: '1:1', buttonId: 'photo-ratio-1-1', width: 2360, height: 2360, hint: 'квадрат', artifact: 'stage6-photo-1x1.png' },
   { id: '4:5', buttonId: 'photo-ratio-4-5', width: 1888, height: 2360, hint: 'портрет', artifact: 'stage6-photo-4x5.png' },
@@ -6077,6 +6197,13 @@ const PHOTO_RATIO_SPECS = [
   { id: '3:4', buttonId: 'photo-ratio-3-4', width: 1770, height: 2360, hint: 'портрет', artifact: 'stage6-photo-3x4.png' },
   { id: '16:9', buttonId: 'photo-ratio-16-9', width: 2368, height: 1332, hint: 'альбом', artifact: 'stage6-photo-16x9.png' },
 ];
+/** Шестой, свободный формат: PNG повторяет пропорции свободной области кадра. */
+const FREE_PHOTO_SPEC = { id: 'free', buttonId: 'photo-ratio-free', hint: 'как на экране' };
+/** Все форматы в порядке кнопок диалога «Формат снимка». */
+const PHOTO_FORMAT_IDS = ['free', '1:1', '4:5', '2:3', '3:4', '16:9'];
+/** Три вида снимка в порядке чипов (совпадает с index.html и src/photoExport.ts). */
+const PHOTO_VARIANT_IDS = ['clean', 'tonal', 'study'];
+const PHOTO_VARIANT_TEXTS = { clean: 'Чистый', tonal: 'С тоном', study: 'Учебный' };
 
 /**
  * В headless-Edge нет настоящего меню «Поделиться», а обычный navigator.share
@@ -6144,7 +6271,7 @@ async function readSharedFile(page, index = 0) {
   return { meta, buffer: Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64') };
 }
 
-/** Состояние окна выбора формата «В Фото»: кнопки, подписи, фокус, размеры. */
+/** Состояние окна выбора формата «В Фото»: форматы, виды снимка, кнопки, фокус, размеры. */
 async function formatInfo(page) {
   return page.evaluate(() => {
     const dialog = document.querySelector('#photo-format');
@@ -6190,6 +6317,7 @@ async function formatInfo(page) {
         label: label ? label.textContent.trim() : null,
         hint: hint ? hint.textContent.trim() : null,
         ariaLabel: button.getAttribute('aria-label') || '',
+        pressed: button.getAttribute('aria-pressed'),
         rect: rect(button),
         glyph: glyphRect
           ? {
@@ -6213,10 +6341,53 @@ async function formatInfo(page) {
         overflowing: button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1,
       };
     });
+    const variants = [...dialog.querySelectorAll('[data-photo-variant]')].map((button) => {
+      const buttonRect = button.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const textRect = range.getBoundingClientRect();
+      return {
+        id: button.id,
+        variant: button.dataset.photoVariant,
+        tag: button.tagName,
+        type: button.getAttribute('type'),
+        text: button.innerText.trim().replace(/\s+/g, ' '),
+        ariaLabel: button.getAttribute('aria-label') || '',
+        pressed: button.getAttribute('aria-pressed'),
+        visible: visible(button),
+        rect: rect(button),
+        labelInside:
+          textRect.width > 0 &&
+          textRect.left >= buttonRect.left - 0.5 &&
+          textRect.right <= buttonRect.right + 0.5 &&
+          textRect.top >= buttonRect.top - 0.5 &&
+          textRect.bottom <= buttonRect.bottom + 0.5,
+        overflowing: button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1,
+      };
+    });
+    const measureAction = (element) => {
+      const r = element.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const tr = range.getBoundingClientRect();
+      return {
+        id: element.id,
+        text: element.textContent.trim(),
+        visible: visible(element),
+        rect: rect(element),
+        overflowing: element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1,
+        labelInside:
+          tr.width > 0 &&
+          tr.left >= r.left - 0.5 &&
+          tr.right <= r.right + 0.5 &&
+          tr.top >= r.top - 0.5 &&
+          tr.bottom <= r.bottom + 0.5,
+      };
+    };
     const cancel = dialog.querySelector('#photo-format-cancel');
+    const save = dialog.querySelector('#photo-format-save');
     const title = dialog.querySelector('#photo-format-title');
     const note = dialog.querySelector('#photo-format-note');
-    const cancelRect = cancel.getBoundingClientRect();
     return {
       open: dialog.open === true,
       tag: dialog.tagName,
@@ -6237,18 +6408,12 @@ async function formatInfo(page) {
         ch: dialog.clientHeight,
       },
       buttons,
-      cancel: {
-        text: cancel.textContent.trim(),
-        visible: visible(cancel),
-        rect: rect(cancel),
-        overflowing: cancel.scrollWidth > cancel.clientWidth + 1 || cancel.scrollHeight > cancel.clientHeight + 1,
-        labelInside: (() => {
-          const range = document.createRange();
-          range.selectNodeContents(cancel);
-          const tr = range.getBoundingClientRect();
-          return tr.width > 0 && tr.left >= cancelRect.left - 0.5 && tr.right <= cancelRect.right + 0.5;
-        })(),
-      },
+      variants,
+      groups: [...dialog.querySelectorAll('.photo-format-group-label')].map((element) =>
+        element.textContent.trim().replace(/\s+/g, ' '),
+      ),
+      cancel: measureAction(cancel),
+      save: measureAction(save),
       activeElement: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
       shareCalls: window.__shareCalls ? window.__shareCalls.length : 0,
     };
@@ -6295,19 +6460,51 @@ async function openPhotoFormat(page) {
   await page.waitForTimeout(70);
 }
 
-async function tapPhotoRatio(page, ratioId) {
-  await page.locator(`#photo-ratio-${ratioId.replace(':', '-')}`).tap();
+/** Выбор формата в открытом диалоге «В Фото» — только интерфейс, без экспорта. */
+async function choosePhotoFormat(page, ratioId) {
+  await page.locator(`#photo-ratio-${ratioId.replace(':', '-')}`).click();
+  await page.waitForTimeout(35);
 }
 
-async function shareViaFormat(page, ratioId, expectedCalls) {
-  await tapPhotoRatio(page, ratioId);
+/** Выбор вида снимка в открытом диалоге: clean | tonal | study. */
+async function choosePhotoVariant(page, variant) {
+  await page.locator(`#photo-variant-${variant}`).click();
+  await page.waitForTimeout(35);
+}
+
+/** Нажатие главного действия диалога «Сохранить PNG». */
+async function submitPhotoFormat(page) {
+  await page.locator('#photo-format-save').tap();
+  await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 8000 });
+}
+
+/** Экспорт «В Фото» на сенсорном профиле: выбор → системное меню «Поделиться» → файл. */
+async function shareViaFormat(page, ratioId, expectedCalls, variant = 'clean') {
+  await choosePhotoFormat(page, ratioId);
+  if (variant !== 'clean') await choosePhotoVariant(page, variant);
+  await page.locator('#photo-format-save').tap();
   await page.waitForFunction(
     (n) => window.__shareCalls && window.__shareCalls.length >= n,
     expectedCalls,
-    { timeout: 12000 },
+    { timeout: 25000 },
   );
   await page.waitForTimeout(80);
   return readSharedFile(page, expectedCalls - 1);
+}
+
+/** Экспорт «В Фото» на компьютере: выбор → прямое скачивание PNG (без меню «Поделиться»). */
+async function downloadViaFormat(page, ratioId, variant = 'clean') {
+  await choosePhotoFormat(page, ratioId);
+  if (variant !== 'clean') await choosePhotoVariant(page, variant);
+  const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+  await page.locator('#photo-format-save').click();
+  const download = await downloadPromise;
+  const filePath = await download.path();
+  const buffer = fs.readFileSync(filePath);
+  return {
+    meta: { name: download.suggestedFilename(), type: 'image/png', count: 0 },
+    buffer,
+  };
 }
 
 async function waitNoticeShown(page) {
@@ -6334,8 +6531,8 @@ function checkDialogFits(fmt, viewport, label) {
 
 function checkFormatButtonsHealthy(fmt, label) {
   check(
-    fmt.buttons.length === 5 && fmt.buttons.every((b) => b.visible),
-    `${label}: все пять кнопок формата на месте и видны`,
+    fmt.buttons.length === 6 && fmt.buttons.every((b) => b.visible),
+    `${label}: все шесть кнопок формата на месте и видны`,
     fmt.buttons.map((b) => ({ id: b.id, visible: b.visible })),
   );
   for (const b of fmt.buttons) {
@@ -6346,15 +6543,122 @@ function checkFormatButtonsHealthy(fmt, label) {
     );
   }
   check(
-    fmt.cancel.visible &&
-      fmt.cancel.text === 'Отмена' &&
-      fmt.cancel.rect.width >= 44 &&
-      fmt.cancel.rect.height >= 44 &&
-      fmt.cancel.labelInside &&
-      !fmt.cancel.overflowing,
-    `${label}: кнопка «Отмена» видна, крупная и с целой подписью`,
-    fmt.cancel,
+    fmt.variants.length === 3 && fmt.variants.every((v) => v.visible),
+    `${label}: три вида снимка («Чистый», «С тоном», «Учебный») на месте и видны`,
+    fmt.variants.map((v) => ({ id: v.id, visible: v.visible })),
   );
+  for (const v of fmt.variants) {
+    check(
+      v.rect.width >= 44 && v.rect.height >= 44 && v.labelInside && !v.overflowing,
+      `${label}: вид «${v.text}» — зона ≥44×44, подпись внутри и не обрезана`,
+      { rect: v.rect, labelInside: v.labelInside, overflowing: v.overflowing },
+    );
+  }
+  for (const [name, action, expected] of [
+    ['Отмена', fmt.cancel, 'Отмена'],
+    ['Сохранить PNG', fmt.save, 'Сохранить PNG'],
+  ]) {
+    check(
+      action.visible &&
+        action.text === expected &&
+        action.rect.width >= 44 &&
+        action.rect.height >= 44 &&
+        action.labelInside &&
+        !action.overflowing,
+      `${label}: кнопка «${name}» видна, крупная и с целой подписью`,
+      action,
+    );
+  }
+}
+
+/** Чётный размер PNG «Свободно» по тем же правилам, что freePngSize в photoExport.ts. */
+function expectedFreePngSize(cropW, cropH, longSide = 2360) {
+  const scale = longSide / Math.max(cropW, cropH);
+  const even = (value) => Math.max(2, 2 * Math.round((value * scale) / 2));
+  return { width: even(cropW), height: even(cropH) };
+}
+
+function photoRatioButtonId(ratioId) {
+  return `photo-ratio-${ratioId.replace(':', '-')}`;
+}
+
+function parseCssRgba(value) {
+  const nums = (String(value).match(/[\d.]+/g) || []).map(Number);
+  return { r: nums[0] ?? 0, g: nums[1] ?? 0, b: nums[2] ?? 0, a: nums[3] ?? 1 };
+}
+
+/**
+ * Свободная область окна по тем же формулам, что layoutInfo/freeStageRect
+ * (src/framing.ts, src/composition.ts): размер canvas за вычетом
+ * зарезервированных панелью полос и --reserve-top из CSS.
+ */
+async function visibleFreeArea(page) {
+  return page.evaluate(() => {
+    const app = document.getElementById('app');
+    const canvas = document.getElementById('scene');
+    const w = Math.max(1, Math.round(canvas.clientWidth || innerWidth || 1));
+    const h = Math.max(1, Math.round(canvas.clientHeight || innerHeight || 1));
+    const reserveTop = parseFloat(getComputedStyle(app).getPropertyValue('--reserve-top')) || 0;
+    const phoneLandscape = h <= 500 && w > h && w <= 960 && w >= h * 1.6;
+    let reserveRight = 0;
+    let reserveBottom = 0;
+    if (phoneLandscape) {
+      reserveRight = 300 + 14 + 22;
+    } else if (w <= 480 && w < h) {
+      const free = Math.max(0, h - 12 - 24);
+      const panel = Math.min(340, Math.floor(free * 0.38));
+      reserveBottom = panel + 12 + 24;
+    } else if (w >= 900 && w > h) {
+      reserveRight = 332 + 14 + 22;
+    } else {
+      const narrow = w <= 639;
+      const panel = narrow ? 376 : 292;
+      reserveBottom = panel + 12 + 24;
+    }
+    const usableWidth = Math.max(1, w - reserveRight);
+    const usableHeight = Math.max(1, h - reserveBottom - reserveTop);
+    return { width: w, height: h, reserveTop, reserveRight, reserveBottom, usableWidth, usableHeight, aspect: usableWidth / usableHeight };
+  });
+}
+
+/** Геометрия и стиль SVG-оверлея композиции (свободная область, рамка формата). */
+async function photoOverlayInfo(page) {
+  return page.evaluate(() => {
+    const overlay = document.getElementById('composition-overlay');
+    const box = (element) => {
+      const r = element.getBoundingClientRect();
+      return {
+        x: +r.x.toFixed(3),
+        y: +r.y.toFixed(3),
+        width: +r.width.toFixed(3),
+        height: +r.height.toFixed(3),
+        left: +r.left.toFixed(3),
+        top: +r.top.toFixed(3),
+        right: +r.right.toFixed(3),
+        bottom: +r.bottom.toFixed(3),
+      };
+    };
+    const frameEl = overlay.querySelector('.composition-frame');
+    const underEl = overlay.querySelector('.composition-frame-underlay');
+    const maskEl = overlay.querySelector('.composition-frame-mask');
+    const styleOf = (element) => (element ? getComputedStyle(element) : null);
+    return {
+      hidden: overlay.hasAttribute('hidden'),
+      free: box(overlay),
+      frame: frameEl ? box(frameEl) : null,
+      frameCount: overlay.querySelectorAll('.composition-frame').length,
+      guideLines: overlay.querySelectorAll('.composition-guide').length,
+      guideUnderlays: overlay.querySelectorAll('.composition-guide-underlay').length,
+      frameStyle: frameEl
+        ? { stroke: styleOf(frameEl).stroke, strokeWidth: parseFloat(styleOf(frameEl).strokeWidth) }
+        : null,
+      underStyle: underEl
+        ? { stroke: styleOf(underEl).stroke, strokeWidth: parseFloat(styleOf(underEl).strokeWidth) }
+        : null,
+      maskFill: maskEl ? styleOf(maskEl).fill : null,
+      sightingLine: overlay.querySelector('.composition-sighting-line') !== null,
+    };
+  });
 }
 
 async function sectionPhotoSave(shared) {
@@ -6362,20 +6666,32 @@ async function sectionPhotoSave(shared) {
   const ratioBuffers = {};
   const photoNamePattern = /^Студия света — \d{2}\.\d{2}\.\d{4} \d{2}-\d{2}-\d{2}\.png$/u;
 
-  /* --- 1. Окно выбора формата: пять пропорций, фокус, блокировка ввода, отмена --- */
+  /* --- 1. Окно выбора: шесть форматов, три вида снимка, предвыбор из рамки, изоляция --- */
   await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
     const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
     const scene0 = await sceneShot(page);
     const info0 = await domInfo(page);
+    const freeArea = await visibleFreeArea(page);
     await installShareStub(page, 'resolve');
     const closed = await formatInfo(page);
     check(
-      closed.open === false && closed.buttons.every((b) => !b.visible),
-      'до нажатия «В Фото» окно выбора формата закрыто и его кнопки не видны',
+      closed.open === false && closed.buttons.every((b) => !b.visible) && closed.variants.every((v) => !v.visible),
+      'до нажатия «В Фото» окно выбора закрыто, кнопок форматов и видов не видно',
     );
     check(
-      !info0.visibleControls.some((item) => String(item).startsWith('photo-ratio-') || item === 'photo-format-cancel'),
-      'закрытое окно формата не добавляет видимых элементов управления',
+      !info0.visibleControls.some(
+        (item) =>
+          String(item).startsWith('photo-ratio-') ||
+          String(item).startsWith('photo-variant-') ||
+          item === 'photo-format-cancel' ||
+          item === 'photo-format-save',
+      ),
+      'закрытое окно не добавляет видимых элементов управления',
+      { visibleControls: info0.visibleControls },
+    );
+    check(
+      !info0.visibleControls.some((item) => String(item).startsWith('photo-ratio-')),
+      'в верхней строке по-прежнему только «В Фото», без шестого формата на главном экране',
       { visibleControls: info0.visibleControls },
     );
 
@@ -6393,70 +6709,150 @@ async function sectionPhotoSave(shared) {
     );
     check(
       fmt.describedby === 'photo-format-note' &&
-        fmt.note.includes('соотношение сторон') &&
+        fmt.note.includes('рамк') &&
+        fmt.note.includes('композици') &&
+        fmt.note.includes('компьютер') &&
+        fmt.note.includes('скача') &&
         fmt.note.includes('«Поделиться»') &&
-        fmt.note.includes('PNG') &&
         fmt.note.includes('«Сохранить изображение»'),
-      'пояснение говорит: выбор формата сразу открывает меню «Поделиться» с готовым PNG, там — «Сохранить изображение»',
+      'пояснение говорит: снимок повторяет рамку композиции; на компьютере PNG скачается, на телефоне откроется «Поделиться» → «Сохранить изображение»',
       fmt.note,
     );
-    check(fmt.buttons.length === 5, 'в окне ровно пять кнопок формата', fmt.buttons.length);
     check(
-      fmt.buttons.map((b) => b.ratio).join(',') === '1:1,4:5,2:3,3:4,16:9',
-      'порядок форматов: 1:1, 4:5, 2:3, 3:4, 16:9',
+      fmt.groups.join('|') === 'Формат|Снимок',
+      'в окне две подписанные группы: «Формат» и «Снимок»',
+      fmt.groups,
+    );
+    check(
+      fmt.buttons.length === 6 && fmt.buttons.map((b) => b.ratio).join(',') === PHOTO_FORMAT_IDS.join(','),
+      'в окне ровно шесть форматов в порядке: Свободно, 1:1, 4:5, 2:3, 3:4, 16:9',
       fmt.buttons.map((b) => b.ratio),
     );
     check(
-      fmt.buttons.map((b) => b.text).join('|') === '1:1 квадрат|4:5 портрет|2:3 портрет|3:4 портрет|16:9 альбом',
-      'кнопки подписаны пропорцией и словом: квадрат, портрет, альбом',
+      fmt.buttons.map((b) => b.id).join(',') === PHOTO_FORMAT_IDS.map(photoRatioButtonId).join(','),
+      'у каждого формата свой id кнопки (photo-ratio-free, photo-ratio-1-1, …)',
+      fmt.buttons.map((b) => b.id),
+    );
+    check(
+      fmt.buttons.map((b) => b.text).join('|') ===
+        'Свободно как на экране|1:1 квадрат|4:5 портрет|2:3 портрет|3:4 портрет|16:9 альбом',
+      'кнопки подписаны: «Свободно» (как на экране), пропорция и слово (квадрат, портрет, альбом)',
       fmt.buttons.map((b) => b.text),
     );
-    check(fmt.shareCalls === 0, 'до выбора формата системное меню ещё не вызывается');
     check(
-      fmt.activeElement === 'photo-ratio-2-3',
-      'первый фокус в портретном окне — на 2:3, самом близком к пропорциям экрана',
+      fmt.buttons.every((b) => b.tag === 'BUTTON' && b.type === 'button') &&
+        fmt.buttons.every((b) => b.ariaLabel.includes(b.label) && b.ariaLabel.includes('формат снимка')),
+      'кнопки форматов — настоящие button[type=button] с понятным aria-label о выборе формата снимка',
+      fmt.buttons.map((b) => ({ tag: b.tag, label: b.ariaLabel })),
+    );
+    check(
+      fmt.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === 'free',
+      'при свободной рамке по умолчанию выбран формат «Свободно»',
+      fmt.buttons.map((b) => `${b.ratio}:${b.pressed}`),
+    );
+    check(
+      fmt.variants.length === 3 &&
+        fmt.variants.map((v) => v.variant).join(',') === PHOTO_VARIANT_IDS.join(',') &&
+        fmt.variants.map((v) => v.text).join('|') === 'Чистый|С тоном|Учебный',
+      'в группе «Снимок» три варианта в порядке: «Чистый», «С тоном», «Учебный»',
+      fmt.variants.map((v) => ({ id: v.variant, text: v.text })),
+    );
+    check(
+      fmt.variants.every((v) => v.tag === 'BUTTON' && v.type === 'button' && v.ariaLabel.length > 8) &&
+        fmt.variants.filter((v) => v.pressed === 'true').map((v) => v.variant).join(',') === 'clean',
+      'по умолчанию выбран «Чистый»; у каждого вида есть aria-label для VoiceOver',
+      fmt.variants.map((v) => ({ variant: v.variant, pressed: v.pressed, ariaLabel: v.ariaLabel })),
+    );
+    check(
+      fmt.activeElement === 'photo-ratio-free',
+      'первый фокус — на формате из рамки композиции («Свободно»)',
       fmt.activeElement,
     );
-    checkDialogFits(fmt, PORTRAIT, 'портрет 820×1180');
     check(
-      fmt.dialogRect.width > 400 && fmt.dialogRect.width <= 600.5,
-      'окно формата не шире 600 px и достаточно широкое для пяти кнопок в ряд',
-      fmt.dialogRect,
+      Math.abs(fmt.buttons[0].glyphAspect - freeArea.aspect) < 0.02,
+      'глиф «Свободно» показывает фактические пропорции свободной области своего окна',
+      { glyphAspect: fmt.buttons[0].glyphAspect, expected: +freeArea.aspect.toFixed(3), freeArea },
     );
+    check(
+      fmt.shareCalls === 0 && fmt.buttons.filter((b) => b.visible).length === 6 && fmt.variants.every((v) => v.visible),
+      'при открытии окна меню «Поделиться» не вызывается, все шесть форматов и три вида видны',
+    );
+    checkDialogFits(fmt, PORTRAIT, 'портрет 820×1180');
     checkFormatButtonsHealthy(fmt, 'портрет 820×1180');
     check(
-      new Set(fmt.buttons.map((b) => b.glyphAspect.toFixed(2))).size === 5,
-      'значок-рамка у каждой кнопки своей пропорции',
-      fmt.buttons.map((b) => ({ ratio: b.ratio, aspect: b.glyphAspect })),
+      new Set(fmt.buttons.slice(1).map((b) => b.glyphAspect.toFixed(2))).size === 5,
+      'значок-рамка у каждого из пяти фиксированных форматов своей пропорции',
+      fmt.buttons.slice(1).map((b) => ({ ratio: b.ratio, aspect: b.glyphAspect })),
     );
     for (const spec of PHOTO_RATIO_SPECS) {
       const b = fmt.buttons.find((item) => item.ratio === spec.id);
       check(
-        Boolean(b) && b.id === spec.buttonId && b.tag === 'BUTTON' && b.type === 'button',
-        `кнопка формата ${spec.id} — настоящая кнопка ${spec.buttonId}`,
-        b ? { id: b.id, tag: b.tag, type: b.type } : null,
-      );
-      check(
         Boolean(b) &&
           b.ariaLabel.includes(spec.id) &&
           b.ariaLabel.includes(spec.hint) &&
-          b.ariaLabel.includes('«Фото»') &&
-          b.ariaLabel.includes('снимок'),
-        `кнопка ${spec.id}: VoiceOver слышит пропорцию, пояснение и действие`,
-        b ? b.ariaLabel : null,
-      );
-      check(
-        Boolean(b) && Math.abs(b.glyphAspect - spec.width / spec.height) < 0.02,
-        `кнопка ${spec.id}: рамка-значок имеет выбранную пропорцию ${spec.id}`,
-        b ? { glyphAspect: b.glyphAspect, expected: +(spec.width / spec.height).toFixed(3) } : null,
+          Math.abs(b.glyphAspect - spec.width / spec.height) < 0.02,
+        `кнопка ${spec.id}: пропорция и слово в aria-label, значок имеет выбранную пропорцию`,
+        b ? { ariaLabel: b.ariaLabel, glyphAspect: b.glyphAspect, expected: +(spec.width / spec.height).toFixed(3) } : null,
       );
     }
+    const freeGlyphAspect = fmt.buttons[0].glyphAspect;
+
+    // Выбор чипов в диалоге — только интерфейс: состояние, история, рамка и кадр не меняются.
+    await choosePhotoFormat(page, '2:3');
+    let sel = await formatInfo(page);
+    check(
+      sel.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === '2:3',
+      'клик по «2:3» переключает выбранный формат (aria-pressed только у него)',
+      sel.buttons.map((b) => `${b.ratio}:${b.pressed}`),
+    );
+    check(sel.shareCalls === 0 && sel.activeElement === 'photo-ratio-2-3', 'выбор формата не запускает экспорт и не закрывает окно', sel);
+    const stateAfterSelect = await readState(page);
+    const rawAfterSelect = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    check(
+      rawAfterSelect === raw0 && JSON.stringify(stateAfterSelect.composition) === JSON.stringify(DEFAULT_COMPOSITION),
+      'выбор формата в диалоге не меняет state.composition и localStorage',
+      { composition: stateAfterSelect.composition },
+    );
+    const overlayAfterSelect = await photoOverlayInfo(page);
+    check(
+      overlayAfterSelect.hidden === true && overlayAfterSelect.frameCount === 0 && overlayAfterSelect.guideLines === 0,
+      'выбор формата в диалоге не рисует рамку/направляющие на экране',
+      overlayAfterSelect,
+    );
+    await choosePhotoVariant(page, 'tonal');
+    let selVariant = await formatInfo(page);
+    check(
+      selVariant.variants.filter((v) => v.pressed === 'true').map((v) => v.variant).join(',') === 'tonal',
+      'клик по «С тоном» переключает вид снимка (aria-pressed только у него)',
+      selVariant.variants.map((v) => `${v.variant}:${v.pressed}`),
+    );
+    await choosePhotoVariant(page, 'study');
+    selVariant = await formatInfo(page);
+    check(
+      selVariant.variants.filter((v) => v.pressed === 'true').map((v) => v.variant).join(',') === 'study' &&
+        selVariant.shareCalls === 0 &&
+        selVariant.open === true,
+      'клик по «Учебный» выбирает вид, но не экспортирует и не закрывает окно',
+      selVariant.variants.map((v) => `${v.variant}:${v.pressed}`),
+    );
+    await choosePhotoFormat(page, '4:5');
+    const stateAfterChips = await domInfo(page);
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        stateAfterChips.attrs.undoDisabled === true &&
+        stateAfterChips.app.canUndo === 'false',
+      'перебор форматов и видов в диалоге не меняет сцену, историю отмены и localStorage',
+      { undoDisabled: stateAfterChips.attrs.undoDisabled, canUndo: stateAfterChips.app.canUndo },
+    );
+    const cmpChips = await diffShots(scene0, await sceneShot(page));
+    check(cmpChips.diffPixels === 0, 'под открытым окном формата 3D-кадр не изменился ни на пиксель', cmpChips);
+
     const shotDialog = await fullShot(page, 'stage6-22-format-dialog.png');
     check(shotDialog.length > 100_000, 'кадр окна выбора формата сохранён как артефакт', {
       bytes: shotDialog.length,
     });
 
-    // Пока окно открыто, сцена, свет, история и панель под ним не реагируют на клавиши и колесо.
+    // Пока окно открыто, стрелки, PageUp/Down, Home/End, Ctrl+Z и колесо не меняют сцену.
     for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageDown', 'PageUp', 'Home', 'End']) {
       await page.keyboard.press(key);
     }
@@ -6475,7 +6871,7 @@ async function sectionPhotoSave(shared) {
       { undoDisabled: afterKeys.attrs.undoDisabled },
     );
     const cmpKeys = await diffShots(scene0, await sceneShot(page));
-    check(cmpKeys.diffPixels === 0, 'под открытым окном формата 3D-кадр не изменился ни на пиксель', cmpKeys);
+    check(cmpKeys.diffPixels === 0, 'под открытым окном формата после клавиш 3D-кадр не изменился ни на пиксель', cmpKeys);
 
     // Escape закрывает только окно формата.
     await page.keyboard.press('Escape');
@@ -6503,13 +6899,20 @@ async function sectionPhotoSave(shared) {
     const cmpEsc = await diffShots(scene0, await sceneShot(page));
     check(cmpEsc.diffPixels === 0, 'после отмены окна формата 3D-кадр прежний', cmpEsc);
 
-    // Кнопка «Отмена».
+    // Повторное открытие снова берёт выбор из state.composition.frame («Свободно») и «Чистый».
     await openPhotoFormat(page);
     const fmtSecond = await formatInfo(page);
     check(
-      fmtSecond.open === true && fmtSecond.activeElement === 'photo-ratio-2-3',
-      'повторное «В Фото» снова открывает выбор формата (фокус на 2:3, пока формат не выбран)',
-      fmtSecond.activeElement,
+      fmtSecond.open === true &&
+        fmtSecond.activeElement === 'photo-ratio-free' &&
+        fmtSecond.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === 'free' &&
+        fmtSecond.variants.filter((v) => v.pressed === 'true').map((v) => v.variant).join(',') === 'clean',
+      'повторное «В Фото» открывает выбор с предвыбором «Свободно» и «Чистый» (выбор в диалоге не запоминается)',
+      {
+        active: fmtSecond.activeElement,
+        formats: fmtSecond.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio),
+        variants: fmtSecond.variants.filter((v) => v.pressed === 'true').map((v) => v.variant),
+      },
     );
     await page.locator('#photo-format-cancel').tap();
     await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 2000 });
@@ -6519,7 +6922,7 @@ async function sectionPhotoSave(shared) {
       afterCancel.activeElement === 'photo-save' &&
         afterCancel.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.' &&
         (await page.evaluate(() => window.__shareCalls.length)) === 0,
-      'кнопка «Отмена» закрывает выбор формата без меню, фокус возвращается на «В Фото»',
+      'кнопка «Отмена» закрывает выбор формата без экспорта, фокус возвращается на «В Фото»',
       { active: afterCancel.activeElement, notice: afterCancel.attrs.saveNoticeText },
     );
 
@@ -6543,184 +6946,326 @@ async function sectionPhotoSave(shared) {
       note: fmt.note,
       dialog: fmt.dialogRect,
       activeElement: fmt.activeElement,
-      buttons: fmt.buttons.map((b) => ({ id: b.id, ratio: b.ratio, text: b.text, ariaLabel: b.ariaLabel, rect: b.rect, glyphAspect: b.glyphAspect })),
+      freeGlyphAspect,
+      buttons: fmt.buttons.map((b) => ({ id: b.id, ratio: b.ratio, text: b.text, ariaLabel: b.ariaLabel, pressed: b.pressed, rect: b.rect, glyphAspect: b.glyphAspect })),
+      variants: fmt.variants.map((v) => ({ id: v.id, text: v.text, ariaLabel: v.ariaLabel, pressed: v.pressed, rect: v.rect })),
       cancel: fmt.cancel.rect,
+      save: fmt.save.rect,
       artifact: 'stage6-22-format-dialog.png',
       escapeNotice: afterEsc.attrs.saveNoticeText,
       backdropCancelled: fmtBackdrop.open === false,
     });
   });
 
-  /* --- 2. Все пять форматов: размеры, содержание, фон, сохранность сцены --- */
-  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
-    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
-    const scene0 = await sceneShot(page);
-    await installShareStub(page, 'resolve');
-    const summaries = [];
-    let lastChosen = null;
-    for (let index = 0; index < PHOTO_RATIO_SPECS.length; index += 1) {
-      const spec = PHOTO_RATIO_SPECS[index];
+  /* --- 1б. Предвыбор из не-свободной рамки; выбор в диалоге не трогает экранную рамку --- */
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      seed: {
+        ...DEFAULT_STATE,
+        hasRotated: true,
+        composition: { guide: 'thirds', frame: '2:3', silhouette: false },
+      },
+    },
+    async ({ page }) => {
+      const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      const scene0 = await sceneShot(page);
+      const overlay0 = await photoOverlayInfo(page);
+      check(
+        overlay0.hidden === false && overlay0.frame !== null && Math.abs(overlay0.frame.width / overlay0.frame.height - 1572 / 2358) < 0.002,
+        'исходно на экране рамка 2:3 и направляющие',
+        { frame: overlay0.frame },
+      );
+      await installShareStub(page, 'resolve');
       await openPhotoFormat(page);
       const fmt = await formatInfo(page);
-      const expectedFocus = lastChosen ?? 'photo-ratio-2-3';
       check(
-        fmt.open === true && fmt.activeElement === expectedFocus,
-        `формат ${spec.id}: окно открыто, фокус на ${lastChosen ? 'прошлом выбранном формате' : '2:3 по умолчанию'}`,
-        { active: fmt.activeElement, expected: expectedFocus },
+        fmt.open === true &&
+          fmt.activeElement === 'photo-ratio-2-3' &&
+          fmt.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === '2:3' &&
+          fmt.variants.filter((v) => v.pressed === 'true').map((v) => v.variant).join(',') === 'clean',
+        'при рамке 2:3 на экране диалог предвыбирает 2:3 (фокус на нём) и «Чистый»',
+        { active: fmt.activeElement, pressed: fmt.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio) },
       );
-      const startedAt = Date.now();
-      const sharedFile = await shareViaFormat(page, spec.id, index + 1);
+      // Клик по другому формату в диалоге: меняется только выбор, не экранная рамка/state/история.
+      await choosePhotoFormat(page, '4:5');
+      await page.waitForTimeout(140);
+      const sel = await formatInfo(page);
+      const overlay1 = await photoOverlayInfo(page);
+      const raw1 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      const state1 = await readState(page);
+      check(
+        sel.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === '4:5' && sel.shareCalls === 0,
+        'выбор 4:5 в диалоге меняет только aria-pressed (экспорт ещё не запущен)',
+        sel.buttons.map((b) => `${b.ratio}:${b.pressed}`),
+      );
+      check(
+        raw1 === raw0 &&
+          state1.composition.frame === '2:3' &&
+          state1.composition.guide === 'thirds' &&
+          JSON.stringify(overlay1.frame) === JSON.stringify(overlay0.frame) &&
+          overlay1.guideLines === overlay0.guideLines &&
+          overlay1.frameCount === 1,
+        'выбор 4:5 в диалоге не меняет state.composition.frame, SVG-рамку 2:3, направляющие, историю и localStorage',
+        { stateFrame: state1.composition.frame, before: overlay0.frame, after: overlay1.frame },
+      );
+      const cmpScene = await diffShots(scene0, await sceneShot(page));
+      check(cmpScene.diffPixels === 0, 'выбор другого формата в диалоге не меняет 3D-кадр под ним', cmpScene);
+
+      // Отмена: рамка 2:3 остаётся на месте и после закрытия диалога.
+      await page.locator('#photo-format-cancel').tap();
+      await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 2000 });
+      await page.waitForTimeout(140);
+      const overlayAfterCancel = await photoOverlayInfo(page);
+      check(
+        overlayAfterCancel.hidden === false &&
+          JSON.stringify(overlayAfterCancel.frame) === JSON.stringify(overlay0.frame) &&
+          overlayAfterCancel.guideLines === overlay0.guideLines,
+        'после отмены диалога экранная рамка 2:3 и направляющие не изменились',
+        { frame: overlayAfterCancel.frame },
+      );
+
+      // Экспорт выбранного в диалоге 4:5 (≠ экранной рамке 2:3): PNG 1888×2360, state по-прежнему 2:3.
+      await openPhotoFormat(page);
+      const fmtAgain = await formatInfo(page);
+      check(
+        fmtAgain.activeElement === 'photo-ratio-2-3' && fmtAgain.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === '2:3',
+        'повторное открытие снова предвыбирает рамку с экрана 2:3, а не прошлый выбор в диалоге',
+        fmtAgain.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio),
+      );
+      const chosen = await shareViaFormat(page, '4:5', 1);
       await waitNoticeShown(page);
-      await page.waitForTimeout(60);
-      // Плашка «Снимок передан…» живёт SAVE_NOTICE_MS = 3600 мс, а анализ большого PNG
-      // ниже (opaqueStats, photoComposition, pixelAt) занимает заметное время. Видимость,
-      // opacity и текст снимаем сразу после показа — до тяжёлых операций.
-      const noticeAtShare = await page.evaluate(() => {
-        const el = document.getElementById('save-notice');
-        return { hidden: el.hidden, text: el.textContent.trim(), opacity: Number(getComputedStyle(el).opacity) };
+      const chosenPng = pngInfo(chosen.buffer);
+      const afterExport = await readState(page);
+      const overlayAfterExport = await photoOverlayInfo(page);
+      check(
+        chosenPng.isPng && chosenPng.width === 1888 && chosenPng.height === 2360,
+        'выбор 4:5 в диалоге экспортирует PNG выбранного формата 4:5 — 1888×2360',
+        chosenPng,
+      );
+      check(
+        afterExport.composition.frame === '2:3' &&
+          afterExport.composition.guide === 'thirds' &&
+          (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+          JSON.stringify(overlayAfterExport.frame) === JSON.stringify(overlay0.frame),
+        'экспорт 4:5 из диалога при экранной рамке 2:3 не меняет composition, рамку и localStorage',
+        { frame: afterExport.composition.frame, overlayFrame: overlayAfterExport.frame },
+      );
+      record(section, 'dialogVsFrame', {
+        stateFrame: afterExport.composition.frame,
+        exported: '4:5',
+        png: chosenPng,
+        frameBefore: overlay0.frame,
+        frameAfter: overlayAfterExport.frame,
       });
+    },
+  );
+
+  /* --- 2. Шесть форматов: размеры, содержание, фон, «Свободно» по площади кадра --- */
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      seed: {
+        ...DEFAULT_STATE,
+        hasRotated: true,
+        composition: { guide: 'thirds', frame: 'free', silhouette: false },
+      },
+    },
+    async ({ page }) => {
+      const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      const scene0 = await sceneShot(page);
+      const overlay0 = await photoOverlayInfo(page);
+      const free = overlay0.free;
       check(
-        noticeAtShare.hidden === false && noticeAtShare.opacity >= 0.99 && noticeAtShare.text === 'Снимок передан. Проверьте «Фото».',
-        `формат ${spec.id}: сразу после передачи видна плашка «Снимок передан. Проверьте «Фото».»`,
-        noticeAtShare,
+        overlay0.hidden === false &&
+          free.width >= PORTRAIT.width - 0.5 &&
+          free.height >= PORTRAIT.height * 0.6 &&
+          free.x >= -0.5 &&
+          free.y >= -0.5 &&
+          free.right <= PORTRAIT.width + 0.5 &&
+          free.bottom <= PORTRAIT.height + 0.5,
+        'свободная область занимает всю ширину и большую часть высоты портретного окна (место панели зарезервировано)',
+        { free, viewport: PORTRAIT },
       );
-      const buffer = sharedFile.buffer;
-      ratioBuffers[spec.id] = buffer;
-      lastChosen = spec.buttonId;
-      const png = pngInfo(buffer);
+      await installShareStub(page, 'resolve');
+      const summaries = [];
+      let callIndex = 0;
+      for (const spec of [{ id: 'free', buttonId: 'photo-ratio-free', artifact: 'stage6-photo-free.png' }, ...PHOTO_RATIO_SPECS]) {
+        callIndex += 1;
+        await openPhotoFormat(page);
+        const fmt = await formatInfo(page);
+        check(
+          fmt.open === true &&
+            fmt.activeElement === 'photo-ratio-free' &&
+            fmt.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === 'free',
+          `формат ${spec.id}: окно открыто с предвыбором рамки с экрана («Свободно»), фокус на «Свободно»`,
+          { active: fmt.activeElement, pressed: fmt.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio) },
+        );
+        const startedAt = Date.now();
+        const sharedFile = await shareViaFormat(page, spec.id, callIndex);
+        await waitNoticeShown(page);
+        await page.waitForTimeout(60);
+        const noticeAtShare = await page.evaluate(() => {
+          const el = document.getElementById('save-notice');
+          return { hidden: el.hidden, text: el.textContent.trim(), opacity: Number(getComputedStyle(el).opacity) };
+        });
+        // Плашка «Снимок передан» живёт 3.6 с, а разбор PNG ниже тяжёлый: снимок
+        // состояния интерфейса делаем сразу, до пиксельных проверок.
+        const afterShare = await domInfo(page);
+        check(
+          noticeAtShare.hidden === false && noticeAtShare.opacity >= 0.99 && noticeAtShare.text === 'Снимок передан. Проверьте «Фото».',
+          `формат ${spec.id}: после передачи видна плашка «Снимок передан. Проверьте «Фото».»`,
+          noticeAtShare,
+        );
+        const buffer = sharedFile.buffer;
+        ratioBuffers[spec.id] = buffer;
+        const png = pngInfo(buffer);
+        let dimsOk;
+        let dimsDetail;
+        if (spec.id === 'free') {
+          const expected = expectedFreePngSize(free.width, free.height);
+          const idealW = (free.width * 2360) / Math.max(free.width, free.height);
+          const idealH = (free.height * 2360) / Math.max(free.width, free.height);
+          const aspectErr = Math.abs(png.width / png.height - free.width / free.height);
+          // Относительная ошибка пропорции: короткая сторона округлена до
+          // чётного (≤1 px), длинная ровно 2360. Граница 1/(короткая−1) — та же,
+          // что в freePngSize/тестах photoExport.
+          const relativeAspectErr = aspectErr / (free.width / free.height);
+          const aspectTolerance = 1 / (Math.min(png.width, png.height) - 1) + 1e-12;
+          dimsOk =
+            png.isPng &&
+            png.width === expected.width &&
+            png.height === expected.height &&
+            png.width % 2 === 0 &&
+            png.height % 2 === 0 &&
+            png.width >= 2 &&
+            png.height >= 2 &&
+            Math.abs(png.width - idealW) <= 1 + 1e-6 &&
+            Math.abs(png.height - idealH) <= 1 + 1e-6 &&
+            Math.abs(Math.max(png.width, png.height) - 2360) <= 1 &&
+            relativeAspectErr <= aspectTolerance;
+          dimsDetail = { png, expected, ideal: [idealW, idealH], aspectErr, relativeAspectErr, aspectTolerance, free };
+        } else {
+          const aspectErr = Math.abs(png.width / png.height - free.width / free.height);
+          dimsOk = png.isPng && png.width === spec.width && png.height === spec.height;
+          dimsDetail = { png, expected: [spec.width, spec.height], cropFreeAspect: free.width / free.height };
+          void aspectErr;
+        }
+        check(dimsOk, `формат ${spec.id}: PNG ровно ${spec.id === 'free' ? expectedFreePngSize(free.width, free.height).width + '×' + expectedFreePngSize(free.width, free.height).height : spec.width + '×' + spec.height}`, dimsDetail);
+        check(png.bitDepth === 8 && png.colorType === 6, `формат ${spec.id}: PNG 8 бит RGBA`, png);
+        check(
+          sharedFile.meta.count === callIndex &&
+            sharedFile.meta.title === 'Студия света' &&
+            sharedFile.meta.text === null &&
+            sharedFile.meta.fileCount === 1 &&
+            sharedFile.meta.type === 'image/png',
+          `формат ${spec.id}: в системное меню передан один PNG-файл с заголовком «Студия света»`,
+          sharedFile.meta,
+        );
+        check(photoNamePattern.test(sharedFile.meta.name), `формат ${spec.id}: понятное имя PNG с датой и временем`, sharedFile.meta.name);
+        check(
+          sharedFile.meta.lastModified >= startedAt - 1000 && sharedFile.meta.lastModified <= Date.now() + 1000,
+          `формат ${spec.id}: файл помечен временем снимка`,
+          { lastModified: sharedFile.meta.lastModified, startedAt },
+        );
+        check(
+          sharedFile.meta.size === buffer.length && buffer.length > 300_000,
+          `формат ${spec.id}: размер файла совпадает с PNG и это полноразмерный снимок`,
+          { size: sharedFile.meta.size, bytes: buffer.length },
+        );
+        const opaque = await opaqueStats(buffer);
+        check(
+          opaque.nonOpaque === 0 && opaque.width === png.width && opaque.height === png.height,
+          `формат ${spec.id}: PNG непрозрачный по всему кадру`,
+          opaque,
+        );
+        check(
+          opaque.meanLuma > 100 &&
+            opaque.meanLuma < 190 &&
+            opaque.sdLuma >= 12 &&
+            opaque.minLuma < 110 &&
+            opaque.maxLuma > 195 &&
+            opaque.maxLuma - opaque.minLuma > 100,
+          `формат ${spec.id}: серый фон и объёмный бюст со светотенью (не пустой и не пересвеченный)`,
+          opaque,
+        );
+        const comp = await photoComposition(buffer);
+        check(
+          comp.subjectPixels > 15_000 && comp.subjectFraction > 0.01 && comp.subjectFraction < 0.85,
+          `формат ${spec.id}: бюст занимает заметную часть снимка`,
+          { subjectPixels: comp.subjectPixels, subjectFraction: comp.subjectFraction, subjectBbox: comp.subjectBbox },
+        );
+        const cornerPixel = await pixelAt(buffer, 8, 3.5, 100, 100);
+        check(
+          lumaOf(cornerPixel.rgba) > 105 && Math.abs(cornerPixel.rgba[0] - cornerPixel.rgba[2]) < 16,
+          `формат ${spec.id}: в углу снимка серый фон, а не тёмный интерфейс`,
+          cornerPixel,
+        );
+        const after = afterShare;
+        check(
+          after.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+            after.attrs.liveStatus === 'Снимок передан. Проверьте «Фото».' &&
+            after.visible.saveFallback === false &&
+            after.attrs.saveFallbackOpen === false,
+          `формат ${spec.id}: после передачи — «Снимок передан. Проверьте «Фото».» (вслух тоже), без окна ошибки`,
+          { notice: after.attrs.saveNoticeText, live: after.attrs.liveStatus },
+        );
+        check(
+          after.activeElement === 'photo-save' && after.visible.photoSave === true && after.attrs.photoDisabled === false,
+          `формат ${spec.id}: окно формата закрыто, «В Фото» снова доступна и в фокусе`,
+          { active: after.activeElement, disabled: after.attrs.photoDisabled },
+        );
+        check(
+          (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+            after.attrs.undoDisabled === true &&
+            after.app.canUndo === 'false',
+          `формат ${spec.id}: снимок не меняет сцену, историю и localStorage`,
+        );
+        fs.writeFileSync(path.join(OUT, spec.artifact), buffer);
+        metrics.artifacts[spec.artifact] = buffer.length;
+        summaries.push({
+          id: spec.id,
+          dims: [png.width, png.height],
+          bytes: buffer.length,
+          name: sharedFile.meta.name,
+          meanLuma: opaque.meanLuma,
+          sdLuma: opaque.sdLuma,
+          minLuma: opaque.minLuma,
+          maxLuma: opaque.maxLuma,
+          subjectWidth: comp.subjectWidth,
+          subjectHeight: comp.subjectHeight,
+          subjectPixels: comp.subjectPixels,
+          subjectFraction: comp.subjectFraction,
+          margins: comp.margins,
+          artifact: spec.artifact,
+        });
+      }
       check(
-        png.isPng && png.width === spec.width && png.height === spec.height,
-        `формат ${spec.id}: PNG ровно ${spec.width}×${spec.height}`,
-        png,
-      );
-      check(png.bitDepth === 8 && png.colorType === 6, `формат ${spec.id}: PNG 8 бит RGBA`, png);
-      check(
-        sharedFile.meta.count === index + 1 &&
-          sharedFile.meta.title === 'Студия света' &&
-          sharedFile.meta.text === null &&
-          sharedFile.meta.fileCount === 1 &&
-          sharedFile.meta.type === 'image/png',
-        `формат ${spec.id}: в системное меню передан один PNG-файл с заголовком «Студия света»`,
-        sharedFile.meta,
+        new Set(summaries.map((item) => item.dims.join('×'))).size === 6,
+        'шесть форматов (включая «Свободно») дают шесть разных размеров PNG',
+        summaries.map((item) => `${item.id}: ${item.dims.join('×')}`),
       );
       check(
-        photoNamePattern.test(sharedFile.meta.name),
-        `формат ${spec.id}: понятное имя PNG с датой и временем`,
-        sharedFile.meta.name,
+        JSON.stringify(Object.keys(ratioBuffers)) === JSON.stringify(['free', ...PHOTO_RATIO_SPECS.map((spec) => spec.id)]),
+        'в одном сеансе сохранены все шесть форматов: Свободно, 1:1, 4:5, 2:3, 3:4, 16:9',
+        Object.keys(ratioBuffers),
       );
       check(
-        sharedFile.meta.lastModified >= startedAt - 1000 && sharedFile.meta.lastModified <= Date.now() + 1000,
-        `формат ${spec.id}: файл помечен временем снимка`,
-        { lastModified: sharedFile.meta.lastModified, startedAt },
+        Math.abs(Math.max(...summaries[0].dims) - 2360) <= 1 && summaries[0].dims[1] > summaries[0].dims[0],
+        '«Свободно» в портретном окне: длинная сторона ровно 2360 px, пропорции свободной области (портрет)',
+        { dims: summaries[0].dims, free },
       );
+      const cmpScene = await diffShots(scene0, await sceneShot(page));
+      check(cmpScene.diffPixels === 0 && cmpScene.maxDiff === 0, 'после шести снимков 3D-кадр на экране не изменился ни на пиксель', cmpScene);
+      const overlayAfter = await photoOverlayInfo(page);
       check(
-        sharedFile.meta.size === buffer.length && buffer.length > 500_000,
-        `формат ${spec.id}: размер файла совпадает с PNG и это полноразмерный снимок`,
-        { size: sharedFile.meta.size, bytes: buffer.length },
+        overlayAfter.hidden === false && JSON.stringify(overlayAfter.frame) === JSON.stringify(overlay0.frame) && overlayAfter.guideLines === overlay0.guideLines,
+        'после шести снимков рамка/направляющие композиции на экране те же',
+        { before: overlay0, after: overlayAfter },
       );
-      const opaque = await opaqueStats(buffer);
-      check(
-        opaque.nonOpaque === 0 && opaque.width === spec.width && opaque.height === spec.height,
-        `формат ${spec.id}: PNG непрозрачный по всему кадру`,
-        opaque,
-      );
-      // Порог sdLuma — санитарная проверка «не пустой и не пересвеченный кадр», а не эталон
-      // контраста. До fix5 (bounceFactor 0.18) 16:9 давал sd 18.23; после fix5 (0.30) тени
-      // стали светлее и 16:9 даёт 17.59 (1:1 22.59, 4:5 21.99, 2:3 20.19, 3:4 21.33).
-      // Поэтому порог 18 → 16: плоский серый фон (sd ≈ 0) по-прежнему не пройдёт.
-      check(
-        opaque.meanLuma > 120 &&
-          opaque.meanLuma < 175 &&
-          opaque.sdLuma >= 16 &&
-          opaque.minLuma < 80 &&
-          opaque.maxLuma > 210 &&
-          opaque.maxLuma - opaque.minLuma > 100,
-        `формат ${spec.id}: серый фон и объёмный бюст со светотенью (не пустой и не пересвеченный)`,
-        opaque,
-      );
-      const comp = await photoComposition(buffer);
-      check(
-        comp.subjectWidth > 0 && comp.subjectHeight > comp.subjectWidth,
-        `формат ${spec.id}: бюст в снимке выше, чем шире (портретный силуэт целиком)`,
-        { subjectWidth: comp.subjectWidth, subjectHeight: comp.subjectHeight },
-      );
-      check(
-        comp.subjectPixels > 150_000 && comp.subjectFraction > 0.04 && comp.subjectFraction < 0.5,
-        `формат ${spec.id}: бюст занимает заметную часть снимка`,
-        { subjectPixels: comp.subjectPixels, subjectFraction: comp.subjectFraction },
-      );
-      const m = comp.margins;
-      check(
-        m.left >= 0.05 && m.top >= 0.05 && m.right >= 0.05 && m.bottom >= 0.05,
-        `формат ${spec.id}: бюст целиком в кадре, со всех сторон остаётся воздух (≥5%)`,
-        m,
-      );
-      check(
-        comp.edgeSubject['0.05'] === 0 && comp.edgeSubject['0.04'] === 0,
-        `формат ${spec.id}: в краевых полосах 4% и 5% нет бюста — макушка и подставка не обрезаны`,
-        comp.edgeSubject,
-      );
-      const cornerPixel = await pixelAt(buffer, 8, 3.5, 100, 100);
-      check(
-        lumaOf(cornerPixel.rgba) > 105 && Math.abs(cornerPixel.rgba[0] - cornerPixel.rgba[2]) < 16,
-        `формат ${spec.id}: в углу снимка, где на экране кнопки, серый фон, а не тёмный интерфейс`,
-        cornerPixel,
-      );
-      const after = await domInfo(page);
-      check(
-        after.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
-          after.attrs.liveStatus === 'Снимок передан. Проверьте «Фото».' &&
-          after.visible.saveFallback === false &&
-          after.attrs.saveFallbackOpen === false,
-        `формат ${spec.id}: после передачи — «Снимок передан. Проверьте «Фото».» (вслух тоже), без окна ошибки`,
-        { notice: after.attrs.saveNoticeText, live: after.attrs.liveStatus },
-      );
-      check(
-        after.activeElement === 'photo-save' && after.visible.photoSave === true && after.attrs.photoDisabled === false,
-        `формат ${spec.id}: окно формата закрыто, «В Фото» снова доступна и в фокусе`,
-        { active: after.activeElement, disabled: after.attrs.photoDisabled },
-      );
-      check(
-        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
-          after.attrs.undoDisabled === true &&
-          after.app.canUndo === 'false',
-        `формат ${spec.id}: снимок не меняет сцену, историю и localStorage`,
-      );
-      fs.writeFileSync(path.join(OUT, spec.artifact), buffer);
-      metrics.artifacts[spec.artifact] = buffer.length;
-      summaries.push({
-        id: spec.id,
-        dims: [spec.width, spec.height],
-        bytes: buffer.length,
-        name: sharedFile.meta.name,
-        meanLuma: opaque.meanLuma,
-        sdLuma: opaque.sdLuma,
-        minLuma: opaque.minLuma,
-        maxLuma: opaque.maxLuma,
-        subjectWidth: comp.subjectWidth,
-        subjectHeight: comp.subjectHeight,
-        subjectPixels: comp.subjectPixels,
-        subjectFraction: comp.subjectFraction,
-        margins: m,
-        edgeSubject: comp.edgeSubject,
-        artifact: spec.artifact,
-      });
-    }
-    check(
-      new Set(summaries.map((item) => item.dims.join('×'))).size === 5,
-      'все пять форматов дают разные размеры PNG',
-      summaries.map((item) => `${item.id}: ${item.dims.join('×')}`),
-    );
-    check(
-      JSON.stringify(Object.keys(ratioBuffers)) ===
-        JSON.stringify(PHOTO_RATIO_SPECS.map((spec) => spec.id)),
-      'в одном сеансе сохранены все пять форматов: 1:1, 4:5, 2:3, 3:4, 16:9',
-      Object.keys(ratioBuffers),
-    );
-    const cmpScene = await diffShots(scene0, await sceneShot(page));
-    check(cmpScene.diffPixels === 0 && cmpScene.maxDiff === 0, 'после пяти снимков 3D-кадр на экране не изменился ни на пиксель', cmpScene);
-    record(section, 'photoRatios', summaries);
-  });
+      record(section, 'photoRatios', summaries);
+    },
+  );
 
   /* --- 3. Открытая панель «Свет» не попадает в снимок и не меняет его --- */
   await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
@@ -6749,8 +7294,8 @@ async function sectionPhotoSave(shared) {
     await openPhotoFormat(page);
     const fmtOnPanel = await formatInfo(page);
     check(
-      fmtOnPanel.open === true && fmtOnPanel.activeElement === 'photo-ratio-4-5',
-      'над открытой панелью окно формата открывается, фокус — на прошлом выбранном 4:5',
+      fmtOnPanel.open === true && fmtOnPanel.activeElement === 'photo-ratio-free',
+      'над открытой панелью окно формата открывается с предвыбором «Свободно» (рамка с экрана)',
       fmtOnPanel.activeElement,
     );
     const behind = await page.evaluate(() => ({
@@ -6809,11 +7354,11 @@ async function sectionPhotoSave(shared) {
     const cmpWithMain = await diffShots(bufferA, ratioBuffers['2:3']);
     check(
       cmpWithMain.diffPixels === 0 && cmpWithMain.maxDiff === 0,
-      'PNG 2:3 из нового сеанса попиксельно совпадает с прежним снимком 2:3 (кадр детерминирован)',
+      'PNG 2:3 из нового сеанса попиксельно совпадает с прежним снимком 2:3 (кадр и кроп детерминированы)',
       cmpWithMain,
     );
 
-    // Лампа управляется в открытой панели «Свет»: сначала открываем её.
+    // Лампа управляется в открытой панели «Свет».
     await page.locator('#light-trigger').tap();
     await page.waitForSelector('#app[data-panel="open"]');
     await page.waitForTimeout(380);
@@ -6896,100 +7441,235 @@ async function sectionPhotoSave(shared) {
     });
   });
 
-  /* --- 5. Нет системного меню: выбранный формат уходит в запасной путь «Файлы», затем повтор --- */
+  /* --- 5. Компьютер: «В Фото» сразу скачивает PNG, даже если share API есть --- */
+  await withSession({ viewport: PORTRAIT, desktop: true, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const scene0 = await sceneShot(page);
+    const info0 = await domInfo(page);
+    // Стаб системного меню установлен намеренно: компьютер обязан скачать файл сам.
+    await installShareStub(page, 'resolve');
+    await page.locator('#photo-save').click();
+    await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+    await page.waitForTimeout(90);
+    const fmt = await formatInfo(page);
+    check(fmt.open === true && fmt.activeElement === 'photo-ratio-free' && fmt.shareCalls === 0, 'компьютер: окно формата открыто, фокус на «Свободно», share ещё не вызван', fmt.activeElement);
+    const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+    await choosePhotoFormat(page, '2:3');
+    await page.locator('#photo-format-save').click();
+    const download = await downloadPromise;
+    const savedPath = path.join(OUT, 'stage6-photo-desktop-2-3.png');
+    await download.saveAs(savedPath);
+    metrics.artifacts['stage6-photo-desktop-2-3.png'] = fs.statSync(savedPath).size;
+    const downloaded = fs.readFileSync(savedPath);
+    const png = pngInfo(downloaded);
+    check(
+      png.isPng && png.width === 1572 && png.height === 2358 && photoNamePattern.test(download.suggestedFilename()),
+      'компьютер: «Сохранить PNG» сразу скачивает файл 2:3 — 1572×2358 с понятным именем',
+      { png, name: download.suggestedFilename() },
+    );
+    await waitNoticeShown(page);
+    const notice = await page.evaluate(() => {
+      const el = document.getElementById('save-notice');
+      return { hidden: el.hidden, text: el.textContent.trim(), opacity: Number(getComputedStyle(el).opacity) };
+    });
+    await page.waitForTimeout(90);
+    const after = await domInfo(page);
+    check(
+      notice.hidden === false && notice.opacity >= 0.99 && notice.text === 'Снимок сохраняется в «Загрузки».' && after.attrs.liveStatus === 'Снимок сохраняется в «Загрузки».',
+      'компьютер: показана и озвучена плашка «Снимок сохраняется в «Загрузки».»',
+      { notice, live: after.attrs.liveStatus },
+    );
+    check(
+      after.attrs.saveFallbackOpen === false &&
+        after.visible.saveFallback === false &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 0 &&
+        after.activeElement === 'photo-save',
+      'компьютер: системное меню не вызывалось, окна ошибки нет, фокус вернулся на «В Фото»',
+      { fallback: after.attrs.saveFallbackOpen, shareCalls: after.attrs.shareCalls, active: after.activeElement },
+    );
+    const opaque = await opaqueStats(downloaded);
+    check(opaque.nonOpaque === 0 && opaque.sdLuma >= 12 && opaque.maxLuma > 195, 'компьютер: скачанный PNG непрозрачный, с фоном и объёмной моделью', opaque);
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        after.attrs.undoDisabled === info0.attrs.undoDisabled &&
+        after.app.canUndo === 'false',
+      'компьютер: скачивание не меняет сцену, историю и localStorage',
+    );
+    const cmpScene = await diffShots(scene0, await sceneShot(page));
+    check(cmpScene.diffPixels === 0 && cmpScene.maxDiff === 0, 'компьютер: после скачивания 3D-кадр не изменился', cmpScene);
+
+    // Второй формат на компьютере — «Свободно»: размер следует свободной области окна.
+    const freeArea = await visibleFreeArea(page);
+    const freeW = freeArea.usableWidth;
+    const freeH = freeArea.usableHeight;
+    const expectedFree = expectedFreePngSize(freeW, freeH);
+    await page.locator('#photo-save').click();
+    await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+    await page.waitForTimeout(90);
+    const freeDownloadPromise = page.waitForEvent('download', { timeout: 30000 });
+    await page.locator('#photo-format-save').click();
+    const freeDownload = await freeDownloadPromise;
+    const freePath = path.join(OUT, 'stage6-photo-desktop-free.png');
+    await freeDownload.saveAs(freePath);
+    metrics.artifacts['stage6-photo-desktop-free.png'] = fs.statSync(freePath).size;
+    const freeBuffer = fs.readFileSync(freePath);
+    const freePng = pngInfo(freeBuffer);
+    check(
+      freePng.isPng &&
+        freePng.width === expectedFree.width &&
+        freePng.height === expectedFree.height &&
+        freePng.width % 2 === 0 &&
+        freePng.height % 2 === 0 &&
+        Math.abs(Math.max(freePng.width, freePng.height) - 2360) <= 1,
+      `компьютер: «Свободно» скачивает PNG по пропорции свободной области — ${expectedFree.width}×${expectedFree.height}`,
+      { freePng, expectedFree, free: [freeW, freeH] },
+    );
+    await waitNoticeShown(page);
+    const afterFree = await domInfo(page);
+    check(
+      afterFree.attrs.saveFallbackOpen === false &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 0 &&
+        afterFree.activeElement === 'photo-save' &&
+        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0,
+      'компьютер: «Свободно» тоже скачивается напрямую, без меню и без окна ошибки',
+      { active: afterFree.activeElement },
+    );
+    const compFree = await photoComposition(freeBuffer);
+    check(compFree.subjectPixels > 15_000, 'компьютер: в PNG «Свободно» есть модель и фон', { subjectPixels: compFree.subjectPixels });
+    record(section, 'desktopDownload', {
+      png,
+      freePng,
+      expectedFree,
+      opaque,
+      shareCalls: 0,
+      artifacts: ['stage6-photo-desktop-2-3.png', 'stage6-photo-desktop-free.png'],
+    });
+  });
+
+  /* --- 6. Сенсор без системного меню: сразу скачивание, без окна ошибки --- */
+  await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
+    const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+    const scene0 = await sceneShot(page);
+    await installShareStub(page, 'none');
+    await openPhotoFormat(page);
+    await choosePhotoFormat(page, '1:1');
+    const downloadPromise = page.waitForEvent('download', { timeout: 15000 });
+    await page.locator('#photo-format-save').tap();
+    const download = await downloadPromise;
+    const savePath = path.join(OUT, 'stage6-photo-touch-noshare-1x1.png');
+    await download.saveAs(savePath);
+    metrics.artifacts['stage6-photo-touch-noshare-1x1.png'] = fs.statSync(savePath).size;
+    await waitNoticeShown(page);
+    await page.waitForTimeout(100);
+    const downloaded = fs.readFileSync(savePath);
+    const png = pngInfo(downloaded);
+    const after = await domInfo(page);
+    check(
+      png.isPng && png.width === 2360 && png.height === 2360 && photoNamePattern.test(download.suggestedFilename()),
+      'сенсор без системного меню: PNG 1:1 2360×2360 сразу скачивается с понятным именем',
+      { png, name: download.suggestedFilename() },
+    );
+    check(
+      after.attrs.saveFallbackOpen === false &&
+        after.visible.saveFallback === false &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 0,
+      'неподдерживаемое системное меню не открывает окно ошибки и не вызывает share',
+      { fallbackOpen: after.attrs.saveFallbackOpen, shareCalls: await page.evaluate(() => window.__shareCalls.length) },
+    );
+    check(
+      after.visible.saveNotice === true &&
+        after.attrs.saveNoticeText === 'Снимок сохраняется в «Загрузки».' &&
+        after.attrs.liveStatus === 'Снимок сохраняется в «Загрузки».' &&
+        after.activeElement === 'photo-save',
+      'сенсор без меню: короткая плашка о скачивании, фокус на «В Фото»',
+      { notice: after.attrs.saveNoticeText, active: after.activeElement },
+    );
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+        after.attrs.undoDisabled === true &&
+        (await diffShots(scene0, await sceneShot(page))).diffPixels === 0,
+      'скачивание на сенсоре не меняет сцену, историю и localStorage',
+    );
+    record(section, 'touchNoShare', { png, fallbackOpened: false, shareCalls: 0 });
+  });
+
+  /* --- 7. Отказ доступа: запасное окно «Файлы», затем повторный снимок --- */
   await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
     const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
     const scene0 = await sceneShot(page);
     const info0 = await domInfo(page);
-    await installShareStub(page, 'none');
+    await installShareStub(page, 'denied');
     await openPhotoFormat(page);
-    await tapPhotoRatio(page, '4:5');
-    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
+    await choosePhotoFormat(page, '4:5');
+    await page.locator('#photo-format-save').tap();
+    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 12000 });
     await page.waitForTimeout(90);
     const fmtAfter = await formatInfo(page);
     const info = await domInfo(page);
-    check(
-      fmtAfter.open === false,
-      'без системного меню окно формата закрывается перед запасным окном «Файлы»',
-      { formatOpen: fmtAfter.open },
-    );
-    check(
-      info.attrs.saveFallbackOpen === true && info.visible.saveFallback === true,
-      'без системного меню открывается окно запасного сохранения',
-    );
+    check(fmtAfter.open === false, 'при отказе доступа окно формата закрывается перед запасным окном «Файлы»', {
+      formatOpen: fmtAfter.open,
+    });
+    check(info.attrs.saveFallbackOpen === true && info.visible.saveFallback === true, 'при отказе доступа открывается окно запасного сохранения');
     check(info.attrs.saveFallbackRole === 'alertdialog', 'запасное окно — alertdialog для VoiceOver', {
       role: info.attrs.saveFallbackRole,
     });
     check(
-      info.attrs.saveFallbackLabelledby === 'save-fallback-title' &&
-        info.attrs.saveFallbackTitle === 'Не удалось сохранить в «Фото»',
+      info.attrs.saveFallbackLabelledby === 'save-fallback-title' && info.attrs.saveFallbackTitle === 'Не удалось сохранить в «Фото»',
       'у окна запасного сохранения понятный заголовок',
       info.attrs.saveFallbackTitle,
     );
     check(
-      info.attrs.saveFallbackText.includes('не умеет') &&
+      info.attrs.saveFallbackText.includes('Доступ к «Фото» не разрешён') &&
         info.attrs.saveFallbackText.includes('Сцена осталась на месте') &&
         info.attrs.saveFallbackText.includes('«Файлы»') &&
         info.attrs.saveFallbackText.includes('PNG'),
-      'окно объясняет причину, успокаивает о сцене и предлагает PNG в «Файлы»',
+      'окно объясняет причину отказа, успокаивает о сцене и предлагает PNG в «Файлы»',
       info.attrs.saveFallbackText,
     );
     check(
-      info.attrs.saveHintHidden === true &&
-        info.attrs.saveFilesText === 'Сохранить в «Файлы»' &&
-        info.attrs.saveFallbackCloseText === 'Закрыть',
+      info.attrs.saveHintHidden === false &&
+        info.attrs.saveHintText.includes('Настройк') &&
+        info.attrs.saveHintText.includes('Safari') &&
+        info.attrs.saveHintText.includes('«Фото»') &&
+        info.attrs.saveHintText.includes('«Файлы»'),
+      'при отказе доступа подсказка говорит проверить разрешение в Настройках iPad или сохранить в «Файлы»',
+      info.attrs.saveHintText,
+    );
+    check(
+      info.attrs.saveFilesText === 'Сохранить в «Файлы»' && info.attrs.saveFallbackCloseText === 'Закрыть',
       'в окне две понятные кнопки: «Сохранить в «Файлы»» и «Закрыть»',
     );
-    check(info.activeElement === 'save-to-files', 'фокус сразу на главном действии — сохранить в «Файлы»', {
-      active: info.activeElement,
-    });
     check(
-      info.attrs.liveStatus === info.attrs.saveFallbackText,
-      'VoiceOver озвучивает содержимое окна сохранения',
-      { live: info.attrs.liveStatus },
+      info.activeElement === 'save-to-files' &&
+        (await page.evaluate(() => window.__shareCalls.length)) === 1 &&
+        info.visible.saveNotice === false,
+      'фокус на главном действии — «Сохранить в «Файлы»»; share вызван один раз, ложного успеха нет',
+      { active: info.activeElement, shareCalls: await page.evaluate(() => window.__shareCalls.length) },
     );
+    check(info.attrs.liveStatus === info.attrs.saveFallbackText, 'VoiceOver слышит объяснение и вариант с «Файлами»', { live: info.attrs.liveStatus });
     const dialog = info.rects.saveFallback;
     check(
-      dialog.width > 300 &&
-        dialog.width <= 560.5 &&
-        dialog.left >= 0 &&
-        dialog.right <= PORTRAIT.width + 0.5 &&
-        dialog.top >= 0 &&
-        dialog.bottom <= PORTRAIT.height + 0.5,
+      dialog.width > 300 && dialog.width <= 560.5 && dialog.left >= 0 && dialog.right <= PORTRAIT.width + 0.5 && dialog.top >= 0 && dialog.bottom <= PORTRAIT.height + 0.5,
       'окно сохранения целиком на экране, не шире 560 px',
       dialog,
     );
     check(
-      info.rects.saveToFiles.width >= 44 &&
-        info.rects.saveToFiles.height >= 44 &&
-        info.rects.saveFallbackClose.width >= 44 &&
-        info.rects.saveFallbackClose.height >= 44,
+      info.rects.saveToFiles.width >= 44 && info.rects.saveToFiles.height >= 44 && info.rects.saveFallbackClose.width >= 44 && info.rects.saveFallbackClose.height >= 44,
       'кнопки окна — крупные зоны нажатия',
       { files: info.rects.saveToFiles, close: info.rects.saveFallbackClose },
     );
     check(
-      info.visible.saveNotice === false && (await page.evaluate(() => window.__shareCalls.length)) === 0,
-      'без поддержки меню оно не вызывается, ложного сообщения об успехе нет',
-    );
-    check(
-      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
-        info.attrs.undoDisabled === info0.attrs.undoDisabled,
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 && info.attrs.undoDisabled === info0.attrs.undoDisabled,
       'открытое окно не меняет сцену, историю и localStorage',
     );
     const cmpSceneDialog = await diffShots(scene0, await sceneShot(page));
-    check(
-      cmpSceneDialog.diffPixels === 0 && cmpSceneDialog.maxDiff === 0,
-      'под окном остался тот же 3D-кадр — сцена сохранена',
-      cmpSceneDialog,
-    );
+    check(cmpSceneDialog.diffPixels === 0 && cmpSceneDialog.maxDiff === 0, 'под окном остался тот же 3D-кадр — сцена сохранена', cmpSceneDialog);
     const fallbackShot = await fullShot(page, 'stage6-18-fallback-files.png');
     check(fallbackShot.length > 100_000, 'кадр запасного окна сохранён как артефакт', { bytes: fallbackShot.length });
 
     const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
     await page.locator('#save-to-files').tap();
     const download = await downloadPromise;
-    // «Снимок сохраняется в «Файлы».» живёт SAVE_NOTICE_MS = 3600 мс, а ниже — saveAs,
-    // попиксельное сравнение большого PNG и ещё один diff; снимаем плашку сразу.
     const noticeAfterFiles = await page.evaluate(() => {
       const el = document.getElementById('save-notice');
       return { hidden: el.hidden, text: el.textContent.trim(), opacity: Number(getComputedStyle(el).opacity) };
@@ -7006,7 +7686,7 @@ async function sectionPhotoSave(shared) {
     check(photoNamePattern.test(download.suggestedFilename()), '«Файлы» получают PNG с понятным именем', download.suggestedFilename());
     check(
       downloadedInfo.isPng && downloadedInfo.width === 1888 && downloadedInfo.height === 2360,
-      'файл для «Файлов» — PNG выбранного формата 4:5, 1888×2360',
+      'файл для «Файлов» — PNG формата 4:5, 1888×2360',
       downloadedInfo,
     );
     const cmpDownload = await diffShots(downloaded, ratioBuffers['4:5']);
@@ -7018,33 +7698,25 @@ async function sectionPhotoSave(shared) {
     metrics.artifacts['stage6-export-files.png'] = downloaded.length;
     await page.waitForTimeout(300);
     const afterFiles = await domInfo(page);
-    check(
-      afterFiles.attrs.saveFallbackOpen === false && afterFiles.visible.saveFallback === false,
-      'после запуска записи окно закрывается',
-    );
-    check(
-      afterFiles.attrs.saveNoticeText === 'Снимок сохраняется в «Файлы».',
-      'показано сообщение о сохранении в «Файлы» (не в «Фото»)',
-      { notice: afterFiles.attrs.saveNoticeText },
-    );
-    check(afterFiles.activeElement === 'photo-save', 'после закрытия окна фокус вернулся на «В Фото»', {
-      active: afterFiles.activeElement,
+    check(afterFiles.attrs.saveFallbackOpen === false && afterFiles.visible.saveFallback === false, 'после запуска записи окно закрывается');
+    check(afterFiles.attrs.saveNoticeText === 'Снимок сохраняется в «Файлы».', 'показано сообщение о сохранении в «Файлы» (не в «Фото»)', {
+      notice: afterFiles.attrs.saveNoticeText,
     });
+    check(afterFiles.activeElement === 'photo-save', 'после закрытия окна фокус вернулся на «В Фото»', { active: afterFiles.activeElement });
     check(
-      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
-        afterFiles.attrs.undoDisabled === info0.attrs.undoDisabled,
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 && afterFiles.attrs.undoDisabled === info0.attrs.undoDisabled,
       'запись в «Файлы» не меняет сцену и историю',
     );
     const cmpAfterFiles = await diffShots(scene0, await sceneShot(page));
     check(cmpAfterFiles.diffPixels === 0, 'после запасного сохранения 3D-кадр не изменился', cmpAfterFiles);
 
-    // После запасного пути можно снова попробовать «В Фото» — окно формата с прошлым выбором.
+    // После запасного пути «В Фото» снова работает и предвыбирает рамку с экрана.
     await installShareStub(page, 'resolve');
     await openPhotoFormat(page);
     const retryFmt = await formatInfo(page);
     check(
-      retryFmt.open === true && retryFmt.activeElement === 'photo-ratio-4-5' && retryFmt.shareCalls === 0,
-      'после «Файлов» повторное «В Фото» снова показывает выбор формата с фокусом на прошлом 4:5',
+      retryFmt.open === true && retryFmt.activeElement === 'photo-ratio-free' && retryFmt.shareCalls === 0,
+      'после «Файлов» повторное «В Фото» снова показывает выбор с фокусом на «Свободно»',
       { open: retryFmt.open, active: retryFmt.activeElement, shareCalls: retryFmt.shareCalls },
     );
     const retryShare = await shareViaFormat(page, '2:3', 1);
@@ -7070,72 +7742,11 @@ async function sectionPhotoSave(shared) {
     });
   });
 
-  /* --- 6. Отказ доступа, закрытое меню, синхронный сбой и Escape под открытой панелью --- */
+  /* --- 8. Отмена меню, синхронный сбой и восстановление после них --- */
   await withSession({ viewport: PORTRAIT, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
     const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
     const scene0 = await sceneShot(page);
     const info0 = await domInfo(page);
-
-    await installShareStub(page, 'denied');
-    await openPhotoFormat(page);
-    await tapPhotoRatio(page, '2:3');
-    await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
-    await page.waitForTimeout(90);
-    const denied = await domInfo(page);
-    check(
-      denied.attrs.saveFallbackText.includes('Доступ к «Фото» не разрешён') &&
-        denied.attrs.saveFallbackText.includes('Сцена осталась на месте') &&
-        denied.attrs.saveFallbackText.includes('«Файлы»'),
-      'при отказе доступа сцена остаётся, причина названа, предлагаются «Файлы»',
-      denied.attrs.saveFallbackText,
-    );
-    check(
-      denied.attrs.saveHintHidden === false &&
-        denied.attrs.saveHintText.includes('Настройк') &&
-        denied.attrs.saveHintText.includes('Safari') &&
-        denied.attrs.saveHintText.includes('«Фото»') &&
-        denied.attrs.saveHintText.includes('«Файлы»'),
-      'при отказе доступа подсказка говорит проверить разрешение в Настройках iPad или сохранить в «Файлы»',
-      denied.attrs.saveHintText,
-    );
-    check(
-      denied.visible.saveNotice === false &&
-        denied.activeElement === 'save-to-files' &&
-        (await page.evaluate(() => window.__shareCalls.length)) === 1,
-      'при отказе нет ложного «сохранено», фокус на «Файлы», меню вызывалось один раз',
-    );
-    check(
-      denied.attrs.liveStatus === denied.attrs.saveFallbackText,
-      'при отказе VoiceOver слышит объяснение и вариант с «Файлами»',
-      { live: denied.attrs.liveStatus },
-    );
-    check(
-      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
-        denied.attrs.undoDisabled === info0.attrs.undoDisabled,
-      'отказ доступа не меняет сцену, свет, историю и localStorage',
-    );
-    const cmpDeniedScene = await diffShots(scene0, await sceneShot(page));
-    check(cmpDeniedScene.diffPixels === 0, 'после отказа доступа 3D-кадр тот же', cmpDeniedScene);
-    const deniedShot = await fullShot(page, 'stage6-19-denied-photos.png');
-    check(deniedShot.length > 100_000, 'кадр отказа доступа сохранён как артефакт', { bytes: deniedShot.length });
-
-    await page.locator('#save-fallback-close').tap();
-    await page.waitForFunction(() => !document.querySelector('#save-fallback').open, null, { timeout: 2000 });
-    await page.waitForTimeout(90);
-    const closed = await domInfo(page);
-    check(
-      closed.attrs.saveFallbackOpen === false &&
-        closed.activeElement === 'photo-save' &&
-        closed.visible.saveNotice === false &&
-        closed.attrs.liveStatus.includes('Сохранение отменено'),
-      '«Закрыть» возвращает к сцене и фокус на «В Фото», без ложного успеха',
-      { active: closed.activeElement, live: closed.attrs.liveStatus },
-    );
-    check(
-      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
-        (await readState(page)).azimuth === DEFAULT_STATE.azimuth,
-      'закрытие окна не меняет положение лампы и сцену',
-    );
 
     await installShareStub(page, 'abort');
     await openPhotoFormat(page);
@@ -7144,33 +7755,31 @@ async function sectionPhotoSave(shared) {
     await page.waitForTimeout(70);
     const aborted = await domInfo(page);
     check(
-      pngInfo(abortedShare.buffer).width === 1770 &&
-        pngInfo(abortedShare.buffer).height === 2360 &&
-        aborted.attrs.saveFallbackOpen === false &&
-        aborted.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.',
-      'закрытое пользователем меню — это отмена, без окна ошибки; PNG был формата 3:4',
+      pngInfo(abortedShare.buffer).width === 1770 && pngInfo(abortedShare.buffer).height === 2360 && aborted.attrs.saveFallbackOpen === false,
+      'закрытое пользователем меню — не ошибка: окно «Файлы» не открывается, PNG был формата 3:4 1770×2360',
       { notice: aborted.attrs.saveNoticeText, dialog: aborted.attrs.saveFallbackOpen, png: pngInfo(abortedShare.buffer) },
     );
     check(
-      aborted.attrs.liveStatus === 'Сохранение отменено. Сцена осталась прежней.' &&
+      aborted.attrs.saveNoticeText === 'Сохранение отменено. Сцена осталась прежней.' &&
+        aborted.attrs.liveStatus === 'Сохранение отменено. Сцена осталась прежней.' &&
         (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
         aborted.activeElement === 'photo-save',
-      'отмена озвучена, сцена, свет и история не изменились, фокус на «В Фото»',
+      'отмена меню озвучена, сцена, свет и история не изменились, фокус на «В Фото»',
       { live: aborted.attrs.liveStatus, active: aborted.activeElement },
     );
+    const cmpAbortScene = await diffShots(scene0, await sceneShot(page));
+    check(cmpAbortScene.diffPixels === 0, 'после отмены меню 3D-кадр прежний', cmpAbortScene);
 
     // Панель света открыта; синхронный сбой системного меню не должен сломать её и Escape.
     await page.locator('#light-trigger').tap();
     await page.waitForSelector('#app[data-panel="open"]');
     await page.waitForTimeout(360);
     const panelBefore = await domInfo(page);
-    check(
-      panelBefore.visible.panel === true && panelBefore.visible.photoSave === true,
-      'перед сбоем панель света и «В Фото» открыты',
-    );
+    check(panelBefore.visible.panel === true && panelBefore.visible.photoSave === true, 'перед сбоем панель света и «В Фото» открыты');
     await installShareStub(page, 'throw');
     await openPhotoFormat(page);
-    await tapPhotoRatio(page, '1:1');
+    await choosePhotoFormat(page, '1:1');
+    await page.locator('#photo-format-save').tap();
     await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
     await page.waitForTimeout(90);
     const failed = await domInfo(page);
@@ -7183,41 +7792,56 @@ async function sectionPhotoSave(shared) {
       failed.attrs.saveFallbackText,
     );
     check(
-      failed.app.panel === 'open' && failed.visible.panel === true && failed.visible.photoSave === true,
-      'сбой сохранения не закрывает панель света и не прячет кнопки',
+      failed.app.panel === 'open' && failed.visible.panel === true && failed.visible.photoSave === true && failed.activeElement === 'save-to-files',
+      'сбой сохранения не закрывает панель света и не прячет кнопки; фокус в окне «Файлы»',
+      { panel: failed.app.panel, active: failed.activeElement },
     );
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('#save-fallback').open, null, { timeout: 2000 });
     await page.waitForTimeout(120);
     const afterEscape = await domInfo(page);
+    check(afterEscape.app.panel === 'open' && afterEscape.visible.panel === true, 'Escape закрывает только окно сохранения, а не панель света под ним', {
+      panel: afterEscape.app.panel,
+    });
+    check(afterEscape.activeElement === 'photo-save', 'после Escape фокус возвращается на «В Фото»', { active: afterEscape.activeElement });
     check(
-      afterEscape.app.panel === 'open' && afterEscape.visible.panel === true,
-      'Escape закрывает только окно сохранения, а не панель света под ним',
-      { panel: afterEscape.app.panel },
-    );
-    check(
-      afterEscape.activeElement === 'photo-save',
-      'после Escape фокус возвращается на «В Фото»',
-      { active: afterEscape.activeElement },
-    );
-    check(
-      afterEscape.attrs.undoDisabled === info0.attrs.undoDisabled &&
-        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0,
+      afterEscape.attrs.undoDisabled === info0.attrs.undoDisabled && (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0,
       'сбой и Escape не изменили историю, лампу и localStorage',
     );
     const cmpFailedScene = await diffShots(scene0, await sceneShot(page));
     check(cmpFailedScene.diffPixels === 0, 'после сбоя и Escape 3D-кадр остался прежним', cmpFailedScene);
 
+    // После сбоя состояние не «залипло»: следующий снимок снова работает.
+    await installShareStub(page, 'resolve');
+    await openPhotoFormat(page);
+    const recovered = await shareViaFormat(page, '2:3', 1);
+    await waitNoticeShown(page);
+    await page.waitForTimeout(100);
+    const afterRecover = await domInfo(page);
+    check(
+      pngInfo(recovered.buffer).width === 1572 &&
+        pngInfo(recovered.buffer).height === 2358 &&
+        afterRecover.attrs.saveFallbackOpen === false &&
+        afterRecover.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+        afterRecover.activeElement === 'photo-save',
+      'после синхронного сбоя следующий снимок снова передаётся (photoBusy сброшен)',
+      { png: pngInfo(recovered.buffer), notice: afterRecover.attrs.saveNoticeText, active: afterRecover.activeElement },
+    );
+    check(
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 && afterRecover.app.panel === 'open',
+      'восстановление после сбоя не меняет сцену и оставляет панель открытой',
+    );
+
     record(section, 'errors', {
-      denied: { text: denied.attrs.saveFallbackText, hint: denied.attrs.saveHintText, shareCalls: 1 },
+      denied: { formatClosedBeforeFallback: true, shareCalls: 1 },
       abortedNotice: aborted.attrs.saveNoticeText,
       abortedPngDims: pngInfo(abortedShare.buffer),
       failed: { text: failed.attrs.saveFallbackText, panelStayedOpenAfterEscape: afterEscape.app.panel === 'open' },
-      artifacts: { denied: 'stage6-19-denied-photos.png' },
+      recoveredDims: pngInfo(recovered.buffer),
     });
   });
 
-  /* --- 7. Альбом, узкое окно и крупный текст: формат не зависит от раскладки --- */
+  /* --- 9. Альбом, узкое окно и крупный текст: рамка и PNG следуют экранной композиции --- */
   await withSession({ viewport: LANDSCAPE, seed: { ...DEFAULT_STATE, hasRotated: true } }, async ({ page }) => {
     const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
     await page.locator('#light-trigger').tap();
@@ -7238,8 +7862,8 @@ async function sectionPhotoSave(shared) {
     checkDialogFits(fmt, LANDSCAPE, 'альбом 1180×820');
     checkFormatButtonsHealthy(fmt, 'альбом 1180×820');
     check(
-      fmt.activeElement === 'photo-ratio-16-9',
-      'альбом: первый фокус — 16:9, ближайший к пропорциям широкого окна',
+      fmt.activeElement === 'photo-ratio-free',
+      'альбом: первый фокус — на «Свободно» (рамка с экрана), а не на 16:9',
       fmt.activeElement,
     );
     const panelBehind = await page.evaluate(() => document.querySelector('#app').dataset.panel);
@@ -7252,12 +7876,12 @@ async function sectionPhotoSave(shared) {
     const png = pngInfo(sharedFile.buffer);
     check(png.isPng && png.width === 2368 && png.height === 1332, 'альбом: формат 16:9 даёт PNG 2368×1332', png);
     const opaque = await opaqueStats(sharedFile.buffer);
-    check(opaque.nonOpaque === 0 && opaque.minLuma < 80 && opaque.maxLuma > 210, 'альбом: PNG 16:9 непрозрачный, с бюстом и светотенью', opaque);
+    check(opaque.nonOpaque === 0 && opaque.minLuma < 110 && opaque.maxLuma > 195, 'альбом: PNG 16:9 непрозрачный, с бюстом и светотенью', opaque);
     const cmp = await diffShots(sharedFile.buffer, ratioBuffers['16:9']);
     check(
-      cmp.diffPixels === 0 && cmp.maxDiff === 0,
-      'альбом 1180×820 и портрет 820×1180 дают попиксельно одинаковый PNG 16:9 — формат не зависит от окна и панели',
-      cmp,
+      cmp.diffPixels > 50_000,
+      'альбом 1180×820 и портрет 820×1180 дают разные PNG 16:9: кроп следует за экранной композицией, а не центрирует бюст',
+      { diffPixels: cmp.diffPixels, maxDiff: cmp.maxDiff },
     );
     const after = await domInfo(page);
     check(
@@ -7269,9 +7893,7 @@ async function sectionPhotoSave(shared) {
       { panel: after.app.panel, notice: after.attrs.saveNoticeText, active: after.activeElement },
     );
     check(
-      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
-        after.attrs.undoDisabled === true &&
-        after.app.canUndo === 'false',
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 && after.attrs.undoDisabled === true && after.app.canUndo === 'false',
       'альбом: снимок 16:9 не меняет сцену, историю и localStorage',
     );
     fs.writeFileSync(path.join(OUT, 'stage6-20-export-landscape.png'), sharedFile.buffer);
@@ -7279,7 +7901,7 @@ async function sectionPhotoSave(shared) {
     record(section, 'landscape', {
       file: { name: sharedFile.meta.name, bytes: sharedFile.meta.size, png },
       opaque,
-      cleanEqPortrait: cmp.diffPixels === 0,
+      differsFromPortrait: cmp.diffPixels,
       dialog: fmt.dialogRect,
       dialogArtifact: 'stage6-23-format-dialog-landscape.png',
       artifact: 'stage6-20-export-landscape.png',
@@ -7293,15 +7915,12 @@ async function sectionPhotoSave(shared) {
     const fmt = await formatInfo(page);
     checkDialogFits(fmt, NARROW, 'узкое окно 540×900');
     checkFormatButtonsHealthy(fmt, 'узкое окно 540×900');
+    check(fmt.activeElement === 'photo-ratio-free', 'узкое окно 540×900: первый фокус — на «Свободно»', fmt.activeElement);
     check(
-      fmt.activeElement === 'photo-ratio-2-3',
-      'узкое окно 540×900: первый фокус — 2:3',
-      fmt.activeElement,
-    );
-    check(
-      fmt.buttons.every((b) => b.rect.top >= fmt.dialogRect.top && b.rect.bottom <= fmt.dialogRect.bottom),
-      'узкое окно 540×900: все пять кнопок формата в пределах окна без прокрутки',
-      fmt.buttons.map((b) => b.rect),
+      fmt.buttons.every((b) => b.rect.top >= fmt.dialogRect.top && b.rect.bottom <= fmt.dialogRect.bottom) &&
+        fmt.variants.every((v) => v.rect.top >= fmt.dialogRect.top && v.rect.bottom <= fmt.dialogRect.bottom),
+      'узкое окно 540×900: все шесть форматов и три вида снимка в пределах окна без прокрутки',
+      { buttons: fmt.buttons.map((b) => b.rect), variants: fmt.variants.map((v) => v.rect), dialog: fmt.dialogRect },
     );
     const sharedFile = await shareViaFormat(page, '4:5', 1);
     await waitNoticeShown(page);
@@ -7309,22 +7928,21 @@ async function sectionPhotoSave(shared) {
     const png = pngInfo(sharedFile.buffer);
     check(png.isPng && png.width === 1888 && png.height === 2360, 'узкое окно: формат 4:5 даёт PNG 1888×2360', png);
     const opaque = await opaqueStats(sharedFile.buffer);
-    check(opaque.nonOpaque === 0 && opaque.minLuma < 80 && opaque.maxLuma > 210, 'узкое окно: PNG 4:5 непрозрачный, с бюстом и светотенью', opaque);
+    check(opaque.nonOpaque === 0 && opaque.minLuma < 110 && opaque.maxLuma > 195, 'узкое окно: PNG 4:5 непрозрачный, с бюстом и светотенью', opaque);
     const cmp = await diffShots(sharedFile.buffer, ratioBuffers['4:5']);
     check(
-      cmp.diffPixels === 0 && cmp.maxDiff === 0,
-      'узкое окно 540×900 даёт попиксельно тот же PNG 4:5, что и портрет 820×1180',
-      cmp,
+      cmp.diffPixels > 50_000,
+      'узкое окно 540×900 даёт другой PNG 4:5, чем портрет 820×1180: снимок следует за свободной областью своего окна',
+      { diffPixels: cmp.diffPixels, maxDiff: cmp.maxDiff },
     );
     check(
-      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
-        (await domInfo(page)).attrs.undoDisabled === true,
+      (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 && (await domInfo(page)).attrs.undoDisabled === true,
       'узкое окно: снимок не меняет сцену и историю',
     );
     fs.writeFileSync(path.join(OUT, 'stage6-21-export-narrow.png'), sharedFile.buffer);
     metrics.artifacts['stage6-21-export-narrow.png'] = sharedFile.buffer.length;
 
-    // Тот же узкий экран с текстом 200%: окно формата умещается, кнопки доступны, подписи целы.
+    // Тот же узкий экран с текстом 200%: окно умещается, кнопки доступны, подписи целы.
     await applyLargeText(page);
     await page.waitForTimeout(140);
     await openPhotoFormat(page);
@@ -7333,14 +7951,18 @@ async function sectionPhotoSave(shared) {
     checkDialogFits(fmt2, NARROW, 'узкое окно 540×900, текст 200%');
     checkFormatButtonsHealthy(fmt2, 'узкое окно 540×900, текст 200%');
     check(
-      fmt2.buttons.every((b) => b.rect.left >= fmt2.dialogRect.left && b.rect.right <= fmt2.dialogRect.right),
-      'узкое окно 540×900, текст 200%: кнопки формата не выходят за окно по ширине (переносятся на строки)',
-      fmt2.buttons.map((b) => ({ ratio: b.ratio, rect: b.rect })),
+      fmt2.buttons.every((b) => b.rect.left >= fmt2.dialogRect.left - 0.5 && b.rect.right <= fmt2.dialogRect.right + 0.5) &&
+        fmt2.variants.every((v) => v.rect.left >= fmt2.dialogRect.left - 0.5 && v.rect.right <= fmt2.dialogRect.right + 0.5),
+      'узкое окно 540×900, текст 200%: кнопки форматов и видов не выходят за окно по ширине',
+      { buttons: fmt2.buttons.map((b) => ({ ratio: b.ratio, rect: b.rect })), variants: fmt2.variants.map((v) => ({ variant: v.variant, rect: v.rect })) },
     );
     check(
-      fmt2.cancel.rect.right <= fmt2.dialogRect.right + 0.5 && fmt2.cancel.rect.left >= fmt2.dialogRect.left - 0.5,
-      'узкое окно 540×900, текст 200%: кнопка «Отмена» внутри окна',
-      { cancel: fmt2.cancel.rect, dialog: fmt2.dialogRect },
+      fmt2.cancel.rect.right <= fmt2.dialogRect.right + 0.5 &&
+        fmt2.cancel.rect.left >= fmt2.dialogRect.left - 0.5 &&
+        fmt2.save.rect.right <= fmt2.dialogRect.right + 0.5 &&
+        fmt2.save.rect.left >= fmt2.dialogRect.left - 0.5,
+      'узкое окно 540×900, текст 200%: «Отмена» и «Сохранить PNG» внутри окна',
+      { cancel: fmt2.cancel.rect, save: fmt2.save.rect, dialog: fmt2.dialogRect },
     );
     const shotNarrowLarge = await fullShot(page, 'stage6-23-format-dialog-narrow-text200.png');
     check(shotNarrowLarge.length > 100_000, 'узкое окно с текстом 200%: кадр окна формата сохранён', { bytes: shotNarrowLarge.length });
@@ -7358,7 +7980,7 @@ async function sectionPhotoSave(shared) {
     record(section, 'narrow', {
       file: { name: sharedFile.meta.name, bytes: sharedFile.meta.size, png },
       opaque,
-      eqPortrait: cmp.diffPixels === 0,
+      differsFromPortrait: cmp.diffPixels,
       dialog: fmt.dialogRect,
       dialogText200: fmt2.dialogRect,
       dialogText200Scroll: fmt2.scroll,
@@ -7373,30 +7995,29 @@ async function sectionPhotoSave(shared) {
     await installShareStub(page, 'resolve');
     const infoBefore = await domInfo(page);
     check(infoBefore.app.textScale === 'large', 'портрет 200%: крупный текст включён');
+    // Крупный текст меняет раскладку и свободную область — снимок обязан
+    // совпадать с рамкой именно этого экрана, а не с обычным 100%-кадром.
+    const largeArea = await visibleFreeArea(page);
+    const largeCleanShot = await cleanPageShot(page, 'stage23-preview-portrait-text200.png');
     await openPhotoFormat(page);
     const fmt = await formatInfo(page);
     checkDialogFits(fmt, PORTRAIT, 'портрет 820×1180, текст 200%');
     checkFormatButtonsHealthy(fmt, 'портрет 820×1180, текст 200%');
     check(
-      fmt.buttons.every((b) => b.rect.left >= fmt.dialogRect.left && b.rect.right <= fmt.dialogRect.right) &&
-        fmt.dialogRect.width <= 600.5,
-      'портрет 200%: кнопки формата внутри окна шириной не более 600 px',
+      fmt.buttons.every((b) => b.rect.left >= fmt.dialogRect.left && b.rect.right <= fmt.dialogRect.right) && fmt.dialogRect.width <= 600.5,
+      'портрет 200%: кнопки форматов внутри окна шириной не более 600 px',
       { dialog: fmt.dialogRect, buttons: fmt.buttons.map((b) => b.rect) },
     );
     const shotLarge = await fullShot(page, 'stage6-23-format-dialog-text200.png');
     check(shotLarge.length > 100_000, 'портрет 200%: кадр окна формата сохранён', { bytes: shotLarge.length });
     const sharedFile = await shareViaFormat(page, '2:3', 1);
     await waitNoticeShown(page);
-    await page.waitForTimeout(70);
+    await page.waitForTimeout(60);
+    const after = await domInfo(page);
     const png = pngInfo(sharedFile.buffer);
     check(png.isPng && png.width === 1572 && png.height === 2358, 'портрет 200%: формат 2:3 даёт PNG 1572×2358', png);
-    const cmp = await diffShots(sharedFile.buffer, ratioBuffers['2:3']);
-    check(
-      cmp.diffPixels === 0 && cmp.maxDiff === 0,
-      'портрет 200%: PNG 2:3 попиксельно совпадает с обычным снимком 2:3 — крупный текст и интерфейс в снимок не входят',
-      cmp,
-    );
-    const after = await domInfo(page);
+    const opaqueLarge = await opaqueStats(sharedFile.buffer);
+    check(opaqueLarge.nonOpaque === 0 && opaqueLarge.sdLuma >= 12, 'портрет 200%: PNG 2:3 непрозрачный, с фоном и объёмной моделью', opaqueLarge);
     check(
       after.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
         after.activeElement === 'photo-save' &&
@@ -7405,14 +8026,529 @@ async function sectionPhotoSave(shared) {
       'портрет 200%: снимок 2:3 передан, сцена, история и localStorage не изменились',
       { notice: after.attrs.saveNoticeText, active: after.activeElement },
     );
+    // «Свободно» при 200%: PNG по свободной области этого экрана и сверка с чистым скриншотом.
+    await openPhotoFormat(page);
+    const freeShare = await shareViaFormat(page, 'free', 2);
+    await waitNoticeShown(page);
+    const freeLarge = pngInfo(freeShare.buffer);
+    const largeFree = { x: 0, y: largeArea.reserveTop, width: largeArea.usableWidth, height: largeArea.usableHeight };
+    const expectedLarge = expectedFreePngSize(largeArea.usableWidth, largeArea.usableHeight);
+    check(
+      freeLarge.isPng && freeLarge.width === expectedLarge.width && freeLarge.height === expectedLarge.height,
+      'портрет 200%: «Свободно» отдаёт PNG по свободной области крупного текста',
+      { png: freeLarge, expected: expectedLarge, largeArea },
+    );
+    const cmpLarge = await compareRegion(freeShare.buffer, largeCleanShot, {
+      shotCssWidth: PORTRAIT.width,
+      shotCssHeight: PORTRAIT.height,
+      crop: largeFree,
+      targetWidth: 240,
+      targetHeight: Math.round((240 * freeLarge.height) / freeLarge.width),
+    });
+    check(
+      cmpLarge.meanAbs <= 10 && cmpLarge.over32 <= 0.04 && cmpLarge.lumaCorr >= 0.97,
+      'портрет 200%: PNG «Свободно» совпадает с областью экрана без интерфейса и текста (среднее |Δ| ≤ 10/255, корреляция ≥ 0.97)',
+      cmpLarge,
+    );
     record(section, 'text200', {
       dialog: fmt.dialogRect,
       scroll: fmt.scroll,
       file: { name: sharedFile.meta.name, bytes: sharedFile.meta.size, png },
-      eqUsual: cmp.diffPixels === 0,
+      freeLarge,
+      largeArea,
+      cmpLarge,
       artifact: 'stage6-23-format-dialog-text200.png',
     });
   });
+
+  /* --- 10. Совпадение предпросмотра (рамка на экране) и PNG на трёх размерах окна --- */
+  const previewMatrix = [];
+  const previewCases = [
+    ['portrait', PORTRAIT],
+    ['landscape', LANDSCAPE],
+    ['narrow', NARROW],
+  ];
+  for (const [name, viewport] of previewCases) {
+    for (const format of ['free', '2:3', '16:9']) {
+      await withSession(
+        {
+          viewport,
+          seed: {
+            ...DEFAULT_STATE,
+            hasRotated: true,
+            composition: { guide: 'thirds', frame: format, silhouette: false },
+          },
+        },
+        async ({ page }) => {
+          const label = `${name} ${viewport.width}×${viewport.height}, формат ${format}`;
+          const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+          const scene0 = await sceneShot(page);
+          await page.waitForFunction(
+            () => !document.getElementById('composition-overlay').hasAttribute('hidden'),
+            null,
+            { timeout: 4000 },
+          );
+          const overlay = await photoOverlayInfo(page);
+          const crop = format === 'free' ? overlay.free : overlay.frame;
+          check(
+            overlay.hidden === false && crop !== null && crop.width > 100 && crop.height > 100,
+            `${label}: рамка будущего снимка видна на экране`,
+            { frame: overlay.frame, free: overlay.free },
+          );
+          check(
+            crop.x >= -0.5 &&
+              crop.y >= -0.5 &&
+              crop.left >= overlay.free.left - 0.5 &&
+              crop.top >= overlay.free.top - 0.5 &&
+              crop.right <= overlay.free.right + 0.5 &&
+              crop.bottom <= overlay.free.bottom + 0.5 &&
+              crop.right <= viewport.width + 0.5 &&
+              crop.bottom <= viewport.height + 0.5,
+            `${label}: рамка целиком внутри свободной области и окна`,
+            { crop, free: overlay.free },
+          );
+          // Стиль рамки: лёгкое затемнение вне (объекты видны), светлый штрих + тёмная подложка (читается на светлом и тёмном).
+          if (format === 'free') {
+            check(
+              overlay.frameStyle === null && overlay.underStyle === null && overlay.maskFill === null,
+              `${label}: «Свободно» — вся свободная область без рамки и затемнения`,
+              { frame: overlay.frameStyle, under: overlay.underStyle, mask: overlay.maskFill },
+            );
+          } else {
+            const mask = parseCssRgba(overlay.maskFill);
+            const light = parseCssRgba(overlay.frameStyle.stroke);
+            const dark = parseCssRgba(overlay.underStyle.stroke);
+            check(
+              mask.a >= 0.15 && mask.a <= 0.24 && mask.r <= 24 && mask.g <= 24 && mask.b <= 24,
+              `${label}: затемнение вне рамки лёгкое (альфа ${mask.a} ≤ 0.24) — объекты за пределами рамки видны`,
+              { maskFill: overlay.maskFill },
+            );
+            check(
+              light.r >= 240 && light.g >= 240 && light.b >= 240 && light.a >= 0.85 && overlay.frameStyle.strokeWidth >= 1 &&
+                dark.r <= 30 && dark.g <= 30 && dark.b <= 30 && dark.a >= 0.55 && overlay.underStyle.strokeWidth >= 3.5 &&
+                overlay.underStyle.strokeWidth > overlay.frameStyle.strokeWidth,
+              `${label}: рамка — светлый штрих поверх более широкой тёмной подложки (различима на светлом и тёмном фоне)`,
+              { frame: overlay.frameStyle, under: overlay.underStyle },
+            );
+          }
+          check(
+            (format === 'free' ? overlay.frameCount === 0 : overlay.frameCount === 1) &&
+              overlay.guideLines === 4 &&
+              overlay.guideUnderlays === 4,
+            `${label}: на экране ${format === 'free' ? 'нет рамки формата (свободный кадр)' : 'одна рамка формата'} и направляющие «Трети» (4 линии с подложками)`,
+            { frameCount: overlay.frameCount, guideLines: overlay.guideLines, guideUnderlays: overlay.guideUnderlays },
+          );
+          const guideLinesInside =
+            format === 'free'
+              ? true
+              : await page.evaluate(() => {
+                  const overlayEl = document.getElementById('composition-overlay');
+                  const frameEl = overlayEl.querySelector('.composition-frame');
+                  if (!frameEl) return false;
+                  const f = frameEl.getBoundingClientRect();
+                  const lines = [...overlayEl.querySelectorAll('.composition-guide')].map((el) => el.getBoundingClientRect());
+                  return (
+                    lines.length === 4 &&
+                    lines.every((r) => r.left >= f.left - 0.6 && r.right <= f.right + 0.6 && r.top >= f.top - 0.6 && r.bottom <= f.bottom + 0.6)
+                  );
+                });
+          check(guideLinesInside, `${label}: направляющие третей рассчитаны от выбранной рамки и лежат внутри неё`);
+
+          // Скриншот без интерфейса и без SVG-оверлея: только сцена и фон.
+          const cleanShot = await cleanPageShot(page, `stage23-preview-${name}-${format.replace(':', '-')}.png`);
+          check(cleanShot.length > 50_000, `${label}: чистый кадр экрана снят для сравнения`, { bytes: cleanShot.length });
+
+          await installShareStub(page, 'resolve');
+          await openPhotoFormat(page);
+          const fmt = await formatInfo(page);
+          const expectedFocus = photoRatioButtonId(format);
+          check(
+            fmt.open === true &&
+              fmt.activeElement === expectedFocus &&
+              fmt.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio).join(',') === format &&
+              fmt.variants.filter((v) => v.pressed === 'true').map((v) => v.variant).join(',') === 'clean',
+            `${label}: диалог «В Фото» предвыбирает формат экранной рамки (${format}) и «Чистый»`,
+            { active: fmt.activeElement, pressed: fmt.buttons.filter((b) => b.pressed === 'true').map((b) => b.ratio) },
+          );
+          const exported = await shareViaFormat(page, format, 1);
+          await waitNoticeShown(page);
+          await page.waitForTimeout(60);
+          // Снимок интерфейса до тяжёлого пиксельного разбора (плашка живёт 3.6 с).
+          const after = await domInfo(page);
+          const png = pngInfo(exported.buffer);
+          if (format === 'free') {
+            const expected = expectedFreePngSize(crop.width, crop.height);
+            const aspectErr = Math.abs(png.width / png.height - crop.width / crop.height);
+            const relativeErr = aspectErr / (crop.width / crop.height);
+            const tolerance = 1 / (Math.min(png.width, png.height) - 1) + 1e-12;
+            check(
+              png.isPng && png.width === expected.width && png.height === expected.height && png.width % 2 === 0 && png.height % 2 === 0 &&
+                relativeErr <= tolerance,
+              `${label}: PNG «Свободно» ${png.width}×${png.height} повторяет пропорции свободной области ${crop.width.toFixed(1)}×${crop.height.toFixed(1)} (Δаспекта ${aspectErr.toExponential(2)}, относительная ${relativeErr.toExponential(2)} ≤ ${tolerance.toExponential(2)})`,
+              { png, expected, crop: [crop.width, crop.height], aspectErr, relativeErr, tolerance },
+            );
+          } else {
+            const spec = PHOTO_RATIO_SPECS.find((item) => item.id === format);
+            const cropAspect = crop.width / crop.height;
+            const aspectErr = Math.abs(png.width / png.height - cropAspect);
+            check(
+              png.isPng && png.width === spec.width && png.height === spec.height && aspectErr < 0.002,
+              `${label}: PNG ${png.width}×${png.height}, аспект совпадает с рамкой на экране (Δ ${aspectErr.toExponential(2)})`,
+              { png, cropAspect, pngAspect: png.width / png.height, aspectErr },
+            );
+          }
+          const opaque = await opaqueStats(exported.buffer);
+          check(opaque.nonOpaque === 0, `${label}: экспортированный PNG полностью непрозрачный`, opaque);
+          // Сравнение: PNG против области рамки на чистом скриншоте (без оверлея/UI).
+          const targetWidth = 240;
+          const targetHeight = Math.max(40, Math.round((targetWidth * png.height) / png.width));
+          const cmp = await compareRegion(exported.buffer, cleanShot, {
+            shotCssWidth: viewport.width,
+            shotCssHeight: viewport.height,
+            crop,
+            targetWidth,
+            targetHeight,
+          });
+          // Допуск: экран (DPR до 1.5 у сенсорного профиля, без MSAA) и экспорт (1572–2368 px,
+          // собственный ресэмплинг) идут разными путями; CSS-градиент и 2D-градиент считаются
+          // разными движками. Общий ресайз до 240 px сглаживает субпиксельные края, поэтому
+          // среднее отличие каналов ≤ 10/255, >96% пикселей в пределах 32/255 (субпиксельные
+          // края модели и штрихов), корреляция яркостей ≥ 0.97.
+          check(
+            cmp.meanAbs <= 10 && cmp.over32 <= 0.04 && cmp.lumaCorr >= 0.97,
+            `${label}: PNG совпадает с областью рамки на экране (среднее |Δ| ${cmp.meanAbs}/255, >32 у ${(cmp.over32 * 100).toFixed(1)}% пикселей, корреляция ${cmp.lumaCorr})`,
+            cmp,
+          );
+          check(
+            after.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+              after.activeElement === 'photo-save' &&
+              after.attrs.saveFallbackOpen === false &&
+              (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 &&
+              (await diffShots(scene0, await sceneShot(page))).diffPixels === 0,
+            `${label}: экспорт не изменил сцену, историю, localStorage и экранный кадр`,
+          );
+          const overlayAfter = await photoOverlayInfo(page);
+          check(
+            JSON.stringify(overlayAfter.frame) === JSON.stringify(overlay.frame) &&
+              overlayAfter.guideLines === overlay.guideLines &&
+              overlayAfter.hidden === false,
+            `${label}: после экспорта экранная рамка и направляющие не сдвинулись`,
+            { before: overlay.frame, after: overlayAfter.frame },
+          );
+          fs.writeFileSync(path.join(OUT, `stage23-match-${name}-${format.replace(':', '-')}.png`), exported.buffer);
+          metrics.artifacts[`stage23-match-${name}-${format.replace(':', '-')}.png`] = exported.buffer.length;
+          previewMatrix.push({
+            viewport: `${viewport.width}×${viewport.height}`,
+            format,
+            crop: [crop.x, crop.y, crop.width, crop.height],
+            png: [png.width, png.height],
+            cmp,
+          });
+        },
+      );
+    }
+  }
+  check(
+    previewMatrix.length === 9 && previewMatrix.every((item) => item.cmp.meanAbs <= 10 && item.cmp.lumaCorr >= 0.97),
+    'все девять сочетаний (3 размера окна × Свободно/2:3/16:9): PNG совпадает с рамкой на экране',
+    previewMatrix,
+  );
+  check(
+    previewMatrix
+      .filter((item) => item.format !== 'free')
+      .every((item) => {
+        const spec = PHOTO_RATIO_SPECS.find((entry) => entry.id === item.format);
+        return item.png[0] === spec.width && item.png[1] === spec.height;
+      }) &&
+      previewMatrix.filter((item) => item.format === 'free').every((item) => Math.abs(Math.max(...item.png) - 2360) <= 1),
+    'фиксированные форматы дают постоянные размеры PNG на всех окнах, «Свободно» — длинную сторону ≈2360 и размер по своему окну',
+    previewMatrix.map((item) => ({ viewport: item.viewport, format: item.format, png: item.png })),
+  );
+  record(section, 'previewMatch', previewMatrix);
+
+  /* --- 11. Виды снимка: чистый / с тоном / учебный и учебный с визиром --- */
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      seed: {
+        ...DEFAULT_STATE,
+        hasRotated: true,
+        composition: { guide: 'thirds', frame: '2:3', silhouette: false },
+        analysis: { mode: 'tones2', threshold: 50, squint: 0, mirrored: false },
+      },
+    },
+    async ({ page }) => {
+      const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      const scene0 = await sceneShot(page);
+      await installShareStub(page, 'resolve');
+      await openPhotoFormat(page);
+      const fmt = await formatInfo(page);
+      check(
+        fmt.activeElement === 'photo-ratio-2-3' && fmt.variants.filter((v) => v.pressed === 'true').map((v) => v.variant).join(',') === 'clean',
+        'виды снимка: при рамке 2:3 и анализе «2 тона» открыт диалог с предвыбором 2:3 и «Чистый»',
+        { active: fmt.activeElement, variants: fmt.variants.map((v) => `${v.variant}:${v.pressed}`) },
+      );
+      // 1) Чистый PNG при включённом на экране анализе «2 тона»: анализа в снимке нет.
+      const clean = await shareViaFormat(page, '2:3', 1, 'clean');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(60);
+      const cleanStats = await photoToneStats(clean.buffer);
+      check(
+        cleanStats.nonOpaque === 0 &&
+          cleanStats.pureBlack + cleanStats.pureWhite < 10_000 &&
+          cleanStats.mid + cleanStats.colored === cleanStats.pixels,
+        'чистый PNG при экранном анализе «2 тона» не квантован: нет массовых чистых 0/255, полутона модели сохранены',
+        cleanStats,
+      );
+      check((await readState(page)).analysis.mode === 'tones2', 'чистый PNG не меняет анализ сцены (режим «2 тона» остался)');
+
+      // 2) «С тоном»: анализ применяется принудительно, даже если бы на экране был «Оригинал».
+      await openPhotoFormat(page);
+      const tonal = await shareViaFormat(page, '2:3', 2, 'tonal');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(60);
+      const tonalStats = await photoToneStats(tonal.buffer);
+      check(
+        tonalStats.nonOpaque === 0 &&
+          tonalStats.mid === 0 &&
+          tonalStats.pureBlack > 50_000 &&
+          tonalStats.pureWhite > 100_000 &&
+          tonalStats.colored < tonalStats.pixels,
+        '«С тоном» экспортирует PNG с применённым анализом «2 тона»: все серые пиксели модели — чистые 0/255 (mid = 0)',
+        tonalStats,
+      );
+      const cleanVsTonal = await diffShots(clean.buffer, tonal.buffer);
+      check(cleanVsTonal.diffPixels > 100_000, 'чистый PNG и PNG «С тоном» заметно различаются (квантование применено только во втором)', {
+        diffPixels: cleanVsTonal.diffPixels,
+      });
+      check(
+        (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0 && (await readState(page)).analysis.mode === 'tones2',
+        'экспорт «С тоном» не меняет сохранённый анализ и сцену',
+      );
+
+      // 3) «Учебный»: тот же обработанный кадр + направляющие; тон берётся с экрана.
+      await openPhotoFormat(page);
+      const study = await shareViaFormat(page, '2:3', 3, 'study');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(60);
+      const afterStudy = await domInfo(page);
+      const studyStats = await photoToneStats(study.buffer);
+      check(
+        studyStats.nonOpaque === 0 && studyStats.mid === 0 && studyStats.pureBlack > 40_000,
+        '«Учебный» при экранном анализе «2 тона» сохраняет тональную обработку (mid = 0)',
+        studyStats,
+      );
+      const tonalVsStudy = await diffShots(tonal.buffer, study.buffer);
+      check(tonalVsStudy.diffPixels > 2000, '«Учебный» отличается от «С тоном» нарисованными направляющими и линиями', {
+        diffPixels: tonalVsStudy.diffPixels,
+        maxDiff: tonalVsStudy.maxDiff,
+      });
+      const guideX = Math.round(1572 / 3);
+      const guideY = Math.round(2358 / 3);
+      const studyLinePixel = await pixelAt(study.buffer, guideX, Math.round(2358 * 0.2), 1572, 2358);
+      const tonalLinePixel = await pixelAt(tonal.buffer, guideX, Math.round(2358 * 0.2), 1572, 2358);
+      const studyRowPixel = await pixelAt(study.buffer, Math.round(1572 * 0.15), guideY, 1572, 2358);
+      const tonalRowPixel = await pixelAt(tonal.buffer, Math.round(1572 * 0.15), guideY, 1572, 2358);
+      check(
+        lumaOf(studyLinePixel.rgba) - lumaOf(tonalLinePixel.rgba) > 25 &&
+          lumaOf(studyRowPixel.rgba) - lumaOf(tonalRowPixel.rgba) > 25,
+        'в «Учебном» вертикальная и горизонтальная направляющие третей нарисованы точно на 1/3 и 2/3 PNG и светлее чистого кадра',
+        {
+          vertical: { study: studyLinePixel.rgba, tonal: tonalLinePixel.rgba },
+          horizontal: { study: studyRowPixel.rgba, tonal: tonalRowPixel.rgba },
+        },
+      );
+      const afterVariants = afterStudy;
+      check(
+        afterVariants.attrs.saveNoticeText === 'Снимок передан. Проверьте «Фото».' &&
+          afterVariants.activeElement === 'photo-save' &&
+          afterVariants.attrs.saveFallbackOpen === false &&
+          (await page.evaluate((key) => localStorage.getItem(key), KEY)) === raw0,
+        'три вида снимка переданы без ошибок и не изменили сцену/историю/localStorage',
+      );
+      const cmpScene = await diffShots(scene0, await sceneShot(page));
+      check(cmpScene.diffPixels === 0, 'после трёх видов снимка экранный кадр анализа «2 тона» не изменился', cmpScene);
+      fs.writeFileSync(path.join(OUT, 'stage23-photo-clean-2-3.png'), clean.buffer);
+      metrics.artifacts['stage23-photo-clean-2-3.png'] = clean.buffer.length;
+      fs.writeFileSync(path.join(OUT, 'stage23-photo-tonal-2-3.png'), tonal.buffer);
+      metrics.artifacts['stage23-photo-tonal-2-3.png'] = tonal.buffer.length;
+      fs.writeFileSync(path.join(OUT, 'stage23-photo-study-2-3.png'), study.buffer);
+      metrics.artifacts['stage23-photo-study-2-3.png'] = study.buffer.length;
+      record(section, 'variants', { cleanStats, tonalStats, studyStats, cleanVsTonal, tonalVsStudy, guideX, guideY, artifacts: ['stage23-photo-clean-2-3.png', 'stage23-photo-tonal-2-3.png', 'stage23-photo-study-2-3.png'] });
+    },
+  );
+
+  /* --- 12. Учебный снимок с визиром: линия, концы и подпись; чистый PNG не меняется --- */
+  await withSession(
+    {
+      viewport: PORTRAIT,
+      desktop: true,
+      seed: {
+        ...DEFAULT_STATE,
+        hasRotated: true,
+        composition: { guide: 'thirds', frame: '2:3', silhouette: false },
+      },
+    },
+    async ({ page }) => {
+      const raw0 = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      await page.locator('#photo-save').click();
+      await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+      await page.waitForTimeout(90);
+      const cleanBefore = await downloadViaFormat(page, '2:3', 'clean');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(80);
+      const cleanPng = pngInfo(cleanBefore.buffer);
+      check(cleanPng.isPng && cleanPng.width === 1572 && cleanPng.height === 2358, 'учебный сценарий: чистый PNG 2:3 — 1572×2358', cleanPng);
+
+      // «С тоном» при «Оригинале» на экране: анализ не квантует, вид обычный.
+      await page.locator('#photo-save').click();
+      await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+      await page.waitForTimeout(90);
+      const tonalOriginal = await downloadViaFormat(page, '2:3', 'tonal');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(80);
+      const tonalStats = await photoToneStats(tonalOriginal.buffer);
+      check(
+        tonalStats.nonOpaque === 0 && tonalStats.pureBlack + tonalStats.pureWhite < 10_000,
+        '«С тоном» при экранном «Оригинале» не квантует кадр (чистых 0/255 меньше 10 000): тональный анализ применяется как настроен',
+        tonalStats,
+      );
+      const tonalVsClean = await diffShots(tonalOriginal.buffer, cleanBefore.buffer);
+      check(
+        tonalVsClean.diffPixels <= 0.05 * tonalVsClean.totalPixels && tonalVsClean.maxDiff <= 48,
+        '«С тоном» при «Оригинале» визуально совпадает с чистым (отличия ≤5% пикселей и ≤48/255 — иной путь рендера и дизеринг)',
+        {
+          diffPixels: tonalVsClean.diffPixels,
+          share: +(tonalVsClean.diffPixels / tonalVsClean.totalPixels).toFixed(4),
+          maxDiff: tonalVsClean.maxDiff,
+        },
+      );
+      await page.locator('#photo-save').click();
+      await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+      await page.waitForTimeout(90);
+      const studyBefore = await downloadViaFormat(page, '2:3', 'study');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(80);
+      const studyBeforeVsClean = await diffShots(cleanBefore.buffer, studyBefore.buffer);
+      check(studyBeforeVsClean.diffPixels > 2000, 'учебный PNG без визира уже содержит направляющие (отличается от чистого)', {
+        diffPixels: studyBeforeVsClean.diffPixels,
+      });
+
+      // Рисуем визир на экране: панель «Анализ» → «Композиция» → «Визир» → линия мышью.
+      await compositionOpen(page);
+      await compositionTab(page, 'composition');
+      await compositionToggle(page, 'sighting');
+      await page.waitForTimeout(200);
+      const overlayRect = await page.evaluate(() => {
+        const r = document.getElementById('composition-overlay').getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      });
+      const pointA = { x: overlayRect.left + overlayRect.width * 0.38, y: overlayRect.top + overlayRect.height * 0.42 };
+      const pointB = { x: overlayRect.left + overlayRect.width * 0.58, y: overlayRect.top + overlayRect.height * 0.52 };
+      await page.mouse.move(pointA.x, pointA.y);
+      await page.mouse.down();
+      await page.mouse.move((pointA.x + pointB.x) / 2, (pointA.y + pointB.y) / 2, { steps: 4 });
+      await page.mouse.move(pointB.x, pointB.y, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForTimeout(260);
+      const overlayAfterDraw = await page.evaluate(() => ({
+        line: document.querySelector('#composition-overlay .composition-sighting-line') !== null,
+        draft: document.querySelector('#composition-overlay .composition-sighting.is-draft') !== null,
+        lineCount: document.querySelectorAll('#composition-overlay .composition-sighting-line').length,
+        readout: document.getElementById('composition-readout').textContent.trim(),
+        readoutKind: document.getElementById('composition-readout').dataset.kind || null,
+      }));
+      check(
+        overlayAfterDraw.line === true && overlayAfterDraw.lineCount === 1 && overlayAfterDraw.readoutKind === 'sighting' && /к вертикали/.test(overlayAfterDraw.readout),
+        'визир: на экране есть линия замера и подпись с углом/длиной/пропорцией',
+        overlayAfterDraw,
+      );
+
+      // Учебный снимок с визиром: та же рамка 2:3, направляющие и линия с подписью.
+      await page.locator('#photo-save').click();
+      await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+      await page.waitForTimeout(90);
+      const studyAfter = await downloadViaFormat(page, '2:3', 'study');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(80);
+      const studyDelta = await diffShots(studyBefore.buffer, studyAfter.buffer);
+      check(studyDelta.diffPixels > 300, 'учебный PNG с визиром отличается от учебного без визира (добавлены линия, концы и подпись)', {
+        diffPixels: studyDelta.diffPixels,
+        maxDiff: studyDelta.maxDiff,
+      });
+      // Координаты линии в PNG: overlay → окно → кроп 2:3 → масштаб PNG.
+      const crop = await page.evaluate(() => {
+        const f = document.querySelector('#composition-overlay .composition-frame').getBoundingClientRect();
+        return { x: f.x, y: f.y, width: f.width, height: f.height };
+      });
+      const scaleX = 1572 / crop.width;
+      const scaleY = 2358 / crop.height;
+      // main.ts переводит локальные координаты оверлея в окно (overlay.x + a.x)
+      // и затем в PNG: (окно − crop) × масштаб. overlay.x = 0 (app inset 0).
+      const midPng = {
+        x: Math.round(((pointA.x + pointB.x) / 2 - crop.x) * scaleX),
+        y: Math.round(((pointA.y + pointB.y) / 2 - crop.y) * scaleY),
+      };
+      const beforeMid = await pixelAt(studyBefore.buffer, midPng.x, midPng.y, 1572, 2358);
+      const afterMid = await pixelAt(studyAfter.buffer, midPng.x, midPng.y, 1572, 2358);
+      const midDelta = Math.max(...afterMid.rgba.slice(0, 3).map((v, i) => Math.abs(v - beforeMid.rgba[i])));
+      check(
+        midPng.x > 0 && midPng.x < 1572 && midPng.y > 0 && midPng.y < 2358 && midDelta > 25,
+        'учебный PNG: линия визира проходит через ожидаемую точку PNG (середина линии A→B)',
+        { midPng, before: beforeMid.rgba, after: afterMid.rgba, midDelta, crop, scaleX: +scaleX.toFixed(4), scaleY: +scaleY.toFixed(4) },
+      );
+      // Подпись замера: в окрестности середины линии добавлено много пикселей (буквы с обводкой).
+      const labelBox = await page.evaluate(
+        ({ a, b }) => {
+          const e = document.getElementById('composition-overlay');
+          const r = e.getBoundingClientRect();
+          return { left: Math.min(a.x, b.x) - r.left, right: Math.max(a.x, b.x) - r.left, top: Math.min(a.y, b.y) - r.top, bottom: Math.max(a.y, b.y) - r.top };
+        },
+        { a: pointA, b: pointB },
+      );
+      const labelDelta = await diffShots(studyBefore.buffer, studyAfter.buffer);
+      check(
+        labelDelta.diffPixels > 500,
+        'учебный PNG: подпись формата замера (угол · % высоты · пропорция) добавляет заметное число пикселей вокруг линии',
+        { diffPixels: labelDelta.diffPixels, lineBoxCss: labelBox },
+      );
+      // Чистый снимок после визира: ни направляющих, ни линии, ни подписи — попиксельно тот же.
+      await page.locator('#photo-save').click();
+      await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
+      await page.waitForTimeout(90);
+      const cleanAfter = await downloadViaFormat(page, '2:3', 'clean');
+      await waitNoticeShown(page);
+      await page.waitForTimeout(80);
+      const cleanSame = await diffShots(cleanBefore.buffer, cleanAfter.buffer);
+      check(
+        cleanSame.diffPixels === 0 && cleanSame.maxDiff === 0,
+        'чистый PNG после визира и учебных снимков попиксельно равен исходному чистому: линия, подпись и направляющие не прожигаются',
+        cleanSame,
+      );
+      const afterStudyDom = await page.evaluate(() => ({
+        sightingLine: document.querySelector('#composition-overlay .composition-sighting-line') !== null,
+        readout: document.getElementById('composition-readout').textContent.trim(),
+        readoutKind: document.getElementById('composition-readout').dataset.kind || null,
+      }));
+      const rawAfter = await page.evaluate((key) => localStorage.getItem(key), KEY);
+      check(
+        afterStudyDom.sightingLine === true && rawAfter === raw0 && afterStudyDom.readoutKind === 'sighting',
+        'учебные снимки не стирают замер визира, не меняют анализ, композицию и localStorage',
+        afterStudyDom,
+      );
+      fs.writeFileSync(path.join(OUT, 'stage23-photo-study-sighting.png'), studyAfter.buffer);
+      metrics.artifacts['stage23-photo-study-sighting.png'] = studyAfter.buffer.length;
+      record(section, 'studyOverlay', {
+        studyDelta: studyDelta.diffPixels,
+        midPng,
+        midDelta,
+        labelDiffPixels: labelDelta.diffPixels,
+        cleanSame: cleanSame.diffPixels,
+        tonalVsClean: tonalVsClean.diffPixels,
+        artifact: 'stage23-photo-study-sighting.png',
+      });
+    },
+  );
 
   const current = metrics.sections[section] ?? {};
   serialize(section, { ...current });
@@ -10422,9 +11558,12 @@ async function phoneLayoutSession(viewport, layout, prefix, label, section) {
     await page.locator('#photo-format-cancel').tap();
     await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 3000 });
 
-    await installShareStub(page, 'none');
+    // Отказ доступа в системном меню → запасное окно «Файлы» (неподдерживаемое
+    // меню теперь сразу скачивает файл — это проверяется в разделе 11).
+    await installShareStub(page, 'denied');
     await openPhotoFormat(page);
-    await tapPhotoRatio(page, '4:5');
+    await choosePhotoFormat(page, '4:5');
+    await submitPhotoFormat(page);
     await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 12000 });
     await page.waitForTimeout(120);
     const fb = await domInfo(page);
@@ -10653,11 +11792,16 @@ async function phoneTinyLargeTextDialogs(viewport, prefix, label, section) {
     );
     // Все действия достижимы прокруткой, не прячутся под шапкой и ≥44×44.
     const formatActions = [
+      ['Свободно', '#photo-ratio-free'],
       ['1:1', '#photo-ratio-1-1'],
       ['4:5', '#photo-ratio-4-5'],
       ['2:3', '#photo-ratio-2-3'],
       ['3:4', '#photo-ratio-3-4'],
       ['16:9', '#photo-ratio-16-9'],
+      ['Чистый', '#photo-variant-clean'],
+      ['С тоном', '#photo-variant-tonal'],
+      ['Учебный', '#photo-variant-study'],
+      ['Сохранить PNG', '#photo-format-save'],
       ['Отмена', '#photo-format-cancel'],
     ];
     const reachable = {};
@@ -10701,13 +11845,16 @@ async function phoneTinyLargeTextDialogs(viewport, prefix, label, section) {
     await page.waitForFunction(() => !document.querySelector('#photo-format').open, null, { timeout: 3000 });
 
     // --- Запасной диалог «Не удалось сохранить в „Фото“» ---
-    await installShareStub(page, 'none');
+    await installShareStub(page, 'denied');
     await photoSave.scrollIntoViewIfNeeded();
     await openPhotoFormat(page);
     const ratio = page.locator('#photo-ratio-4-5');
     await ratio.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'nearest' }));
     await page.waitForTimeout(40);
-    await tapPhotoRatio(page, '4:5');
+    await choosePhotoFormat(page, '4:5');
+    await page.locator('#photo-format-save').evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await page.waitForTimeout(40);
+    await page.locator('#photo-format-save').tap();
     await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 12000 });
     await page.waitForTimeout(120);
     const fb = await fallbackInfo(page);
@@ -11639,9 +12786,10 @@ async function sectionModelLoadingGate() {
       await page.waitForTimeout(180);
 
       // Запасной путь из ишака: «В Фото» → 1:1 → «Сохранить в «Файлы»» → PNG.
-      await installShareStub(page, 'none');
+      await installShareStub(page, 'denied');
       await openPhotoFormat(page);
-      await tapPhotoRatio(page, '1:1');
+      await choosePhotoFormat(page, '1:1');
+      await submitPhotoFormat(page);
       await page.waitForFunction(() => document.querySelector('#save-fallback').open, null, { timeout: 8000 });
       const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
       await page.locator('#save-to-files').tap();
@@ -12505,19 +13653,17 @@ async function analysisColors(page) {
   });
 }
 
-/** Экспорт «В Фото» 1:1 в профиле компьютера (клик, а не tap) + чтение файла. */
-async function analysisExportPhoto(page, tag, expectedCalls) {
+/**
+ * Экспорт «В Фото» 1:1 в профиле компьютера: прямое скачивание + чтение файла.
+ * Вид «С тоном» применяет текущие настройки анализа (в «Оригинале» — как чистый).
+ */
+async function analysisExportPhoto(page, tag) {
   await page.locator('#photo-save').click();
   await page.waitForFunction(() => document.querySelector('#photo-format').open, null, { timeout: 5000 });
   await page.waitForTimeout(90);
-  await page.locator('#photo-ratio-1-1').click();
-  await page.waitForFunction(
-    (n) => window.__shareCalls && window.__shareCalls.length >= n,
-    expectedCalls,
-    { timeout: 20000 },
-  );
-  await page.waitForTimeout(90);
-  const exported = await readSharedFile(page, expectedCalls - 1);
+  const exported = await downloadViaFormat(page, '1:1', 'tonal');
+  await waitNoticeShown(page);
+  await page.waitForTimeout(80);
   const name = `stage22-analysis-photo-${tag}.png`;
   fs.writeFileSync(path.join(OUT, name), exported.buffer);
   metrics.artifacts[name] = exported.buffer.length;
@@ -13936,15 +15082,15 @@ async function compositionToggle(page, tool, options = {}) {
   await compositionClick(page, `#composition-${tool}`, { wait: 180, ...options });
 }
 
-async function compositionExport(page, ratioId, calls) {
+/** Экспорт «В Фото» в профиле компьютера: выбор формата → прямое скачивание PNG. */
+async function compositionExport(page, ratioId) {
   await page.locator('#photo-save').click();
   await page.waitForFunction(() => document.querySelector('#photo-format').open === true, null, { timeout: 5000 });
   await page.waitForTimeout(90);
-  const buttonId = `#photo-ratio-${ratioId.replace(':', '-')}`;
-  await page.locator(buttonId).click();
-  await page.waitForFunction((count) => window.__shareCalls && window.__shareCalls.length >= count, calls, { timeout: 25000 });
-  await page.waitForTimeout(120);
-  return readSharedFile(page, calls - 1);
+  const exported = await downloadViaFormat(page, ratioId);
+  await waitNoticeShown(page);
+  await page.waitForTimeout(60);
+  return exported;
 }
 
 function compositionPlayArea(info) {

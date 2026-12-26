@@ -183,16 +183,32 @@
         <div class="photo-format-panel">
           <h2 id="photo-format-title" class="photo-format-title">Формат снимка</h2>
           <p id="photo-format-note" class="photo-format-note">
-            Выберите соотношение сторон — сразу откроется системное меню «Поделиться» с готовым PNG.
-            В нём выберите «Сохранить изображение».
+            Снимок повторит рамку композиции на экране. «С тоном» применяет текущий анализ; в «Оригинале»
+            он совпадает с чистым. На компьютере PNG сразу скачается, на телефоне и планшете откроется
+            системное меню «Поделиться» — выберите «Сохранить изображение».
           </p>
-          <div class="photo-format-options" role="group" aria-label="Соотношение сторон снимка">
+          <div class="photo-format-group">
+            <p id="photo-format-ratio-label" class="photo-format-group-label">Формат</p>
+            <div class="photo-format-options" role="group" aria-labelledby="photo-format-ratio-label">
+            <button
+              id="photo-ratio-free"
+              class="ratio-button"
+              type="button"
+              data-ratio="free"
+              aria-pressed="true"
+              aria-label="Свободно, как на экране — выбрать формат снимка PNG"
+            >
+              <span class="ratio-glyph" style="--ratio-w: 1; --ratio-h: 1" aria-hidden="true"></span>
+              <span class="ratio-name">Свободно</span>
+              <span class="ratio-hint" aria-hidden="true">как на экране</span>
+            </button>
             <button
               id="photo-ratio-1-1"
               class="ratio-button"
               type="button"
               data-ratio="1:1"
-              aria-label="1:1, квадрат — сохранить снимок в «Фото»"
+              aria-pressed="false"
+              aria-label="1:1, квадрат — выбрать формат снимка PNG"
             >
               <span class="ratio-glyph" style="--ratio-w: 1; --ratio-h: 1" aria-hidden="true"></span>
               <span class="ratio-name">1:1</span>
@@ -203,7 +219,8 @@
               class="ratio-button"
               type="button"
               data-ratio="4:5"
-              aria-label="4:5, портрет — сохранить снимок в «Фото»"
+              aria-pressed="false"
+              aria-label="4:5, портрет — выбрать формат снимка PNG"
             >
               <span class="ratio-glyph" style="--ratio-w: 4; --ratio-h: 5" aria-hidden="true"></span>
               <span class="ratio-name">4:5</span>
@@ -214,7 +231,8 @@
               class="ratio-button"
               type="button"
               data-ratio="2:3"
-              aria-label="2:3, портрет — сохранить снимок в «Фото»"
+              aria-pressed="false"
+              aria-label="2:3, портрет — выбрать формат снимка PNG"
             >
               <span class="ratio-glyph" style="--ratio-w: 2; --ratio-h: 3" aria-hidden="true"></span>
               <span class="ratio-name">2:3</span>
@@ -225,7 +243,8 @@
               class="ratio-button"
               type="button"
               data-ratio="3:4"
-              aria-label="3:4, портрет — сохранить снимок в «Фото»"
+              aria-pressed="false"
+              aria-label="3:4, портрет — выбрать формат снимка PNG"
             >
               <span class="ratio-glyph" style="--ratio-w: 3; --ratio-h: 4" aria-hidden="true"></span>
               <span class="ratio-name">3:4</span>
@@ -236,15 +255,53 @@
               class="ratio-button"
               type="button"
               data-ratio="16:9"
-              aria-label="16:9, альбом — сохранить снимок в «Фото»"
+              aria-pressed="false"
+              aria-label="16:9, альбом — выбрать формат снимка PNG"
             >
               <span class="ratio-glyph" style="--ratio-w: 16; --ratio-h: 9" aria-hidden="true"></span>
               <span class="ratio-name">16:9</span>
               <span class="ratio-hint" aria-hidden="true">альбом</span>
             </button>
+            </div>
+          </div>
+          <div class="photo-format-group">
+            <p id="photo-format-variant-label" class="photo-format-group-label">Снимок</p>
+            <div class="photo-format-variants" role="group" aria-labelledby="photo-format-variant-label">
+              <button
+                id="photo-variant-clean"
+                class="photo-variant"
+                type="button"
+                data-photo-variant="clean"
+                aria-pressed="true"
+                aria-label="Чистый снимок: только модель, свет и фон, без анализа и направляющих"
+              >
+                Чистый
+              </button>
+              <button
+                id="photo-variant-tonal"
+                class="photo-variant"
+                type="button"
+                data-photo-variant="tonal"
+                aria-pressed="false"
+                aria-label="С тоном: текущий анализ, если он включён; в «Оригинале» — как чистый снимок"
+              >
+                С тоном
+              </button>
+              <button
+                id="photo-variant-study"
+                class="photo-variant"
+                type="button"
+                data-photo-variant="study"
+                aria-pressed="false"
+                aria-label="Учебный снимок: направляющие и измерительные линии визира"
+              >
+                Учебный
+              </button>
+            </div>
           </div>
           <div class="photo-format-actions">
             <button id="photo-format-cancel" class="save-close-button" type="button">Отмена</button>
+            <button id="photo-format-save" class="save-files-button" type="button">Сохранить PNG</button>
           </div>
         </div>
       </dialog>

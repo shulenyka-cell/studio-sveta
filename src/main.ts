@@ -59,11 +59,14 @@ import {
   type CompositionTool,
 } from './compositionPanel';
 import {
+  FRAME_INSET,
   formatColorSample,
   formatSegmentMeasure,
+  fitFrameRect,
   freeStageRect,
   measureSegment,
   sampleStageBackground,
+  type FrameFormat,
   type Point,
   type Rect,
   type RgbColor,
@@ -77,13 +80,15 @@ import {
   canvasToPngBlob,
   classifyShareFailure,
   composeExportCanvas,
+  cropBackgroundPlacement,
   downloadBlob,
   findPhotoRatio,
   formatPhotoFileName,
-  pickDefaultPhotoRatio,
-  type PhotoRatio,
-  type PhotoRatioId,
+  freePngSize,
+  type PhotoVariant,
 } from './photoExport';
+import { drawStudyOverlay } from './compositionExport';
+import { prefersTouchQuality } from './quality';
 import { StudioScene, type SceneErrorKind } from './renderer';
 import { ScenePanel } from './scenePanel';
 import { getBackdrop, getSurface } from './environment';
@@ -182,7 +187,12 @@ const saveToFiles = byId<HTMLButtonElement>('save-to-files');
 const saveFallbackClose = byId<HTMLButtonElement>('save-fallback-close');
 const photoFormat = byId<HTMLDialogElement>('photo-format');
 const photoFormatClose = byId<HTMLButtonElement>('photo-format-cancel');
+const photoFormatSave = byId<HTMLButtonElement>('photo-format-save');
 const photoRatioButtons = Array.from(photoFormat.querySelectorAll<HTMLButtonElement>('[data-ratio]'));
+const photoVariantButtons = Array.from(
+  photoFormat.querySelectorAll<HTMLButtonElement>('[data-photo-variant]'),
+);
+const photoFreeGlyph = photoFormat.querySelector<HTMLElement>('#photo-ratio-free .ratio-glyph');
 const compositionOverlay = byId<SVGSVGElement>('composition-overlay');
 
 let normalCanvasLabel = canvas.getAttribute('aria-label') ?? '';
@@ -249,8 +259,12 @@ let saveNoticeTimer: number | null = null;
 let pendingSave: { blob: Blob; fileName: string } | null = null;
 /** Системное меню уже открыто: второй снимок поверх него не готовим. */
 let photoBusy = false;
-/** Последний выбранный формат снимка: его кнопка получает фокус при следующем открытии. */
-let lastPhotoRatio: PhotoRatioId | null = null;
+/**
+ * Выбор в диалоге «В Фото»: только интерфейс (не состояние сцены, не история).
+ * При каждом открытии формат берётся из state.composition.frame, вид — «Чистый».
+ */
+let photoFormatSelection: FrameFormat = 'free';
+let photoVariantSelection: PhotoVariant = 'clean';
 /** Закрытие окна сохранения произошло после запуска записи в «Файлы». */
 let closedAfterFiles = false;
 /** Центр градиента фона, тот же, что записан в CSS-переменные сцены. */
@@ -470,11 +484,11 @@ function afterShareFailure(error: unknown): void {
 }
 
 /**
- * «В Фото» открывает компактный выбор формата. Художник нажимает нужную
- * пропорцию — и уже в этом же нажатии синхронно готовится PNG выбранного
- * формата: та же сцена, поза и свет, бюст по центру, без кнопок и панелей.
- * Затем файл отдаётся системному меню iPad «Поделиться». Состояние сцены,
- * свет, история отмены, панель, масштаб и localStorage не меняются.
+ * «В Фото» открывает компактный выбор формата и вида снимка. Снимок повторяет
+ * рамку композиции на экране: камера, положение и масштаб модели те же, что
+ * видит художник, без дополнительного центрирования. Выбор в диалоге — только
+ * интерфейс: состояние сцены, свет, история отмены, панель, масштаб и
+ * localStorage не меняются, а экранная рамка остаётся прежней.
  */
 function focusPhotoSave(): void {
   if (ready && !fatalShown && !drawingMode.active && !photoSave.hidden && !photoSave.disabled) {
@@ -482,16 +496,52 @@ function focusPhotoSave(): void {
   }
 }
 
+/** Значение data-ratio кнопки → формат композиции; неизвестное — «Свободно». */
+function readPhotoFormat(value: string | null | undefined): FrameFormat {
+  if (value === 'free') return 'free';
+  return findPhotoRatio(value)?.id ?? 'free';
+}
+
+function readPhotoVariant(value: string | null | undefined): PhotoVariant {
+  return value === 'tonal' || value === 'study' ? value : 'clean';
+}
+
+/** Глиф «Свободно» показывает фактические пропорции свободной области кадра. */
+function updateFreeGlyphAspect(): void {
+  if (!photoFreeGlyph) return;
+  const rect = compositionOverlayRect;
+  const width = rect && rect.width > 0 ? rect.width : 1;
+  const height = rect && rect.height > 0 ? rect.height : 1;
+  photoFreeGlyph.style.setProperty('--ratio-w', String(width));
+  photoFreeGlyph.style.setProperty('--ratio-h', String(height));
+  photoFreeGlyph.style.setProperty('--glyph-ratio', String(width / height));
+}
+
+function reflectPhotoFormatDialog(): void {
+  for (const button of photoRatioButtons) {
+    const active = readPhotoFormat(button.dataset.ratio) === photoFormatSelection;
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    button.classList.toggle('is-active', active);
+  }
+  for (const button of photoVariantButtons) {
+    const active = readPhotoVariant(button.dataset.photoVariant) === photoVariantSelection;
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    button.classList.toggle('is-active', active);
+  }
+}
+
 function showPhotoFormat(): void {
   if (photoFormat.open) return;
   hideSaveNotice();
-  // Этап 23: выбранная рамка-ориентир предфокусирует тот же формат в «В Фото».
-  // Автоэкспорт не запускается, lastPhotoRatio и геометрия PNG не меняются.
-  const initial =
-    (state.composition.frame !== 'free' ? findPhotoRatio(state.composition.frame)?.id : undefined) ??
-    findPhotoRatio(lastPhotoRatio)?.id ??
-    pickDefaultPhotoRatio(window.innerWidth || 1, window.innerHeight || 1);
-  const button = photoRatioButtons.find((item) => item.dataset.ratio === initial) ?? photoRatioButtons[0];
+  // Этап 23: предвыбор строго из рамки композиции на экране. Клик по чипам
+  // в диалоге меняет только выбор снимка и не трогает state/history/рамку.
+  photoFormatSelection = state.composition.frame;
+  photoVariantSelection = 'clean';
+  const button =
+    photoRatioButtons.find((item) => readPhotoFormat(item.dataset.ratio) === photoFormatSelection) ??
+    photoRatioButtons[0];
+  updateFreeGlyphAspect();
+  reflectPhotoFormatDialog();
   if (typeof photoFormat.showModal === 'function') photoFormat.showModal();
   else photoFormat.setAttribute('open', '');
   button?.focus({ preventScroll: true });
@@ -517,30 +567,117 @@ function onPhotoSaveClick(): void {
   showPhotoFormat();
 }
 
-function savePhotoWithRatio(ratio: PhotoRatio): void {
+/** Клик по формату в диалоге — только выбор; экранная рамка и история не меняются. */
+function selectPhotoFormat(button: HTMLButtonElement): void {
+  if (photoBusy) return;
+  photoFormatSelection = readPhotoFormat(button.dataset.ratio);
+  reflectPhotoFormatDialog();
+}
+
+function selectPhotoVariant(button: HTMLButtonElement): void {
+  if (photoBusy) return;
+  photoVariantSelection = readPhotoVariant(button.dataset.photoVariant);
+  reflectPhotoFormatDialog();
+}
+
+/**
+ * Тон рендера для вида снимка: чистый — без анализа, с тоном — принудительно
+ * с текущими настройками анализа (при «Оригинале» совпадает с чистым),
+ * учебный — как на экране, плюс направляющие и линия визира поверх PNG.
+ */
+const PHOTO_VARIANT_TONE: Record<PhotoVariant, 'auto' | 'on' | 'off'> = {
+  clean: 'off',
+  tonal: 'on',
+  study: 'auto',
+};
+
+/**
+ * Область будущего PNG: ровно та же рамка, что нарисована на экране
+ * (fitFrameRect с FRAME_INSET), либо вся свободная область для «Свободно».
+ */
+function photoCropRect(format: FrameFormat, area: Rect): Rect {
+  if (format === 'free') return area;
+  return fitFrameRect(format, area, FRAME_INSET) ?? area;
+}
+
+function savePhotoWithSelection(): void {
   if (!scene || subjectLoading || photoBusy) return;
-  lastPhotoRatio = ratio.id;
+  if (!photoFormat.open) return;
+  const format = readPhotoFormat(photoFormatSelection);
+  const variant = readPhotoVariant(photoVariantSelection);
+  const stageWidth = Math.max(1, app.clientWidth || canvas.clientWidth || window.innerWidth || 1);
+  const stageHeight = Math.max(1, app.clientHeight || canvas.clientHeight || window.innerHeight || 1);
+  const area = compositionOverlayRect ?? freeStageRect(stageWidth, stageHeight, reserveTop);
+  const crop = photoCropRect(format, area);
+  const ratio = findPhotoRatio(format);
+  let png: { width: number; height: number };
+  try {
+    png = ratio ? { width: ratio.width, height: ratio.height } : freePngSize(crop.width, crop.height);
+  } catch {
+    pendingSave = null;
+    showSaveNotice('Не удалось подготовить снимок. Сцена осталась прежней.', 3000);
+    return;
+  }
   hidePhotoFormat();
   const now = new Date();
   const fileName = formatPhotoFileName(now);
   let blob: Blob;
   let file: File;
   try {
-    // Снимок пересобирается под выбранные пропорции: камера смотрит в центр
-    // бюста, поэтому голова целиком в кадре и не искажается. Фон — тот же
-    // серый эллиптический градиент с центром в середине снимка.
-    const sceneCanvas = scene.renderPhoto(ratio.width, ratio.height);
+    // Снимок — экранный кадр, обрезанный ровно по рамке: та же камера,
+    // положение модели, масштаб, перспектива и поворот, без дополнительного
+    // центрирования. Тон применяется временно и не меняет анализ на экране.
+    const sceneCanvas = scene.renderPhoto(png.width, png.height, crop, PHOTO_VARIANT_TONE[variant]);
+    const placement = cropBackgroundPlacement(
+      stageWidth,
+      stageHeight,
+      crop,
+      png.width,
+      png.height,
+      sceneCenterXPercent,
+      sceneCenterYPercent,
+    );
     // В режиме силуэта PNG получает то же светлое нейтральное поле, что и экран;
-    // для всех остальных режимов фон и пиксели снимка не меняются.
+    // в остальных режимах фон — тот же градиент, что за головой на экране.
     const exportCanvas = composeExportCanvas(
       sceneCanvas,
-      50,
-      50,
+      placement,
       state.composition.silhouette ? 'silhouette' : 'stage',
     );
     // Большие временные холсты сразу отпускаем: на iPad память важна.
     sceneCanvas.width = 0;
     sceneCanvas.height = 0;
+    if (variant === 'study') {
+      const context = exportCanvas.getContext('2d');
+      if (context) {
+        const scaleX = png.width / crop.width;
+        // По вертикали масштаб может отличаться на долю процента: у «Свободно»
+        // высота PNG округлена до чётного независимо от ширины.
+        const scaleY = png.height / crop.height;
+        const overlay = compositionOverlayRect;
+        const sighting =
+          sightingResult && overlay
+            ? {
+                a: {
+                  x: (overlay.x + sightingResult.a.x - crop.x) * scaleX,
+                  y: (overlay.y + sightingResult.a.y - crop.y) * scaleY,
+                },
+                b: {
+                  x: (overlay.x + sightingResult.b.x - crop.x) * scaleX,
+                  y: (overlay.y + sightingResult.b.y - crop.y) * scaleY,
+                },
+                measure: sightingResult.measure,
+              }
+            : null;
+        drawStudyOverlay(context, {
+          guide: state.composition.guide,
+          pngW: png.width,
+          pngH: png.height,
+          scale: scaleX,
+          sighting,
+        });
+      }
+    }
     blob = canvasToPngBlob(exportCanvas);
     exportCanvas.width = 0;
     exportCanvas.height = 0;
@@ -551,12 +688,22 @@ function savePhotoWithRatio(ratio: PhotoRatio): void {
     return;
   }
 
-  pendingSave = { blob, fileName };
-  if (!canSharePngFile(navigator, file)) {
-    presentSaveFallback('unsupported');
+  // Компьютер (точный указатель) и браузер без системного меню «Поделиться»
+  // сразу скачивают PNG. На телефоне и планшете с поддержкой файл уходит в
+  // системное меню; отказ или сбой ведут в запасное окно «Файлы».
+  if (!prefersTouchQuality() || !canSharePngFile(navigator, file)) {
+    pendingSave = null;
+    try {
+      downloadBlob(blob, fileName);
+    } catch {
+      showSaveNotice('Не удалось начать скачивание снимка. Сцена осталась прежней.', 3000);
+      return;
+    }
+    showSaveNotice('Снимок сохраняется в «Загрузки».');
     return;
   }
 
+  pendingSave = { blob, fileName };
   hideSaveNotice();
   photoBusy = true;
   let sharing: Promise<void>;
@@ -1048,6 +1195,7 @@ function refreshCompositionOverlayGeometry(width: number, height: number): void 
   compositionOverlayKey = key;
   compositionOverlayRect = next;
   renderCompositionOverlayNow();
+  if (photoFormat.open) updateFreeGlyphAspect();
 }
 
 /** Координаты указателя в пикселях SVG (от левого верхнего угла свободной области). */
@@ -1720,12 +1868,12 @@ drawingStart.addEventListener('click', enterDrawingMode);
 drawingReturn.addEventListener('click', exitDrawingMode);
 photoSave.addEventListener('click', onPhotoSaveClick);
 for (const button of photoRatioButtons) {
-  button.addEventListener('click', () => {
-    const ratio = findPhotoRatio(button.dataset.ratio);
-    if (!ratio || photoBusy) return;
-    savePhotoWithRatio(ratio);
-  });
+  button.addEventListener('click', () => selectPhotoFormat(button));
 }
+for (const button of photoVariantButtons) {
+  button.addEventListener('click', () => selectPhotoVariant(button));
+}
+photoFormatSave.addEventListener('click', savePhotoWithSelection);
 photoFormatClose.addEventListener('click', cancelPhotoFormat);
 photoFormat.addEventListener('cancel', (event) => {
   // Escape закрывает только выбор формата, а не панель света под ним.

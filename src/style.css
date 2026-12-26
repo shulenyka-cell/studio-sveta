@@ -543,7 +543,64 @@ input {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr));
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 0;
+}
+
+.photo-format-group {
+  margin-top: 14px;
+}
+
+.photo-format-group-label {
+  margin: 0 0 7px;
+  color: #b4bec9;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.photo-format-variants {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.photo-variant {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 9px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  color: #e8edf2;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: normal;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+@media (hover: hover) {
+  .photo-variant:hover {
+    border-color: rgba(255, 255, 255, 0.26);
+    background: rgba(255, 255, 255, 0.085);
+  }
+}
+
+.photo-variant:active {
+  transform: scale(0.97);
+}
+
+.photo-variant:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .ratio-button {
@@ -588,6 +645,7 @@ input {
 .ratio-glyph {
   display: block;
   height: 2rem;
+  max-width: 100%;
   aspect-ratio: var(--ratio-w) / var(--ratio-h);
   border: 1.6px solid rgba(244, 246, 248, 0.88);
   border-radius: 3px;
@@ -595,19 +653,49 @@ input {
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16);
 }
 
+/* «Свободно»: глиф следует фактическим пропорциям свободной области и при
+   крупном тексте/узкой колонке не вылезает за кнопку — ширина ограничена
+   содержимым, высота пересчитывается из той же пропорции. */
+.ratio-button[data-ratio="free"] .ratio-glyph {
+  height: auto;
+  width: min(100%, calc(2rem * var(--glyph-ratio, 1)));
+}
+
 .ratio-name {
   color: #f4f6f8;
   font-size: 0.9375rem;
   font-weight: 650;
   line-height: 1.1;
-  white-space: nowrap;
+  text-align: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .ratio-hint {
   color: #b4bec9;
   font-size: 0.75rem;
   line-height: 1.15;
-  white-space: nowrap;
+  text-align: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ratio-button[data-ratio="free"] .ratio-name {
+  font-size: 0.8125rem;
+}
+
+/* Выбранные формат и вид снимка: акцентная рамка и подложка, читаются сразу. */
+.ratio-button[aria-pressed="true"],
+.photo-variant[aria-pressed="true"] {
+  border-color: rgba(56, 189, 248, 0.88);
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.55);
+  color: #f4fbff;
+}
+
+.ratio-button[aria-pressed="true"] .ratio-glyph {
+  border-color: #bfeaff;
+  background: rgba(56, 189, 248, 0.2);
 }
 
 .photo-format-actions {
@@ -3167,14 +3255,36 @@ input {
 }
 
 .app[data-phone="true"] .photo-format-options {
-  grid-template-columns: repeat(auto-fit, minmax(4.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(4.6rem, 1fr));
   gap: 6px;
-  margin-top: 12px;
+  margin-top: 0;
+}
+
+.app[data-phone="true"] .photo-format-group {
+  margin-top: 10px;
+}
+
+.app[data-phone="true"] .photo-format-group-label {
+  margin-bottom: 5px;
 }
 
 .app[data-phone="true"] .ratio-button {
   min-height: 5.25rem;
   padding: 0.55rem 0.25rem 0.5rem;
+}
+
+.app[data-phone="true"] .ratio-name {
+  font-size: 0.8125rem;
+}
+
+.app[data-phone="true"] .ratio-hint {
+  font-size: 0.6875rem;
+}
+
+.app[data-phone="true"] .photo-variant {
+  min-height: 44px;
+  padding: 8px 6px;
+  font-size: 0.8125rem;
 }
 
 .app[data-phone="true"] .photo-format-actions,
