@@ -32,6 +32,7 @@ import {
   computeFrame,
   isShortBottomLayout,
   layoutInfo,
+  mirrorScreenX,
   panViewByPixels,
   sceneBackgroundCenter,
   transformPinchView,
@@ -54,6 +55,7 @@ import {
 } from './drawingMode';
 import { SceneHistory, ToolUndoStack, isUndoAvailable, sceneValuesEqual } from './history';
 import { LightPanel, type LightOperationKind } from './light';
+import { isAnalysisActive } from './analysis';
 import { AnalysisPanel, type AnalysisOperationKind } from './analysisPanel';
 import {
   COMPOSITION_READOUT_IDLE,
@@ -105,7 +107,11 @@ import {
   findPhotoRatio,
   formatPhotoFileName,
   freePngSize,
+  photoFormatNoteText,
+  photoTonalVariantAriaLabel,
   releaseCanvas,
+  resolvePhotoRenderPass,
+  resolvePickerBackgroundRgb,
   supportsPngFileShare,
   type PhotoVariant,
 } from './photoExport';
@@ -236,6 +242,7 @@ const saveFallbackHint = byId<HTMLElement>('save-fallback-hint');
 const saveToFiles = byId<HTMLButtonElement>('save-to-files');
 const saveFallbackClose = byId<HTMLButtonElement>('save-fallback-close');
 const photoFormat = byId<HTMLDialogElement>('photo-format');
+const photoFormatNote = byId<HTMLParagraphElement>('photo-format-note');
 const photoFormatClose = byId<HTMLButtonElement>('photo-format-cancel');
 const photoFormatSave = byId<HTMLButtonElement>('photo-format-save');
 const photoRatioButtons = Array.from(photoFormat.querySelectorAll<HTMLButtonElement>('[data-ratio]'));
@@ -760,15 +767,22 @@ function updateFreeGlyphAspect(): void {
 }
 
 function reflectPhotoFormatDialog(): void {
+  const silhouetteActive = state.composition.silhouette;
+  const analysisActive = isAnalysisActive(state.analysis);
+  photoFormatNote.textContent = photoFormatNoteText(silhouetteActive, analysisActive);
   for (const button of photoRatioButtons) {
     const active = readPhotoFormat(button.dataset.ratio) === photoFormatSelection;
     button.setAttribute('aria-pressed', active ? 'true' : 'false');
     button.classList.toggle('is-active', active);
   }
   for (const button of photoVariantButtons) {
-    const active = readPhotoVariant(button.dataset.photoVariant) === photoVariantSelection;
+    const variant = readPhotoVariant(button.dataset.photoVariant);
+    const active = variant === photoVariantSelection;
     button.setAttribute('aria-pressed', active ? 'true' : 'false');
     button.classList.toggle('is-active', active);
+    if (variant === 'tonal') {
+      button.setAttribute('aria-label', photoTonalVariantAriaLabel(silhouetteActive, analysisActive));
+    }
   }
 }
 
@@ -891,7 +905,14 @@ function savePhotoWithSelection(): void {
     // Снимок — экранный кадр, обрезанный ровно по рамке: та же камера,
     // положение модели, масштаб, перспектива и поворот, без дополнительного
     // центрирования. Тон применяется временно и не меняет анализ на экране.
-    sceneCanvas = scene.renderPhoto(png.width, png.height, crop, PHOTO_VARIANT_TONE[variant]);
+    const tone = PHOTO_VARIANT_TONE[variant];
+    const pass = resolvePhotoRenderPass({
+      silhouetteActive: state.composition.silhouette,
+      analysisActive: isAnalysisActive(state.analysis),
+      mirrored: state.analysis.mirrored,
+      tone,
+    });
+    sceneCanvas = scene.renderPhoto(png.width, png.height, crop, tone);
     const placement = cropBackgroundPlacement(
       stageWidth,
       stageHeight,
@@ -901,13 +922,9 @@ function savePhotoWithSelection(): void {
       sceneCenterXPercent,
       sceneCenterYPercent,
     );
-    // В режиме силуэта PNG получает то же светлое нейтральное поле, что и экран;
-    // в остальных режимах фон — тот же градиент, что за головой на экране.
-    exportCanvas = composeExportCanvas(
-      sceneCanvas,
-      placement,
-      state.composition.silhouette ? 'silhouette' : 'stage',
-    );
+    // Фон PNG согласован с выбранным проходом (#18): в силуэте «Чистый» и
+    // «Учебный» получают светлое поле #dadad6, а «С тоном» — студийный градиент.
+    exportCanvas = composeExportCanvas(sceneCanvas, placement, pass.background);
     // Первый временный холст 2360×2360 отпускаем сразу после переноса на exportCanvas,
     // чтобы не держать два больших 2D-буфера одновременно (#14).
     releaseCanvas(sceneCanvas);
@@ -1703,15 +1720,18 @@ function sampleCompositionAt(point: Point, clientX: number, clientY: number): vo
   let source: 'scene' | 'stage' = 'scene';
   if (rgb === null) {
     source = 'stage';
-    const appRect = app.getBoundingClientRect();
-    rgb = sampleStageBackground(
-      clientX - appRect.left,
-      clientY - appRect.top,
-      app.clientWidth || window.innerWidth || 1,
-      app.clientHeight || window.innerHeight || 1,
-      sceneCenterXPercent,
-      sceneCenterYPercent,
-    );
+    const silhouetteVisible = state.composition.silhouette && !drawingMode.active;
+    rgb = resolvePickerBackgroundRgb(silhouetteVisible, () => {
+      const appRect = app.getBoundingClientRect();
+      return sampleStageBackground(
+        clientX - appRect.left,
+        clientY - appRect.top,
+        app.clientWidth || window.innerWidth || 1,
+        app.clientHeight || window.innerHeight || 1,
+        sceneCenterXPercent,
+        sceneCenterYPercent,
+      );
+    });
   }
   const sample = formatColorSample(rgb);
   if (!sample) return;
@@ -2428,12 +2448,14 @@ function onPinch(effect: { zoomFactor: number; dx: number; dy: number; midX: num
   const rect = canvas.getBoundingClientRect();
   const width = canvas.clientWidth || window.innerWidth;
   const height = canvas.clientHeight || window.innerHeight;
-  // Зеркало переворачивает изображение по X относительно центра холста:
-  // экранные координаты середины пальцев переводим в незеркальные до расчёта
-  // кадра, иначе кадр и точка масштабирования двигались бы навстречу пальцам.
+  // Зеркало отражает изображение по X относительно центра свободной области
+  // centerX (в боковой раскладке это (width - reserveRight) / 2, в нижней —
+  // width / 2): переводим экранные координаты середины пальцев вокруг centerX
+  // до расчёта кадра, иначе жест и точка масштабирования разъедутся с моделью (#16).
   const mirrored = state.analysis.mirrored;
   const rawFromX = effect.midX - effect.dx - rect.left;
   const rawToX = effect.midX - rect.left;
+  const mirrorAxisX = mirrored ? computeFrame(width, height, 1, reserveTop).centerX : 0;
   const view = transformPinchView({
     width,
     height,
@@ -2441,9 +2463,9 @@ function onPinch(effect: { zoomFactor: number; dx: number; dy: number; midX: num
     panX: state.panX,
     panY: state.panY,
     factor: effect.zoomFactor,
-    fromX: mirrored ? width - rawFromX : rawFromX,
+    fromX: mirrored ? mirrorScreenX(rawFromX, mirrorAxisX) : rawFromX,
     fromY: effect.midY - effect.dy - rect.top,
-    toX: mirrored ? width - rawToX : rawToX,
+    toX: mirrored ? mirrorScreenX(rawToX, mirrorAxisX) : rawToX,
     toY: effect.midY - rect.top,
     reserveTop,
   });

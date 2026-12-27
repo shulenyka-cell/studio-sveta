@@ -29,6 +29,24 @@ export const EXPORT_BACKGROUND = {
  */
 export const SILHOUETTE_BACKGROUND_COLOR = '#dadad6';
 
+/** RGB-значения `SILHOUETTE_BACKGROUND_COLOR` (#dadad6) для пипетки в режиме силуэта (#18). */
+export const SILHOUETTE_BACKGROUND_RGB: Readonly<{ r: number; g: number; b: number }> = {
+  r: 0xda,
+  g: 0xda,
+  b: 0xd6,
+};
+
+/**
+ * Возвращает цвет фона вне WebGL-модели для пипетки (#18): в видимом режиме
+ * силуэта — светлое нейтральное поле `#dadad6`, иначе — радиальный градиент сцены.
+ */
+export function resolvePickerBackgroundRgb(
+  silhouetteVisible: boolean,
+  fallbackStageRgb: () => { r: number; g: number; b: number },
+): { r: number; g: number; b: number } {
+  return silhouetteVisible ? { ...SILHOUETTE_BACKGROUND_RGB } : fallbackStageRgb();
+}
+
 /** Вариант фона готового PNG: обычный серый градиент студии или светлое поле силуэта. */
 export type ExportBackground = 'stage' | 'silhouette';
 
@@ -46,6 +64,85 @@ export type PhotoVariant = 'clean' | 'tonal' | 'study';
 
 /** Какой проход анализа применить к снимку: как на экране, принудительно вкл/выкл. */
 export type PhotoTone = 'auto' | 'on' | 'off';
+
+/** Тип 3D-прохода для снимка «В Фото». */
+export type PhotoRenderPassKind = 'lit' | 'analysis' | 'silhouette';
+
+export interface PhotoRenderPass {
+  /** Какой 3D-проход рендера нужен для снимка. */
+  kind: PhotoRenderPassKind;
+  /** Применять ли горизонтальное отражение (вокруг оси свободной области centerX). */
+  mirrored: boolean;
+  /** Фон готового PNG: серый градиент студии или светлое поле силуэта (#dadad6). */
+  background: ExportBackground;
+}
+
+export interface PhotoRenderPassInput {
+  /** Активен ли силуэт на экране (`composition.silhouette && studyAidsVisible`). */
+  silhouetteActive: boolean;
+  /** Активна ли цепочка анализа (`isAnalysisActive(analysis)`). */
+  analysisActive: boolean;
+  /** Включено ли «Зеркало» (`analysis.mirrored`). */
+  mirrored: boolean;
+  /** Режим тона выбранного варианта снимка: `'off'` (Чистый), `'on'` (С тоном), `'auto'` (Учебный). */
+  tone: PhotoTone;
+}
+
+/**
+ * Единая таблица приоритетов прохода и фона снимка «В Фото» (#18):
+ * - при активном силуэте:
+ *   - `'off'` («Чистый») и `'auto'` («Учебный») сохраняют текущий силуэт
+ *     (с учётом зеркала, если оно включено) на светлом фоне `#dadad6`;
+ *   - `'on'` («С тоном») временно обходит силуэт и снимает текущий тональный
+ *     анализ (или освещённый оригинал, если анализ в «Оригинале») на студийном фоне;
+ * - без силуэта:
+ *   - `'off'` — чистый прямой lit-кадр без анализа и зеркала;
+ *   - `'on'` и `'auto'` — анализ (с зеркалом), если он активен, иначе прямой lit-кадр.
+ */
+export function resolvePhotoRenderPass(input: PhotoRenderPassInput): PhotoRenderPass {
+  const { silhouetteActive, analysisActive, mirrored, tone } = input;
+  if (silhouetteActive && tone !== 'on') {
+    return {
+      kind: 'silhouette',
+      mirrored,
+      background: 'silhouette',
+    };
+  }
+  const useAnalysis = tone !== 'off' && analysisActive;
+  return {
+    kind: useAnalysis ? 'analysis' : 'lit',
+    mirrored: useAnalysis ? mirrored : false,
+    background: 'stage',
+  };
+}
+
+const PHOTO_FORMAT_NOTE_PREFIX = 'Снимок повторит рамку композиции на экране.';
+const PHOTO_FORMAT_NOTE_SUFFIX =
+  'На компьютере PNG сразу скачается, на телефоне и планшете откроется системное меню «Поделиться» — выберите «Сохранить изображение».';
+
+/**
+ * Пояснение в диалоге «Формат снимка»: явно отражает приоритет «Силуэта» и
+ * варианта «С тоном» (#18), сохраняя прежнюю формулировку вне силуэта.
+ */
+export function photoFormatNoteText(silhouetteActive: boolean, analysisActive: boolean): string {
+  if (!silhouetteActive) {
+    return `${PHOTO_FORMAT_NOTE_PREFIX} «С тоном» применяет текущий анализ; в «Оригинале» он совпадает с чистым. ${PHOTO_FORMAT_NOTE_SUFFIX}`;
+  }
+  const tonalEffect = analysisActive
+    ? '«С тоном» снимет текущий анализ без силуэта.'
+    : '«С тоном» снимет светотень без силуэта.';
+  return `${PHOTO_FORMAT_NOTE_PREFIX} Силуэт сохранится в «Чистом» и «Учебном»; ${tonalEffect} ${PHOTO_FORMAT_NOTE_SUFFIX}`;
+}
+
+/** Доступная подпись кнопки «С тоном» в диалоге с учётом активного силуэта (#18). */
+export function photoTonalVariantAriaLabel(silhouetteActive: boolean, analysisActive: boolean): string {
+  if (!silhouetteActive) {
+    return 'С тоном: текущий анализ, если он включён; в «Оригинале» — как чистый снимок';
+  }
+  return analysisActive
+    ? 'С тоном: снимет текущий тональный анализ без силуэта'
+    : 'С тоном: снимет светотень модели без силуэта';
+}
 
 export interface PhotoVariantOption {
   id: PhotoVariant;

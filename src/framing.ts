@@ -242,6 +242,42 @@ export function sceneBackgroundCenter(
 }
 
 /**
+ * Отражает экранную координату X (CSS px) относительно вертикальной оси
+ * свободной области `centerX = (width - reserveRight) / 2` (#16).
+ * Центр свободной области переходит сам в себя, а в нижней раскладке
+ * (`centerX = width / 2`) формула сводится к `width - x`.
+ */
+export function mirrorScreenX(x: number, centerX: number): number {
+  return 2 * centerX - x;
+}
+
+/**
+ * Горизонтальный сдвиг `PerspectiveCamera.setViewOffset(width, height, offsetX, 0, width, height)`
+ * перед отражением буфера `uv.x = 1 - vUv.x` (#16).
+ *
+ * Без сдвига отражение вокруг `width / 2` в боковой раскладке (`reserveRight > 0`)
+ * переносит модель под правую панель. Со сдвигом `offsetX = 2 * centerX - width`
+ * (= −reserveRight) точка `x_norm` проецируется в `x_in = x_norm - offsetX`, а
+ * после `width - x_in` попадает точно в `2 * centerX - x_norm` на любой глубине Z,
+ * сохраняя исходный 3D-ракурс и заполняя весь холст без краевого зажима.
+ */
+export function mirrorScreenViewOffsetX(width: number, centerX: number): number {
+  return 2 * centerX - width;
+}
+
+/**
+ * Горизонтальный сдвиг `photoCamera.setViewOffset(width, height, offsetX, crop.y, crop.width, crop.height)`
+ * для зеркального снимка «В Фото» (#16).
+ *
+ * После `uv.x = 1 - vUv.x` каждый пиксель кропа `x_out ∈ [cropX, cropX + cropWidth]`
+ * читает луч `2 * centerX - x_out` — попиксельно тот же луч, что и на экране,
+ * как для центрированных форматов, так и для произвольных асимметричных кропов.
+ */
+export function mirrorCropViewOffsetX(centerX: number, cropX: number, cropWidth: number): number {
+  return 2 * centerX - (cropX + cropWidth);
+}
+
+/**
  * Допустимый сдвиг кадра. Свободное кадрирование доступно при любом масштабе:
  * художник перемещает модель относительно рамки и композиционных направляющих,
  * не меняя ракурс и свет. Сдвиг хранится в мировых единицах (не в пикселях),

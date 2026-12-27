@@ -43,7 +43,7 @@ import {
   TEXTURE_SIZE_LOW,
   type MaterialVariant,
 } from './environmentTextures';
-import { computeFrame } from './framing';
+import { computeFrame, mirrorCropViewOffsetX, mirrorScreenViewOffsetX } from './framing';
 import { LAMP_MARKER_SIZE, lampMarkers, type LampMarkerKind } from './lampVisuals';
 import { LIGHT_RADIUS, degToRad, lightPosition } from './lightMath';
 import { resolveLampOptics } from './lightTypes';
@@ -86,7 +86,7 @@ import {
   snapshotSpotLightShadow,
   type ShadowSceneSnapshot,
 } from './shadowDirty';
-import type { PhotoTone } from './photoExport';
+import { resolvePhotoRenderPass, type PhotoRenderPassKind, type PhotoTone } from './photoExport';
 
 /** Базовая высота головы в условных единицах сцены; от неё считается общий кадр. */
 export const MODEL_HEIGHT = 8;
@@ -166,6 +166,8 @@ const ANALYSIS_BLUR_MAX_SIGMA_PX = 2.5;
 const ANALYSIS_BLUR_MAX_RADIUS = 8;
 const ANALYSIS_BLUR_MAX_DIVISOR = 64;
 const ANALYSIS_DOWNSAMPLE_LEVELS = 6;
+/** Режим финального шейдера для отражённого силуэта: без tone mapping и дизеринга (#18). */
+const ANALYSIS_FINAL_MODE_SILHOUETTE = 3;
 
 const ANALYSIS_POST_VERTEX = /* glsl */ `
 varying vec2 vUv;
@@ -318,11 +320,18 @@ void main() {
   float alpha = clamp(texture2D(uAlphaTexture, uv).a, 0.0, 1.0);
   float colorAlpha = clamp(texel.a, 0.0, 1.0);
   vec3 straight = colorAlpha > 0.000001 ? texel.rgb / colorAlpha : vec3(0.0);
-  vec3 mapped = neutralToneMapping(max(straight, vec3(0.0)));
-  vec3 encoded = linearToSrgb(mapped);
-  // Шум дизеринга — только для «Оригинала» (там он повторяет прямой путь
-  // three). В тональных режимах он сдвигал бы белую точку через границу.
-  if (uDithering == 1 && uMode == 0) encoded = dithering(encoded);
+  vec3 encoded;
+  if (uMode == 3) {
+    // Отражённый проход силуэта: материал силуэта не тонируется (toneMapped: false)
+    // и не использует dithering — только перевод из линейного пространства в sRGB.
+    encoded = linearToSrgb(max(straight, vec3(0.0)));
+  } else {
+    vec3 mapped = neutralToneMapping(max(straight, vec3(0.0)));
+    encoded = linearToSrgb(mapped);
+    // Шум дизеринга — только для «Оригинала» (там он повторяет прямой путь
+    // three). В тональных режимах он сдвигал бы белую точку через границу.
+    if (uDithering == 1 && uMode == 0) encoded = dithering(encoded);
+  }
 
   vec3 result = encoded;
   if (uMode == 1) {
@@ -477,6 +486,10 @@ export class StudioScene {
   private environmentTarget: THREE.WebGLRenderTarget;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
+  /** Переиспользуемая камера для отражённого экранного прохода без аллокаций в rAF (#16). */
+  private readonly mirroredScreenCamera = new THREE.PerspectiveCamera(28, 1, 0.5, 220);
+  /** Горизонтальный центр свободной области кадра `centerX` в CSS px (#16). */
+  private frameCenterX = 0.5;
   private readonly pivot = new THREE.Group();
   private readonly spot: THREE.SpotLight;
   private readonly secondSpot: THREE.SpotLight;
@@ -977,6 +990,9 @@ export class StudioScene {
     if (!active) {
       if (wasActive) this.restoreSceneDithering();
       this.releaseAnalysisTargets();
+    } else if (this.silhouetteActive()) {
+      if (!next.mirrored) this.releaseAnalysisTargets();
+      else this.releaseAnalysisBlurTargets();
     } else if (next.squint <= 0) {
       this.releaseAnalysisBlurTargets();
     }
@@ -994,7 +1010,10 @@ export class StudioScene {
     const next: CompositionSettings = { ...settings };
     const wasSilhouette = this.composition.silhouette;
     this.composition = next;
-    if (next.silhouette) this.releaseAnalysisTargets();
+    if (next.silhouette && this.studyAidsVisible) {
+      if (!this.analysis.mirrored) this.releaseAnalysisTargets();
+      else this.releaseAnalysisBlurTargets();
+    }
     this.syncLampMarkersVisibility();
     if (wasSilhouette !== next.silhouette) this.requestRender();
   }
@@ -1622,6 +1641,10 @@ export class StudioScene {
     const next = visible === true;
     if (this.studyAidsVisible === next) return;
     this.studyAidsVisible = next;
+    if (this.silhouetteActive()) {
+      if (!this.analysis.mirrored) this.releaseAnalysisTargets();
+      else this.releaseAnalysisBlurTargets();
+    }
     this.syncLampMarkersVisibility();
     this.requestRender();
   }
@@ -1724,12 +1747,54 @@ export class StudioScene {
       this.state.panX,
       this.state.panY,
     );
+    this.frameCenterX = frame.centerX;
     this.camera.fov = frame.fovDeg;
     this.camera.aspect = this.width / this.height;
-    this.camera.updateProjectionMatrix();
+    this.camera.clearViewOffset();
     this.camera.position.set(frame.cameraX, frame.cameraY, frame.cameraZ);
     this.camera.lookAt(frame.cameraX, frame.cameraY, 0);
     this.camera.updateMatrixWorld();
+  }
+
+  /**
+   * Возвращает камеру для экранного прохода (#16): в незеркальном режиме или в
+   * нижней раскладке (`centerX === width / 2`) — базовую `this.camera`, а в
+   * боковой раскладке при «Зеркале» — ту же точку съёмки со сдвигом фрустума
+   * `setViewOffset(width, height, 2 * centerX - width, 0, width, height)`, чтобы
+   * после `uv.x = 1 - vUv.x` кадр точно отражался относительно `centerX` без
+   * увода модели под правую панель и без зажима правого края холста.
+   */
+  private screenCameraForPass(mirrored: boolean): THREE.PerspectiveCamera {
+    if (!mirrored) return this.camera;
+    const offsetX = mirrorScreenViewOffsetX(this.width, this.frameCenterX);
+    if (Math.abs(offsetX) <= 1e-6) return this.camera;
+    this.mirroredScreenCamera.fov = this.camera.fov;
+    this.mirroredScreenCamera.aspect = this.camera.aspect;
+    this.mirroredScreenCamera.near = this.camera.near;
+    this.mirroredScreenCamera.far = this.camera.far;
+    this.mirroredScreenCamera.position.copy(this.camera.position);
+    this.mirroredScreenCamera.quaternion.copy(this.camera.quaternion);
+    this.mirroredScreenCamera.setViewOffset(
+      this.width,
+      this.height,
+      offsetX,
+      0,
+      this.width,
+      this.height,
+    );
+    this.mirroredScreenCamera.updateMatrixWorld();
+    return this.mirroredScreenCamera;
+  }
+
+  /** Текущий экранный проход: силуэт (с учётом зеркала), анализ или прямой lit-кадр. */
+  private resolveScreenPass(): { kind: PhotoRenderPassKind; mirrored: boolean } {
+    if (this.silhouetteActive()) {
+      return { kind: 'silhouette', mirrored: this.analysis.mirrored };
+    }
+    if (!this.analysisActive) {
+      return { kind: 'lit', mirrored: false };
+    }
+    return { kind: 'analysis', mirrored: this.analysis.mirrored };
   }
 
   private readonly handleResize = (): void => {
@@ -1880,52 +1945,98 @@ export class StudioScene {
   }
 
   /**
-   * Рисует сцену в текущий буфер рендерера. Без активного анализа это прежний
-   * прямой путь (один render в холст). С активным анализом — мишень, при
-   * необходимости два прохода «прищура» и финальный шейдер в холст.
+   * Рисует выбранный проход сцены в текущий буфер рендерера: прямой lit-кадр,
+   * цепочку «Анализа» или матовый силуэт (прямой либо отражённый по зеркалу).
    */
-  private renderSceneToCanvas(camera: THREE.Camera): void {
-    if (this.silhouetteActive()) {
-      this.renderSilhouetteToCanvas(camera);
+  private renderPassToCanvas(
+    camera: THREE.Camera,
+    pass: { kind: PhotoRenderPassKind; mirrored: boolean },
+  ): void {
+    if (pass.kind === 'silhouette') {
+      this.renderSilhouetteToCanvas(camera, pass.mirrored);
       return;
     }
-    if (!this.analysisActive) {
+    if (pass.kind === 'lit') {
       this.restoreSceneDithering();
       this.releaseAnalysisTargets();
       this.renderLitScene(camera, null);
       return;
     }
-    this.renderAnalysisToCanvas(camera);
+    this.renderAnalysisToCanvas(camera, pass.mirrored);
   }
 
   /**
-   * Режим силуэта (F-05): модель рисуется одним матовым тёмным материалом
+   * Режим силуэта (F-05, #18): модель рисуется одним матовым тёмным материалом
    * через scene.overrideMaterial, без света и бликов. Окружение, фон,
    * поверхность и маркеры на проход скрываются и безусловно возвращаются в
-   * finally — даже если рендер бросит исключение. Новых мишеней не создаётся;
-   * фон на экране и в PNG даёт светлое нейтральное поле (CSS / composeExportCanvas).
+   * finally — даже если рендер бросит исключение. Без зеркала кадр идёт
+   * напрямую в холст со сжатыми 1×1 мишенями анализа; с зеркалом — через
+   * `analysisSceneTarget` и сырой проход `uMode = 3` (только linear→sRGB без
+   * tone mapping и дизеринга, чтобы цвет `#23272c` совпал с прямым путём).
    */
-  private renderSilhouetteToCanvas(camera: THREE.Camera): void {
+  private renderSilhouetteToCanvas(camera: THREE.Camera, mirrored = false): void {
     const environmentWasVisible = this.envGroup.visible;
     const markersWereVisible = this.lampMarkersGroup.visible;
     const previousOverride = this.scene.overrideMaterial;
+    if (!mirrored) {
+      this.releaseAnalysisTargets();
+      try {
+        this.envGroup.visible = false;
+        this.lampMarkersGroup.visible = false;
+        this.scene.overrideMaterial = this.silhouetteMaterial;
+        // Силуэт не использует тени и не обновляет lastShadowSignature, чтобы
+        // любые сдвиги модели/ламп в силуэте применились при возврате в lit-режим.
+        this.renderer.shadowMap.needsUpdate = false;
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.scene, camera);
+      } finally {
+        this.scene.overrideMaterial = previousOverride;
+        this.envGroup.visible = environmentWasVisible;
+        this.lampMarkersGroup.visible = markersWereVisible;
+      }
+      return;
+    }
+
+    const size = this.renderer.getDrawingBufferSize(this.analysisDrawingSize);
+    const target = fitAnalysisTargetSize(size.x, size.y, {
+      profile: this.analysisTargetProfile,
+      quality: this.quality,
+    });
+    if (this.analysisSceneTarget.width !== target.width || this.analysisSceneTarget.height !== target.height) {
+      this.analysisSceneTarget.setSize(target.width, target.height);
+    }
+    // В отражённом силуэте размытие «Прищура» не участвует: blur/down мишени 1×1 (#11, #18).
+    this.releaseAnalysisBlurTargets();
     try {
       this.envGroup.visible = false;
       this.lampMarkersGroup.visible = false;
       this.scene.overrideMaterial = this.silhouetteMaterial;
-      // Силуэт не использует тени и не обновляет lastShadowSignature, чтобы
-      // любые сдвиги модели/ламп в силуэте применились при возврате в lit-режим.
+      // Силуэт не использует тени и не обновляет lastShadowSignature.
       this.renderer.shadowMap.needsUpdate = false;
-      this.renderer.setRenderTarget(null);
+      this.renderer.setRenderTarget(this.analysisSceneTarget);
       this.renderer.render(this.scene, camera);
     } finally {
       this.scene.overrideMaterial = previousOverride;
       this.envGroup.visible = environmentWasVisible;
       this.lampMarkersGroup.visible = markersWereVisible;
+      this.renderer.setRenderTarget(null);
     }
+
+    const finalUniforms = this.analysisFinalMaterial.uniforms;
+    finalUniforms.uTexture.value = this.analysisSceneTarget.texture;
+    finalUniforms.uAlphaTexture.value = this.analysisSceneTarget.texture;
+    finalUniforms.uToneMappingExposure.value = LOOK.exposure;
+    finalUniforms.uThreshold.value = 0.5;
+    finalUniforms.uMode.value = ANALYSIS_FINAL_MODE_SILHOUETTE;
+    finalUniforms.uLevels.value = 2;
+    finalUniforms.uMirrored.value = 1;
+    finalUniforms.uDithering.value = 0;
+    this.analysisPostMesh.material = this.analysisFinalMaterial;
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.analysisPostScene, this.analysisPostCamera);
   }
 
-  private renderAnalysisToCanvas(camera: THREE.Camera): void {
+  private renderAnalysisToCanvas(camera: THREE.Camera, mirrored = this.analysis.mirrored): void {
     const size = this.renderer.getDrawingBufferSize(this.analysisDrawingSize);
     // D-08 / #11: пиксельный бюджет мишени с учётом MSAA и сенсорного профиля.
     // На очень больших буферах (4K DPR 2 с 4×MSAA) и на iPad при крупном экспорте
@@ -2044,7 +2155,7 @@ export class StudioScene {
     finalUniforms.uThreshold.value = settings.threshold / 100;
     finalUniforms.uMode.value = settings.mode === 'original' ? 0 : settings.mode === 'bw' ? 1 : 2;
     finalUniforms.uLevels.value = analysisTones(settings.mode) ?? 2;
-    finalUniforms.uMirrored.value = settings.mirrored ? 1 : 0;
+    finalUniforms.uMirrored.value = mirrored ? 1 : 0;
     finalUniforms.uDithering.value = LOOK.dithering ? 1 : 0;
     this.analysisPostMesh.material = this.analysisFinalMaterial;
     this.renderer.setRenderTarget(null);
@@ -2059,7 +2170,8 @@ export class StudioScene {
    */
   renderNow(): boolean {
     if (this.disposed || this.contextLost || !this.activeSubject) return false;
-    this.renderSceneToCanvas(this.camera);
+    const screenPass = this.resolveScreenPass();
+    this.renderPassToCanvas(this.screenCameraForPass(screenPass.mirrored), screenPass);
     return true;
   }
 
@@ -2165,11 +2277,22 @@ export class StudioScene {
       crop.y + crop.height <= this.height + epsilon;
     if (!validCrop) throw new Error('Неверная область снимка');
 
+    const pass = resolvePhotoRenderPass({
+      silhouetteActive: this.silhouetteActive(),
+      analysisActive: isAnalysisActive(this.analysis),
+      mirrored: this.analysis.mirrored,
+      tone,
+    });
+
     // Камера снимка — клон экранной: та же позиция, fov, aspect и pan. View
-    // offset лишь вырезает область crop из её полного кадра, поэтому
-    // перспектива, положение и масштаб модели в PNG совпадают с экраном.
+    // offset вырезает область crop из полного кадра (при «Зеркале» — симметрично
+    // относительно оси свободной области centerX, чтобы после uv.x = 1 - vUv.x
+    // каждый пиксель PNG совпадал с экраном луч-в-луч, #16).
     const photoCamera = this.camera.clone() as THREE.PerspectiveCamera;
-    photoCamera.setViewOffset(this.width, this.height, crop.x, crop.y, crop.width, crop.height);
+    const viewOffsetX = pass.mirrored
+      ? mirrorCropViewOffsetX(this.frameCenterX, crop.x, crop.width)
+      : crop.x;
+    photoCamera.setViewOffset(this.width, this.height, viewOffsetX, crop.y, crop.width, crop.height);
     photoCamera.updateProjectionMatrix();
     photoCamera.updateMatrixWorld();
 
@@ -2180,39 +2303,36 @@ export class StudioScene {
     // него не попадают. Прячем группу на время рендера и возвращаем как было
     // перед перерисовкой экранного кадра.
     const markersWereVisible = this.lampMarkersGroup.visible;
-    const analysisWasActive = this.analysisActive;
-    // #11: в «Оригинале» (без тонального режима, прищура и зеркала) «С тоном»
-    // совпадает с прямым путём — не запускаем холостой 2360² HalfFloat-проход.
-    if (tone === 'on') this.analysisActive = isAnalysisActive(this.analysis);
-    else if (tone === 'off') this.analysisActive = false;
     this.lampMarkersGroup.visible = false;
     try {
       this.renderer.setPixelRatio(1);
       this.renderer.setSize(w, h, false);
-      // Снимок идёт через тот же путь, что и экран: при активном анализе
-      // применяются текущие режим, порог, прищур и зеркало; иначе — прямой кадр.
-      this.renderSceneToCanvas(photoCamera);
+      // Приоритет прохода задаётся resolvePhotoRenderPass (#18): в силуэте
+      // «Чистый» и «Учебный» сохраняют силуэт (с зеркалом), а «С тоном»
+      // временно снимает текущий анализ или светотень без силуэта.
+      this.renderPassToCanvas(photoCamera, pass);
       const context = snapshot.getContext('2d');
       if (!context) throw new Error('Браузер не дал скопировать снимок');
       // Прозрачный кадр WebGL копируем как есть; фон добавит сборка PNG.
       context.drawImage(this.renderer.domElement, 0, 0);
     } finally {
-      // Возвращаем экранный холст и режим анализа в исходное состояние при
-      // любом исходе. Крупные фото-мишени либо сжимаются до 1×1 (если анализ на
-      // экране не активен / активен силуэт), либо возвращаются к экранному размеру
-      // в renderSceneToCanvas(this.camera) (#11).
-      this.analysisActive = analysisWasActive;
+      // Возвращаем экранный холст и камеру в исходное состояние при любом
+      // исходе. Крупные фото-мишени либо сжимаются до 1×1, либо возвращаются к
+      // экранному размеру при перерисовке кадра (#11, #18).
       this.lampMarkersGroup.visible = markersWereVisible;
       this.renderer.setPixelRatio(this.pixelRatio);
       this.renderer.setSize(this.width, this.height, false);
       this.updateCamera();
-      if (!this.analysisActive || this.silhouetteActive()) {
+      const screenPass = this.resolveScreenPass();
+      if (screenPass.kind === 'lit' || (screenPass.kind === 'silhouette' && !screenPass.mirrored)) {
         this.releaseAnalysisTargets();
+      } else if (screenPass.kind === 'silhouette' || this.analysis.squint <= 0) {
+        this.releaseAnalysisBlurTargets();
       }
       try {
         // Экранный кадр тоже перерисовывается через активную цепочку: иначе после
-        // «В Фото» с анализом на холсте остался бы необработанный кадр.
-        this.renderSceneToCanvas(this.camera);
+        // «В Фото» на холсте остался бы необработанный или чужой проход.
+        this.renderPassToCanvas(this.screenCameraForPass(screenPass.mirrored), screenPass);
       } catch (error) {
         this.releaseAnalysisTargets();
         throw error;
